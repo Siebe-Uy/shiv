@@ -68,6 +68,16 @@ pub(crate) fn show_detail_from(id: &str, from: Screen) -> bool {
     shown
 }
 
+/// Open a local, `CompLock`, unmanaged or offline installed mod's detail page
+/// directly on its Pak contents tab; Back returns to `from`.
+pub(crate) fn show_local_detail_from(
+    info: ModDetail,
+    vpks: Vec<(std::path::PathBuf, bool)>,
+    from: Screen,
+) {
+    with_browse(|b| b.open_local_detail_from(info, vpks, from));
+}
+
 fn with_browse(f: impl FnOnce(&Rc<Browse>)) {
     if let Some(b) = BROWSE.with(|cell| cell.borrow().clone()) {
         f(&b);
@@ -672,6 +682,7 @@ struct ModList {
     notify: ModelNotify,
     /// The mod whose detail page is open (it may be filtered out of the list).
     detail: RefCell<Option<Entry>>,
+    detail_local: Cell<bool>,
     /// Change notifications for [`DetailRow`].
     detail_notify: ModelNotify,
 }
@@ -963,7 +974,11 @@ impl Model for DetailRow {
     fn row_data(&self, row: usize) -> Option<ModRow> {
         let detail = self.0.detail.borrow();
         let e = detail.as_ref().filter(|_| row == 0)?;
-        Some(self.0.row_for(e, None, false))
+        let mut out = self.0.row_for(e, None, false);
+        if self.0.detail_local.get() {
+            out.state = InstallState::Installed;
+        }
+        Some(out)
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {
@@ -1740,6 +1755,7 @@ pub(crate) fn attach_with(app: &App, api_url: &str, locate: &Locate) -> Arc<thum
         obscured: RefCell::new(HashMap::new()),
         notify: ModelNotify::default(),
         detail: RefCell::new(None),
+        detail_local: Cell::new(false),
         detail_notify: ModelNotify::default(),
     });
     let gallery_cache = Arc::new(thumbs::Cache::fetching(
@@ -1994,8 +2010,12 @@ impl Browse {
         for i in changed {
             self.list.notify.row_changed(i);
         }
-        if self.list.detail.borrow().is_some() {
+        if let Some(detail) = self.list.detail.borrow().as_ref() {
             self.list.detail_notify.row_changed(0);
+            if !self.list.detail_local.get() {
+                let installed = self.list.installed.borrow().contains(&detail.id);
+                crate::detail_tabs::set_installed_state(&detail.id, installed);
+            }
         }
     }
 
@@ -2606,6 +2626,7 @@ impl Browse {
                 crate::installed::reload();
                 self.list.installed.borrow_mut().insert(id.to_owned());
                 self.list.installed_since.borrow_mut().insert(id.to_owned());
+                crate::detail_tabs::set_installed_state(id, true);
             }
         }
         let current = self
@@ -2688,7 +2709,7 @@ impl Browse {
         reason = "Slint exposes i32 for the gallery's image count"
     )]
     fn open_detail(&self, id: &str) {
-        let registry_row = self.list.find(id).and_then(|e| e.registry.clone());
+        let registry_row = self.entry_for(id).and_then(|e| e.registry);
         if let Some(install) = registry_row {
             self.open_registry_detail(&install);
             return;
@@ -2702,6 +2723,7 @@ impl Browse {
         };
         self.drop_gallery();
         let entry = self.list.find(id).unwrap_or_else(|| Entry::from_dto(m));
+        self.list.detail_local.set(false);
         *self.list.detail.borrow_mut() = Some(entry);
         self.list.detail_notify.reset();
         let images = gallery_images(m);
@@ -2719,7 +2741,8 @@ impl Browse {
             thumbs: thumbs.clone(),
             obscured: HashMap::new(),
         });
-        crate::detail_tabs::open(&m.remote_id, m.is_audio);
+        let installed = self.list.installed.borrow().contains(id);
+        crate::detail_tabs::open(id, &m.remote_id, m.is_audio, installed);
         let info = detail_info(m);
         self.with_state(|s| {
             s.set_detail(info);
@@ -2757,6 +2780,7 @@ impl Browse {
             .collect();
         let thumbs = Rc::new(VecModel::from(vec![GalleryThumb::default(); images.len()]));
         let count = images.len() as i32;
+        self.list.detail_local.set(false);
         *self.list.detail.borrow_mut() = Some(entry.clone());
         self.list.detail_notify.reset();
         *self.detail.borrow_mut() = Some(Detail {
@@ -2768,7 +2792,13 @@ impl Browse {
             thumbs: thumbs.clone(),
             obscured: HashMap::new(),
         });
-        crate::detail_tabs::open_registry(install.source.clone(), listing.clone());
+        let installed = self.list.installed.borrow().contains(&entry.id);
+        crate::detail_tabs::open_registry(
+            &entry.id,
+            install.source.clone(),
+            listing.clone(),
+            installed,
+        );
         let kind: Vec<&str> = [
             Some(install.source.name.as_str()),
             listing
@@ -2809,6 +2839,52 @@ impl Browse {
         });
         self.refresh_strip();
         self.show_image(0);
+    }
+
+    /// Open a local, `CompLock`, unmanaged or offline installed mod's detail
+    /// page directly on its Pak contents tab; Back returns to `from`.
+    fn open_local_detail_from(
+        &self,
+        info: ModDetail,
+        vpks: Vec<(std::path::PathBuf, bool)>,
+        from: Screen,
+    ) {
+        self.drop_gallery();
+        let has_description = !info.description.trim().is_empty();
+        let mod_id = info.id.to_string();
+        let entry = Entry {
+            id: mod_id.clone(),
+            remote_id: String::new(),
+            name: info.name.to_string(),
+            byline: info.kind.clone(),
+            stats: SharedString::new(),
+            updated: info.updated.clone(),
+            thumb_url: None,
+            version: None,
+            version_label: None,
+            downloadable: false,
+            nsfw: info.nsfw,
+            hero: None,
+            category: None,
+            registry: None,
+        };
+        self.list.detail_local.set(true);
+        *self.list.detail.borrow_mut() = Some(entry);
+        self.list.detail_notify.reset();
+        crate::detail_tabs::open_local(&mod_id, vpks, has_description);
+        self.with_state(|s| {
+            s.set_detail(info);
+            s.set_gallery_count(0);
+            s.set_gallery_thumbs(ModelRc::default());
+            s.set_gallery_image(slint::Image::default());
+            s.set_gallery_state(crate::ImageState::None);
+            s.set_detail_open(true);
+            s.set_return_screen(from);
+            s.set_has_return_screen(true);
+        });
+        if let Some(app) = self.weak.upgrade() {
+            app.set_screen(Screen::Browse);
+        }
     }
 
     /// Open a mod's page from another screen; Back returns to `from`.
@@ -2863,6 +2939,7 @@ impl Browse {
     }
 
     fn drop_gallery(&self) {
+        self.list.detail_local.set(false);
         crate::detail_tabs::close();
         let open = self.detail.borrow_mut().take().is_some();
         *self.list.detail.borrow_mut() = None;

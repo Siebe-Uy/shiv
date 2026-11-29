@@ -640,6 +640,7 @@ mod tests {
         installed_nsfw_flow(&api);
         download_picker_flow(&api);
         detail_flow();
+        local_pak_contents_flow();
         #[cfg(unix)]
         profiles_flow();
         installed_screen();
@@ -6602,5 +6603,80 @@ mod tests {
             "superseded write skipped"
         );
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "fresh");
+    }
+
+    fn local_pak_contents_flow() {
+        use shiv_core::game::GamePaths;
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let paths = GamePaths::from_root(root.path().to_path_buf());
+        std::fs::create_dir_all(&paths.addons).expect("addons");
+        let src = root.path().join("src");
+        std::fs::create_dir_all(src.join("scripts")).expect("scripts");
+        std::fs::write(src.join("addoninfo.txt"), b"\"AddonInfo\" {}\n").expect("addoninfo");
+        std::fs::write(src.join("scripts/heroes.vdata_c"), b"DATA").expect("vdata");
+        let packed = paths.addons.join("pak03_dir.vpk");
+        vpkmanager::pack_directory(&src, &packed).expect("pack");
+        std::fs::rename(&packed, paths.addons.join("pak03_dir.vpk.disabled")).expect("disable");
+
+        let app = App::new().expect("app");
+        app.show().expect("show");
+        let locate_root = paths.clone();
+        let browse_locate: installed::Locate = Arc::new(move || Ok(locate_root.clone()));
+        let installed_deps = installed::Deps {
+            locate: browse_locate.clone(),
+            running: Arc::new(|| false),
+            download: Arc::new(|_, _| Err("unused".into())),
+            pack: Arc::new(pack_store::PackStore::baked()),
+        };
+        let stub = tiny_http::Server::http("127.0.0.1:0").expect("stub");
+        let api_url = format!("http://{}", stub.server_addr().to_ip().expect("ip"));
+        std::thread::spawn(move || {
+            for req in stub.incoming_requests() {
+                let _ = req.respond(tiny_http::Response::from_string("[]"));
+            }
+        });
+        let cache = browse::attach_with(&app, &api_url, &browse_locate);
+        detail_tabs::attach_with(&app, shiv_api::GameBananaClient::new(&api_url));
+        installed::attach_with(&app, cache, installed_deps);
+
+        app.set_screen(Screen::Installed);
+        app.global::<InstalledState>().invoke_refresh();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            let s = a.global::<InstalledState>();
+            s.get_load_state() == LoadState::Ready && s.get_rows().row_count() == 1
+        }));
+
+        app.global::<InstalledState>()
+            .invoke_open_detail("pak03_dir.vpk".into());
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            let b = a.global::<BrowseState>();
+            b.get_detail_open() && b.get_pak_load() == TabLoad::Ready
+        }));
+
+        let browse_state = app.global::<BrowseState>();
+        assert_eq!(app.get_screen(), Screen::Browse);
+        assert_eq!(browse_state.get_detail_tab(), 4);
+        assert!(browse_state.get_detail_installed());
+        assert!(!browse_state.get_detail_has_remote_tabs());
+        assert!(!browse_state.get_detail_has_changelog());
+        assert_eq!(browse_state.get_pak_rows().row_count(), 4);
+        assert_eq!(
+            browse_state
+                .get_pak_rows()
+                .row_data(0)
+                .unwrap()
+                .label
+                .as_str(),
+            "pak03_dir.vpk (disabled)"
+        );
+
+        browse_state.invoke_pak_filter_edited("vdata".into());
+        assert_eq!(browse_state.get_pak_rows().row_count(), 3);
+        assert_eq!(
+            browse_state.get_pak_summary().as_str(),
+            "Showing 1 of 2 files"
+        );
     }
 }

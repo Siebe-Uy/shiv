@@ -1,10 +1,10 @@
 // Mod detail page: images, facts, description and the install controls.
 // Opened from a Browse row; Back returns to the list as it was.
 
-import { ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, TextButton, Switch } from "widgets.slint";
-import { BrowseState, ModRow, ImageState, InstallControls, NsfwTag, TabLoad, TextRow } from "browse-common.slint";
+import { Button, TextButton, Switch, SearchField } from "widgets.slint";
+import { BrowseState, ModRow, ImageState, InstallControls, NsfwTag, PakContentRow, TabLoad, TextRow } from "browse-common.slint";
 
 component Fact inherits HorizontalLayout {
     in property <string> label;
@@ -86,7 +86,7 @@ component RowsTab inherits VerticalLayout {
         spacing: Theme.s2;
         alignment: start;
         Text {
-            text: "Could not load this from GameBanana.";
+            text: "Could not load this.";
             color: Theme.text-muted;
             font-size: Theme.text-md;
             vertical-alignment: center;
@@ -335,8 +335,8 @@ export component ModDetailPage inherits Rectangle {
                     spacing: Theme.s3;
                     alignment: start;
 
-                    // Gallery.
-                    VerticalLayout {
+                    // Gallery (hidden for local/unmanaged mods without screenshots).
+                    if BrowseState.gallery-count > 0 || BrowseState.detail-has-remote-tabs || BrowseState.detail-has-changelog: VerticalLayout {
                         width: root.image-width;
                         spacing: Theme.s1;
                         alignment: start;
@@ -423,8 +423,8 @@ export component ModDetailPage inherits Rectangle {
 
                         VerticalLayout {
                             spacing: Theme.s1;
-                            Fact { label: "Downloads"; value: BrowseState.detail.downloads; }
-                            Fact { label: "Likes"; value: BrowseState.detail.likes; }
+                            if BrowseState.detail.downloads != "": Fact { label: "Downloads"; value: BrowseState.detail.downloads; }
+                            if BrowseState.detail.likes != "": Fact { label: "Likes"; value: BrowseState.detail.likes; }
                             if BrowseState.detail.added != "": Fact { label: "Added"; value: BrowseState.detail.added; }
                             if BrowseState.detail.updated != "": Fact { label: "Updated"; value: BrowseState.detail.updated; }
                             if BrowseState.detail.tags != "": Fact { label: "Tags"; value: BrowseState.detail.tags; }
@@ -452,10 +452,30 @@ export component ModDetailPage inherits Rectangle {
                     spacing: Theme.s2;
                     HorizontalLayout {
                         alignment: start;
-                        for name[i] in ["Description", "Files", "Changelog", "Comments"]: TabButton {
-                            label: name;
-                            active: BrowseState.detail-tab == i;
-                            picked => { BrowseState.detail-tab-selected(i); }
+                        if BrowseState.detail-has-description: TabButton {
+                            label: "Description";
+                            active: BrowseState.detail-tab == 0;
+                            picked => { BrowseState.detail-tab-selected(0); }
+                        }
+                        if BrowseState.detail-has-remote-tabs: TabButton {
+                            label: "Files";
+                            active: BrowseState.detail-tab == 1;
+                            picked => { BrowseState.detail-tab-selected(1); }
+                        }
+                        if BrowseState.detail-has-changelog: TabButton {
+                            label: "Changelog";
+                            active: BrowseState.detail-tab == 2;
+                            picked => { BrowseState.detail-tab-selected(2); }
+                        }
+                        if BrowseState.detail-has-remote-tabs: TabButton {
+                            label: "Comments";
+                            active: BrowseState.detail-tab == 3;
+                            picked => { BrowseState.detail-tab-selected(3); }
+                        }
+                        if BrowseState.detail-installed: TabButton {
+                            label: "Pak contents";
+                            active: BrowseState.detail-tab == 4;
+                            picked => { BrowseState.detail-tab-selected(4); }
                         }
                     }
 
@@ -485,6 +505,98 @@ export component ModDetailPage inherits Rectangle {
                         more: BrowseState.comments-more;
                         empty-text: "No comments yet.";
                         hidden-text: "The author turned comments off for this mod.";
+                    }
+                    if BrowseState.detail-tab == 4: VerticalLayout {
+                        spacing: Theme.s2;
+
+                        if BrowseState.pak-load == TabLoad.loading: Text {
+                            text: "Inspecting VPK contents\u{2026}";
+                            color: Theme.text-muted;
+                            font-size: Theme.text-md;
+                        }
+                        if BrowseState.pak-load == TabLoad.failed: HorizontalLayout {
+                            spacing: Theme.s2;
+                            alignment: start;
+                            Text {
+                                text: BrowseState.pak-error != "" ? BrowseState.pak-error : "Could not read pak contents.";
+                                color: Theme.text-muted;
+                                font-size: Theme.text-md;
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                text: "Retry";
+                                clicked => { BrowseState.tab-retry(4); }
+                            }
+                        }
+                        if BrowseState.pak-load == TabLoad.ready: HorizontalLayout {
+                            spacing: Theme.s2;
+                            SearchField {
+                                width: 260px;
+                                clearable: true;
+                                placeholder: "Filter files\u{2026}";
+                                text <=> BrowseState.pak-filter;
+                                edited(t) => { BrowseState.pak-filter-edited(t); }
+                            }
+                            Text {
+                                text: BrowseState.pak-summary;
+                                color: Theme.text-muted;
+                                font-size: Theme.text-sm;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                        }
+                        if BrowseState.pak-load == TabLoad.ready && BrowseState.pak-rows.length == 0: Text {
+                            text: BrowseState.pak-filter != "" ? "No files match this filter." : "No VPK entries found.";
+                            color: Theme.text-faint;
+                            font-size: Theme.text-md;
+                        }
+                        if BrowseState.pak-load == TabLoad.ready && BrowseState.pak-rows.length > 0: ListView {
+                            height: min(max(BrowseState.pak-rows.length * 30px, 120px), 480px);
+                            for row in BrowseState.pak-rows: Rectangle {
+                                height: 30px;
+                                border-radius: Theme.radius;
+                                background: row.is-pak ? Theme.raised
+                                    : (row.is-header && row-ta.has-hover ? Theme.hover : transparent);
+
+                                row-ta := TouchArea {
+                                    enabled: row.is-header && !row.is-pak;
+                                    mouse-cursor: row.is-header && !row.is-pak ? pointer : default;
+                                    clicked => {
+                                        if (row.is-header && !row.is-pak) {
+                                            BrowseState.pak-folder-toggled(row.folder-key);
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: row.is-pak ? Theme.s2 : (Theme.s1 + row.indent * 16px);
+                                        padding-right: Theme.s2;
+                                        spacing: Theme.s2;
+                                        if row.is-header && !row.is-pak: Text {
+                                            text: row.collapsed ? "\u{25b8}" : "\u{25be}";
+                                            color: Theme.text-muted;
+                                            font-size: Theme.text-sm;
+                                            vertical-alignment: center;
+                                            width: 12px;
+                                        }
+                                        Text {
+                                            text: row.label;
+                                            color: row.is-header ? Theme.text : Theme.text-muted;
+                                            font-size: Theme.text-sm;
+                                            font-weight: row.is-header ? 600 : 400;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            overflow: elide;
+                                        }
+                                        if row.meta != "": Text {
+                                            text: row.meta;
+                                            color: Theme.text-faint;
+                                            font-size: Theme.text-sm;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

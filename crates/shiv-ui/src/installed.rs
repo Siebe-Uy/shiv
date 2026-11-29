@@ -1332,15 +1332,7 @@ fn wire_callbacks(app: &App, state: &InstalledState<'_>) {
     state.on_reset(|id| with_installed(|i| i.reset_mod(id.as_str())));
     state.on_restore(|id| with_installed(|i| i.open_restore(id.as_str())));
     state.on_open_detail(|id| {
-        with_installed(|i| {
-            if !crate::browse::show_detail_from(id.as_str(), crate::Screen::Installed) {
-                i.with_state(|s| {
-                    s.set_banner_text(
-                        "This mod is not in the catalog, so it has no detail page.".into(),
-                    );
-                });
-            }
-        });
+        with_installed(|i| i.open_detail(id.as_str()));
     });
     state.on_open_repair(|| {
         with_installed(|i| {
@@ -1833,6 +1825,63 @@ pub(crate) fn nsfw_changed() {
 }
 
 impl Installed {
+    fn open_detail(&self, id: &str) {
+        if crate::browse::show_detail_from(id, crate::Screen::Installed) {
+            return;
+        }
+        let entries = self.entries.borrow();
+        let mods = self.mods.borrow();
+        let Some((entry, installed)) = entries.iter().zip(mods.iter()).find(|(e, _)| e.id == id)
+        else {
+            self.with_state(|s| {
+                s.set_banner_text("Could not find this mod's files on disk.".into());
+            });
+            return;
+        };
+        let (_, source_label) = source_tag(entry);
+        let mut kind_parts = Vec::new();
+        if !source_label.is_empty() {
+            kind_parts.push(source_label.to_owned());
+        } else if !entry.managed {
+            kind_parts.push("Unmanaged".to_owned());
+        } else if entry.local {
+            kind_parts.push("Local".to_owned());
+        }
+        if let Some(paks) = &entry.paks_detail {
+            kind_parts.push(paks.clone());
+        }
+        let description = entry
+            .notes
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| (!entry.detail.trim().is_empty()).then(|| entry.detail.clone()))
+            .unwrap_or_default();
+        let info = crate::ModDetail {
+            id: entry.id.as_str().into(),
+            name: entry.name.as_str().into(),
+            author: SharedString::new(),
+            author_id: SharedString::new(),
+            donation_label: SharedString::new(),
+            kind: kind_parts.join(" \u{b7} ").into(),
+            tags: SharedString::new(),
+            downloads: SharedString::new(),
+            likes: SharedString::new(),
+            added: SharedString::new(),
+            updated: entry.version_label.as_deref().unwrap_or_default().into(),
+            description: description.into(),
+            has_link: false,
+            nsfw: entry.nsfw.unwrap_or(false),
+        };
+        let vpks = installed
+            .vpks
+            .iter()
+            .map(|v| (v.file.clone(), v.enabled))
+            .collect();
+        drop(mods);
+        drop(entries);
+        crate::browse::show_local_detail_from(info, vpks, crate::Screen::Installed);
+    }
+
     fn with_state(&self, f: impl FnOnce(&InstalledState<'_>)) {
         if let Some(app) = self.weak.upgrade() {
             f(&app.global::<InstalledState>());

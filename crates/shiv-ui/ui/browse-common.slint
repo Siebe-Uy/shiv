@@ -78,6 +78,17 @@ export struct TextRow {
     body: string,
 }
 
+// One row inside the virtualized Pak contents tree view.
+export struct PakContentRow {
+    is-header: bool,
+    is-pak: bool,
+    folder-key: string,
+    collapsed: bool,
+    label: string,
+    meta: string,
+    indent: int,
+}
+
 export struct HeroOption {
     name: string,
     selected: bool,
@@ -107,7 +118,7 @@ export global BrowseState {
     in property <bool> gamebanana-enabled: true;
     // The list's scroll offset, kept while the detail page is open.
     in-out property <length> list-scroll;
-    // NSFW thumbnails shown unblurred; off at every start.
+    // NSFW thumbnails shown unblurred (restored from Settings on launch).
     in property <bool> show-nsfw: false;
     // Download picker, shown when a mod offers more than one file.
     in property <bool> picker-open: false;
@@ -120,8 +131,13 @@ export global BrowseState {
     in-out property <bool> has-return-screen: false;
     in-out property <Screen> return-screen: Screen.browse;
     in property <ModDetail> detail;
-    // Detail tabs: 0 Description, 1 Files, 2 Changelog, 3 Comments. The last
-    // three load from GameBanana when first opened.
+    // Which detail tabs apply to the open mod (indices stay fixed: 0 Description,
+    // 1 Files, 2 Changelog, 3 Comments, 4 Pak contents).
+    in property <bool> detail-installed: false;
+    in property <bool> detail-has-description: true;
+    in property <bool> detail-has-remote-tabs: true;
+    in property <bool> detail-has-changelog: true;
+    // Detail tabs: 0 Description, 1 Files, 2 Changelog, 3 Comments, 4 Pak contents.
     in-out property <int> detail-tab: 0;
     in property <[TextRow]> files;
     in property <TabLoad> files-load: TabLoad.idle;
@@ -131,6 +147,11 @@ export global BrowseState {
     in property <[TextRow]> comments;
     in property <TabLoad> comments-load: TabLoad.idle;
     in property <bool> comments-more: false;
+    in property <[PakContentRow]> pak-rows;
+    in property <TabLoad> pak-load: TabLoad.idle;
+    in property <string> pak-summary;
+    in property <string> pak-error;
+    in-out property <string> pak-filter;
     // The detail mod's install state: one row, from the same source as the list.
     in property <[ModRow]> detail-row;
     // Gallery: the large image (blurred for NSFW unless Show NSFW is on).
@@ -165,6 +186,8 @@ export global BrowseState {
     // Load the next page of a tab (2 or 3).
     callback tab-more(int);
     callback tab-retry(int);
+    callback pak-filter-edited(string);
+    callback pak-folder-toggled(string);
     // Show gallery image `index`, or step by `delta` (wraps around).
     callback gallery-select(int);
     callback gallery-step(int);

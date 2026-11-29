@@ -32,6 +32,7 @@ pub mod sidecar;
 pub mod steam_user;
 pub mod timestamp;
 pub mod vanilla;
+pub mod vpk_inspect;
 
 /// Shiv's settings folder: `shiv` under the user's settings folder
 /// (`$XDG_CONFIG_HOME` or `~/.config`, `%APPDATA%`, `~/Library/Application

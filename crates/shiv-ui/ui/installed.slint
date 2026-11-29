@@ -91,7 +91,7 @@ export global InstalledState {
     callback open-repair();
     // Replace a local or hand-added mod's files with a newer file.
     callback update-file(string);
-    // Open the mod's catalog detail page (managed mods only).
+    // Open the mod's detail page (catalog details or local Pak contents).
     callback open-detail(string);
     // Rename or annotate a managed mod, or adopt one Shiv did not install.
     callback edit(string);
@@ -227,11 +227,9 @@ component InstalledRowView inherits Rectangle {
         // The content sits inside the hover area, so pointing at a control
         // keeps the card hovered and its actions visible.
         hover-area := TouchArea {
-            mouse-cursor: root.item.managed && !root.item.local ? pointer : default;
+            mouse-cursor: pointer;
             clicked => {
-                if (root.item.managed && !root.item.local) {
-                    InstalledState.open-detail(root.item.id);
-                }
+                InstalledState.open-detail(root.item.id);
             }
 
             HorizontalLayout {
@@ -384,9 +382,7 @@ component InstalledRowView inherits Rectangle {
                         TouchArea {
                             mouse-cursor: hover-area.mouse-cursor;
                             clicked => {
-                                if (root.item.managed && !root.item.local) {
-                                    InstalledState.open-detail(root.item.id);
-                                }
+                                InstalledState.open-detail(root.item.id);
                             }
                             changed has-hover => {
                                 if (self.has-hover) {
