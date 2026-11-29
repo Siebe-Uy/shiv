@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.9.0" date="2026-11-29">
+      <description>
+        <p>add tracker profile links, Settings screen, and separate CompLock/Performance tabs</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-11-28">
       <description>
         <p>Version label in sidebar, CompLock / Performance redesign with credits and web configurator links, drag-and-drop HP bar / hitsound detection, builder removal, and luxus/shiv repository links.</p>
