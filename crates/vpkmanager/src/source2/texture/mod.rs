@@ -30,9 +30,12 @@
 //! `data_block.offset + data_block.size`. Mips are written smallest to
 //! largest, so mip0 sits at the *end* of the resource.
 
+#[cfg(feature = "texture-edit")]
 pub mod decode;
+#[cfg(feature = "texture-edit")]
 pub mod encode;
 pub mod format;
+#[cfg(feature = "texture-edit")]
 mod vtex;
 
 use byteorder::{ByteOrder, LittleEndian};
@@ -40,6 +43,7 @@ use byteorder::{ByteOrder, LittleEndian};
 use crate::source2::error::DecodeError;
 use crate::source2::resource::Resource;
 use format::{TextureFlags, TextureFormat};
+#[cfg(feature = "texture-edit")]
 pub use vtex::{encode_vtex_png_rgba8888, encode_vtex_png_rgba8888_from_png};
 
 const TEXTURE_VERSION: u16 = 1;
@@ -264,6 +268,7 @@ fn special_dependency_has(value: &crate::source2::kv3::Value, needle: &str) -> b
 /// `scale = (B>>3)+1`, `co = (R-128)/scale`, `cg = (G-128)/scale`, then
 /// `R = Y+co-cg`, `G = Y+cg`, `B = Y-co-cg`, `A = 255`. Integer division
 /// truncates toward zero, matching VRF's C#. A no-op for non-RGBA8 data.
+#[cfg(feature = "texture-edit")]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(crate) fn apply_ycocg(image: &mut Image) {
     let ImageData::Rgba8(px) = &mut image.data else {

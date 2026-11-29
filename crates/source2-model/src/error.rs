@@ -14,6 +14,7 @@ pub enum Source2Error {
     UnsupportedFormat(String),
     #[error("texture decode failed: {0}")]
     Decode(String),
+    #[cfg(feature = "full")]
     #[error("image encode failed: {0}")]
     Encode(#[from] image::ImageError),
 }

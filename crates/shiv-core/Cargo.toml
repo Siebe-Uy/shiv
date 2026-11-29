@@ -47,7 +47,7 @@ md-5 = "0.10"
 
 [dev-dependencies]
 # Writes real VPKs (with inner paths) for the update-matching tests.
-vpkmanager = { path = "../vpkmanager" }
+vpkmanager = { path = "../vpkmanager", default-features = false }
 tempfile = "3"
 crc32fast = "1"
 # Builds the 7z fixtures the install tests read back; resolver 3 keeps the

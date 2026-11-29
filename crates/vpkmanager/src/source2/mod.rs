@@ -17,6 +17,7 @@
 //! Keep this subtree close to upstream so a future `morphic` release can be
 //! re-vendored; new behavior belongs in the modules beside it, not in here.
 
+#[cfg(feature = "texture-edit")]
 pub mod edit;
 pub mod error;
 pub mod kv3;
@@ -47,11 +48,13 @@ pub fn inspect(bytes: &[u8]) -> Result<TextureInfo, DecodeError> {
 }
 
 /// Decode the top mip of the first slice/face.
+#[cfg(feature = "texture-edit")]
 pub fn decode(bytes: &[u8]) -> Result<Image, DecodeError> {
     decode_at(bytes, &DecodeOptions::default())
 }
 
 /// Decode a specific mip/slice/face.
+#[cfg(feature = "texture-edit")]
 pub fn decode_at(bytes: &[u8], opts: &DecodeOptions) -> Result<Image, DecodeError> {
     let resource = resource::Resource::parse(bytes)?;
     let data = resource.data_block()?;
@@ -61,4 +64,5 @@ pub fn decode_at(bytes: &[u8], opts: &DecodeOptions) -> Result<Image, DecodeErro
     texture::decode::decode_image(&info, pixels, opts)
 }
 
+#[cfg(feature = "texture-edit")]
 pub use texture::encode::encode_image;

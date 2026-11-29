@@ -10,6 +10,7 @@ pub enum VpkManagerError {
     Decode(#[from] DecodeError),
     #[error("failed to write Source 2 asset: {0}")]
     Encode(#[from] EncodeError),
+    #[cfg(feature = "texture-edit")]
     #[error("unsupported image: {0}")]
     Image(#[from] image::ImageError),
     #[error("unsupported audio: {0}")]

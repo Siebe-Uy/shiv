@@ -196,6 +196,7 @@ impl<'a> Resource<'a> {
 /// pixel payload as `tail`. Blocks themselves are 16-byte aligned; `tail` begins
 /// after the aligned final block payload and is not represented in the block
 /// table.
+#[cfg(feature = "texture-edit")]
 pub(crate) fn build_resource_with_tail(
     blocks: &[([u8; 4], &[u8])],
     tail: &[u8],

@@ -149,6 +149,14 @@ stale slots with `SidecarError::BadPak`, `DuplicatePak`, or `StalePak`.
 backed by `scripts/check_pak_occupancy.py`
 (`cargo test -p shiv-core --test pak_occupancy`).
 
+## Dependency budget keeps the shipped binary lean
+
+`scripts/check_dep_budget.py` (enforced in `.github/workflows/ci.yml`) runs
+`cargo tree --locked -p shiv-ui --edges normal` and fails closed if pruned
+codecs or script engines (`symphonia`, `symphonia-core`, `rquickjs`,
+`intel_tex_2`, `bcdec_rs`, `zstd-sys`, `meshopt`, `texture2ddecoder`) or
+unneeded `image` features enter `shiv-ui`'s runtime dependency graph.
+
 ## Global caches release when idle
 
 Process-lifetime `OnceLock` caches must either stay within an explicit budget

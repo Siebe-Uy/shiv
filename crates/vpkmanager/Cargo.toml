@@ -10,11 +10,16 @@ name = "vpkmanager"
 crate-type = ["rlib"]
 path = "src/lib.rs"
 
+[features]
+default = ["audio-edit", "texture-edit"]
+audio-edit = ["dep:symphonia"]
+texture-edit = ["dep:bcdec_rs", "dep:intel_tex_2", "dep:rayon", "dep:image"]
+
 [dependencies]
 thiserror = "2.0"
 # Decodes sound replacements the game can't take as-is (OGG, FLAC) and the
 # MP3s volume and mute edits have to rework, into PCM for a PCM16 container.
-symphonia = { version = "0.5", default-features = false, features = [
+symphonia = { version = "0.5", default-features = false, optional = true, features = [
   "flac",
   "mp3",
   "ogg",
@@ -34,13 +39,13 @@ ruzstd = "0.8.3"
 # Pure-Rust BC1..BC7 decode, and the Intel ISPC texture compressor for the
 # re-encode. `intel_tex_2` ships prebuilt object files, so no ISPC toolchain is
 # needed to build.
-bcdec_rs = "0.2"
-intel_tex_2 = "0.5"
+bcdec_rs = { version = "0.2", optional = true }
+intel_tex_2 = { version = "0.5", optional = true }
 # BCn blocks are independent, so a large mip's re-encode is split across cores.
-rayon = "1"
+rayon = { version = "1", optional = true }
 # Inline PNG/JPEG/WebP textures store a literal compressed image, and user
 # replacements arrive as ordinary image files.
-image = { version = "0.25", default-features = false, features = [
+image = { version = "0.25", default-features = false, optional = true, features = [
   "bmp",
   "ico",
   "jpeg",

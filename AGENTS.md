@@ -41,6 +41,7 @@ Pick one issue or one coherent concern per PR, with its own proof.
 | No `unwrap`/`expect` in production code of `shiv-core`, `shiv-api`, `shiv-repair`, `shiv-ui` | `#![deny(clippy::unwrap_used, clippy::expect_used)]` at each crate root |
 | First-party crates stay clean under Clippy's pedantic group | `#![deny(clippy::pedantic)]` + `clippy.toml` (`doc-valid-idents`) |
 | CI bench diffs fail closed on empty/missing logs or >25% significant regressions | `.github/workflows/perf.yml` + `scripts/bench_diff_summary.py` |
+| Release dependency budget forbids heavy codecs (`symphonia`, `intel_tex_2`, `bcdec_rs`, `meshopt`, `zstd-sys`, `texture2ddecoder`, extra `image` features) | `scripts/check_dep_budget.py` in `.github/workflows/ci.yml` |
 
 Full details and bug provenance are in `docs/code-quality.md`.
 
@@ -54,7 +55,7 @@ Full details and bug provenance are in `docs/code-quality.md`.
 
 ## The non-negotiables
 
-- Green checks after edits: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo clippy --locked -p shiv-ui --features dev-probe --all-targets -- -D warnings`, `python3 -m unittest discover -s scripts -p 'test_*.py'`, and `cargo test --locked --workspace`. Locally, use `nix develop -c ...` on Linux or `export CC=/usr/bin/cc CXX=/usr/bin/cc` on macOS.
+- Green checks after edits: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo clippy --locked -p shiv-ui --features dev-probe --all-targets -- -D warnings`, `python3 scripts/check_dep_budget.py`, `python3 -m unittest discover -s scripts -p 'test_*.py'`, and `cargo test --locked --workspace`. Locally, use `nix develop -c ...` on Linux or `export CC=/usr/bin/cc CXX=/usr/bin/cc` on macOS.
 - **lea** (`ssh lea.local`) is the Linux reference machine for hardware measurements recorded in `docs/perf-results.md`.
 - No "what" inline comments; inline comments only for non-obvious **why** (1–2 lines). Doc comments state contracts on public items (and private `/// Worker body` helpers read by `guards.rs`).
 - Every PR ends by answering: *What did you prove?* (mandatory) — plus *What did you make faster?* and *What did you make smaller?* (or an explicit note that existing gates stay unchanged).

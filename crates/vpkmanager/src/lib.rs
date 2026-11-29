@@ -12,25 +12,35 @@
 //! `source2` module for what was and was not taken.
 
 pub mod audio;
+#[cfg(feature = "audio-edit")]
 pub mod audio_edit;
 pub mod error;
 pub mod material_repair;
 pub mod mesh_edit;
 pub mod pack;
+#[cfg(feature = "texture-edit")]
 pub mod particle_edit;
+#[cfg(feature = "texture-edit")]
 pub mod pattern;
 pub mod resource_id;
+#[cfg(feature = "audio-edit")]
 pub mod sound_edit;
 pub mod source2;
+#[cfg(feature = "texture-edit")]
 pub mod texture_edit;
 
+#[cfg(feature = "audio-edit")]
 pub use audio_edit::{SoundAdjust, SoundSource, is_decodable_audio, rebuild_sound};
 pub use error::{Result, VpkManagerError};
 pub use mesh_edit::hide_draw_calls;
 pub use pack::pack_directory;
+#[cfg(feature = "texture-edit")]
 pub use particle_edit::recolor_particle_colors;
+#[cfg(feature = "texture-edit")]
 pub use pattern::{Pattern, PatternStyle, pattern_swatch, pattern_texture};
+#[cfg(feature = "audio-edit")]
 pub use sound_edit::{SoundInput, classify_sound_input, swap_sound};
+#[cfg(feature = "texture-edit")]
 pub use texture_edit::{
     EditedTexture, Recolor, paint_texture, recolor_texture, replace_texture_image,
 };

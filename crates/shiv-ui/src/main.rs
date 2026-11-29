@@ -309,26 +309,28 @@ fn run() -> Result<(), slint::PlatformError> {
     pack_store::PackStore::refresh(&app.as_weak(), &pack);
     #[cfg(all(unix, not(target_vendor = "apple")))]
     warm_fallback_fonts();
-    let mut start_screen = settings::screen_for(app_settings.effective_startup_screen());
+    let saved_screen = settings::screen_for(app_settings.effective_startup_screen());
     // Debug builds only: `SHIV_SCREEN` overrides the remembered startup screen.
     #[cfg(debug_assertions)]
-    if let Some(n) = std::env::var("SHIV_SCREEN")
+    let start_screen = std::env::var("SHIV_SCREEN")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-    {
-        const ALL: [Screen; 9] = [
-            Screen::Browse,
-            Screen::Installed,
-            Screen::Crosshair,
-            Screen::Complock,
-            Screen::Performance,
-            Screen::Repair,
-            Screen::Profiles,
-            Screen::Activity,
-            Screen::Settings,
-        ];
-        start_screen = ALL[n.min(ALL.len() - 1)];
-    }
+        .map_or(saved_screen, |n| {
+            const ALL: [Screen; 9] = [
+                Screen::Browse,
+                Screen::Installed,
+                Screen::Crosshair,
+                Screen::Complock,
+                Screen::Performance,
+                Screen::Repair,
+                Screen::Profiles,
+                Screen::Activity,
+                Screen::Settings,
+            ];
+            ALL[n.min(ALL.len() - 1)]
+        });
+    #[cfg(not(debug_assertions))]
+    let start_screen = saved_screen;
     if start_screen != Screen::Browse {
         activate_screen(&app, start_screen);
     }

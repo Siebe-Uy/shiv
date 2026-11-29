@@ -48,8 +48,10 @@ jobs:
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo clippy --locked -p shiv-ui --features dev-probe --all-targets -- -D warnings
-      - name: Script tests
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Script & dependency budget checks
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 scripts/check_dep_budget.py
       - name: Test
         run: cargo test --locked --workspace
 

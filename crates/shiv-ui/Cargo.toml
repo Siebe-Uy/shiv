@@ -66,4 +66,4 @@ winresource = "0.1"
 i-slint-backend-testing = { version = "=1.18.1", default-features = false, features = ["renderer-software"] }
 tiny_http = "0.12.0"
 # Builds repair fixtures (compiled game data packed into VPKs) in tests.
-vpkmanager = { path = "../vpkmanager" }
+vpkmanager = { path = "../vpkmanager", default-features = false }
