@@ -27,7 +27,9 @@ mod platform;
 pub mod profiles;
 pub mod registry;
 pub mod reset;
+pub mod settings;
 pub mod sidecar;
+pub mod steam_user;
 pub mod timestamp;
 pub mod vanilla;
 

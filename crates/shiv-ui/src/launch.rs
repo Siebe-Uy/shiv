@@ -489,11 +489,18 @@ impl Launch {
         };
         match app.get_screen() {
             crate::screen::INSTALLED => app.global::<InstalledState>().invoke_refresh(),
-            crate::screen::SOURCES => app.global::<SourcesState>().invoke_refresh(),
             crate::screen::CROSSHAIR => app.global::<CrosshairState>().invoke_shown(),
-            crate::screen::PERFORMANCE => app.global::<PerfState>().invoke_shown(),
+            crate::screen::COMPLOCK | crate::screen::PERFORMANCE => {
+                app.global::<PerfState>().invoke_shown();
+            }
             crate::screen::REPAIR => app.global::<RepairState>().invoke_shown(),
             crate::screen::PROFILES => app.global::<ProfilesState>().invoke_shown(),
+            crate::screen::SETTINGS => {
+                app.global::<crate::SettingsState>().invoke_shown();
+                if app.global::<crate::SettingsState>().get_tab() == 1 {
+                    app.global::<SourcesState>().invoke_refresh();
+                }
+            }
             _ => {}
         }
     }

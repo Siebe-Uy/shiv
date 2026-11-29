@@ -40,6 +40,7 @@ mod pack_store;
 mod performance;
 mod profiles;
 mod repair;
+mod settings;
 mod source_filter;
 mod sources;
 mod thumbs;
@@ -117,20 +118,38 @@ pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     )
 }
 
-/// Screen indices matching `App.screens` in `ui/app.slint`.
+/// Screen indices matching `App`'s sidebar and pages in `ui/app.slint`.
 pub(crate) mod screen {
     pub(crate) const BROWSE: i32 = 0;
     pub(crate) const INSTALLED: i32 = 1;
-    pub(crate) const SOURCES: i32 = 2;
-    pub(crate) const CROSSHAIR: i32 = 3;
+    pub(crate) const CROSSHAIR: i32 = 2;
+    pub(crate) const COMPLOCK: i32 = 3;
     pub(crate) const PERFORMANCE: i32 = 4;
     pub(crate) const REPAIR: i32 = 5;
     pub(crate) const PROFILES: i32 = 6;
-    #[cfg_attr(
-        not(debug_assertions),
-        allow(dead_code, reason = "read only by the debug SHIV_SCREEN block")
-    )]
     pub(crate) const ACTIVITY: i32 = 7;
+    pub(crate) const SETTINGS: i32 = 8;
+}
+
+/// Switch to `target` from Rust and trigger its initial load/shown hook
+/// (setting `screen` from Rust does not fire Slint's `changed screen`).
+fn activate_screen(app: &App, target: i32) {
+    let clamped = target.clamp(screen::BROWSE, screen::SETTINGS);
+    app.set_screen(clamped);
+    match clamped {
+        screen::INSTALLED => app.global::<InstalledState>().invoke_refresh(),
+        screen::CROSSHAIR => app.global::<CrosshairState>().invoke_shown(),
+        screen::COMPLOCK | screen::PERFORMANCE => app.global::<PerfState>().invoke_shown(),
+        screen::REPAIR => app.global::<RepairState>().invoke_shown(),
+        screen::PROFILES => app.global::<ProfilesState>().invoke_shown(),
+        screen::SETTINGS => {
+            app.global::<SettingsState>().invoke_shown();
+            if app.global::<SettingsState>().get_tab() == 1 {
+                app.global::<SourcesState>().invoke_refresh();
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Show the Repair screen (from a stale-package notice elsewhere).
@@ -199,6 +218,7 @@ fn run() -> Result<(), slint::PlatformError> {
     performance::attach(&app, &api_url, pack.clone());
     profiles::attach(&app);
     sources::attach(&app);
+    let app_settings = settings::attach(&app);
     // Browse lists the added sources' mods from the start, not only once
     // the Sources screen has been opened (and a remembered source filter
     // has something to show).
@@ -209,23 +229,17 @@ fn run() -> Result<(), slint::PlatformError> {
     pack_store::PackStore::refresh(&app.as_weak(), &pack);
     #[cfg(all(unix, not(target_vendor = "apple")))]
     warm_fallback_fonts();
-    // Debug builds only: open on another screen (e.g. for screenshots); 0 is Browse.
+    let mut start_screen = settings::screen_id(app_settings.effective_startup_screen());
+    // Debug builds only: `SHIV_SCREEN` overrides the remembered startup screen.
     #[cfg(debug_assertions)]
     if let Some(n) = std::env::var("SHIV_SCREEN")
         .ok()
         .and_then(|v| v.parse::<i32>().ok())
     {
-        app.set_screen(n.clamp(screen::BROWSE, screen::ACTIVITY));
-        // Setting the screen from Rust does not run `changed screen`.
-        match app.get_screen() {
-            screen::INSTALLED => app.global::<InstalledState>().invoke_refresh(),
-            screen::SOURCES => app.global::<SourcesState>().invoke_refresh(),
-            screen::CROSSHAIR => app.global::<CrosshairState>().invoke_shown(),
-            screen::PERFORMANCE => app.global::<PerfState>().invoke_shown(),
-            screen::REPAIR => app.global::<RepairState>().invoke_shown(),
-            screen::PROFILES => app.global::<ProfilesState>().invoke_shown(),
-            _ => {}
-        }
+        start_screen = n.clamp(screen::BROWSE, screen::SETTINGS);
+    }
+    if start_screen != screen::BROWSE {
+        activate_screen(&app, start_screen);
     }
     let out = app.run();
     #[cfg(any(debug_assertions, feature = "dev-probe"))]
@@ -433,21 +447,19 @@ mod tests {
             ElementHandle::find_by_accessible_label(&app, "Downloads").count(),
             0
         );
-        for (i, screen) in [
-            "Installed",
-            "Sources",
-            "Crosshair",
-            "CompLock / Performance",
-            "Repair",
-            "Profiles",
-            "Activity",
-            "Browse",
-        ]
-        .iter()
-        .enumerate()
-        {
-            click(&app, screen);
-            assert_eq!(app.get_screen(), ((i + 1) % 8) as i32, "{screen}");
+        for (expected, label) in [
+            (screen::INSTALLED, "Installed"),
+            (screen::CROSSHAIR, "Crosshair"),
+            (screen::COMPLOCK, "CompLock"),
+            (screen::PERFORMANCE, "Performance"),
+            (screen::REPAIR, "Repair"),
+            (screen::PROFILES, "Profiles"),
+            (screen::ACTIVITY, "Activity"),
+            (screen::SETTINGS, "Settings"),
+            (screen::BROWSE, "Browse"),
+        ] {
+            click(&app, label);
+            assert_eq!(app.get_screen(), expected, "{label}");
         }
         let api = stub_api();
         install_cancel_and_failure(&api);
@@ -469,6 +481,7 @@ mod tests {
         drift_reset_flow();
         downloads::storm::progress_storm_flow(&app);
         activity_flow();
+        settings_and_tracker_flow();
     }
 
     fn complock_artifact_store_flow() {
@@ -603,7 +616,7 @@ mod tests {
             },
         );
         app2.show().expect("show2");
-        app2.set_screen(4);
+        app2.set_screen(screen::COMPLOCK);
         app2.global::<PerfState>().invoke_shown();
         pack_store::PackStore::refresh(&app2.as_weak(), &waiting_store);
         let waiting_check = waiting_store.clone();
@@ -1005,7 +1018,7 @@ mod tests {
         downloads::attach(&app);
         performance::attach_with(&app, deps);
         app.show().expect("show");
-        app.set_screen(4);
+        app.set_screen(screen::COMPLOCK);
         app.global::<PerfState>().invoke_shown();
         assert!(run_until(&app, Duration::from_secs(60), |a| {
             let s = a.global::<PerfState>();
@@ -1095,13 +1108,16 @@ mod tests {
         app.window()
             .set_size(slint::LogicalSize::new(1120.0, 760.0));
         app.show().expect("show");
-        app.set_screen(4);
-        app.global::<PerfState>().invoke_shown();
         let section = std::env::var("SHIV_RENDER_SECTION")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        app.global::<PerfState>().set_section(section);
+        app.set_screen(if section == 1 {
+            screen::PERFORMANCE
+        } else {
+            screen::COMPLOCK
+        });
+        app.global::<PerfState>().invoke_shown();
         assert!(run_until(&app, Duration::from_secs(60), |a| {
             let s = a.global::<PerfState>();
             s.get_load_state() == LoadState::Ready && s.get_pack_rows().row_count() > 0
@@ -1197,7 +1213,9 @@ mod tests {
         };
 
         // Sources: the saved list loads, and our live descriptor is added.
-        app.set_screen(2);
+        app.set_screen(screen::SETTINGS);
+        app.global::<SettingsState>().set_tab(1);
+        app.global::<SourcesState>().invoke_refresh();
         let loaded = wait(
             20,
             Box::new(|a| {
@@ -1278,8 +1296,8 @@ mod tests {
             format!("{version:?}"),
         ));
 
-        // CompLock: HUD++ and the two-part pak through Performance.
-        app.set_screen(4);
+        // CompLock: HUD++ and the two-part pak through CompLock.
+        app.set_screen(screen::COMPLOCK);
         app.global::<PerfState>().invoke_shown();
         let perf_ready = wait(
             60,
@@ -1974,7 +1992,7 @@ mod tests {
             let s = a.global::<PerfState>();
             s.get_load_state() == LoadState::Ready && s.get_status().contains("settings set")
         };
-        app.set_screen(4);
+        app.set_screen(screen::COMPLOCK);
         assert!(run_until(&app, Duration::from_secs(20), ready));
         assert_eq!(
             state.get_status().as_str(),
@@ -1992,6 +2010,34 @@ mod tests {
         assert_eq!(rows[1].name.as_str(), "r_ssao");
         assert_eq!(state.get_rows().row_count(), 4);
 
+        // At the default window size the CompLock options are the CompLock
+        // page's one scroll, from the profile bar down to the footer: no small
+        // box of their own (it was 198 px). Switching to Performance keeps the
+        // catalog loaded.
+        app.window()
+            .set_size(slint::LogicalSize::new(1120.0, 760.0));
+        run_until(&app, Duration::from_millis(50), |_| false);
+        assert_eq!(app.get_screen(), screen::COMPLOCK);
+        let options = ElementHandle::find_by_element_id(&app, "PerfShell::complock-options")
+            .next()
+            .expect("the CompLock options list");
+        let bottom = options.absolute_position().y + options.size().height;
+        assert!(options.size().height > 360.0, "{:?}", options.size());
+        let footer = ElementHandle::find_by_element_id(&app, "PerfShell::footer")
+            .next()
+            .expect("the Apply footer");
+        assert!(
+            (bottom - footer.absolute_position().y).abs() < 1.0,
+            "reaches the footer: {bottom}"
+        );
+        click(&app, "Performance");
+        assert_eq!(app.get_screen(), screen::PERFORMANCE);
+        assert_eq!(
+            ElementHandle::find_by_element_id(&app, "PerfShell::complock-options").count(),
+            0
+        );
+        assert_eq!(fetches.load(Ordering::Relaxed), 1);
+
         // A preset stages its allowed ConVars edits; nothing is written yet.
         click(&app, "Balanced preset");
         assert_eq!(state.get_active_tier(), 1);
@@ -2004,36 +2050,6 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&paths.gameinfo).expect("read"),
             original
-        );
-
-        // At the default window size the CompLock options are the page's
-        // one scroll, from the tabs down to the footer: no small box of
-        // their own (it was 198 px).
-        app.window()
-            .set_size(slint::LogicalSize::new(1120.0, 760.0));
-        run_until(&app, Duration::from_millis(50), |_| false);
-        assert_eq!(
-            state.get_section(),
-            0,
-            "CompLock options are the first view"
-        );
-        let options = ElementHandle::find_by_element_id(&app, "PerformancePage::complock-options")
-            .next()
-            .expect("the CompLock options list");
-        let bottom = options.absolute_position().y + options.size().height;
-        assert!(options.size().height > 360.0, "{:?}", options.size());
-        let footer = ElementHandle::find_by_element_id(&app, "PerformancePage::footer")
-            .next()
-            .expect("the Apply footer");
-        assert!(
-            (bottom - footer.absolute_position().y).abs() < 1.0,
-            "reaches the footer: {bottom}"
-        );
-        click(&app, "All settings");
-        assert_eq!(state.get_section(), 1);
-        assert_eq!(
-            ElementHandle::find_by_element_id(&app, "PerformancePage::complock-options").count(),
-            0
         );
 
         // The editor follows the convar's kind and range.
@@ -2215,23 +2231,24 @@ mod tests {
         );
         assert!(card.note.contains("hero models"), "{}", card.note);
 
-        // Staging CompLock works like staging a preset: it replaces the
-        // staged set, and nothing is written until Apply.
+        // Staging CompLock from the CompLock screen replaces the staged preset,
+        // and nothing is written until Apply.
+        assert!(
+            ElementHandle::find_by_accessible_label(&app, "Balanced preset")
+                .next()
+                .is_some()
+        );
+        click(&app, "CompLock");
+        assert_eq!(app.get_screen(), screen::COMPLOCK);
         assert!(
             ElementHandle::find_by_accessible_label(&app, "CompLock (recommended) preset")
                 .next()
                 .is_some()
         );
-        let complock_chip =
-            ElementHandle::find_by_accessible_label(&app, "CompLock (recommended) preset")
-                .next()
-                .expect("CompLock chip");
-        let balanced_chip = ElementHandle::find_by_accessible_label(&app, "Balanced preset")
-            .next()
-            .expect("Balanced chip");
         assert!(
-            complock_chip.absolute_position().x < balanced_chip.absolute_position().x,
-            "CompLock (recommended) appears first in config profile selection"
+            ElementHandle::find_by_accessible_label(&app, "Balanced preset")
+                .next()
+                .is_none()
         );
         click(&app, "CompLock (recommended) preset");
         assert!(state.get_complock_staged());
@@ -2358,7 +2375,7 @@ mod tests {
         app.window()
             .set_size(slint::LogicalSize::new(1120.0, 760.0));
         let state = app.global::<PerfState>();
-        app.set_screen(4);
+        app.set_screen(screen::COMPLOCK);
         let ready = |a: &App| {
             let s = a.global::<PerfState>();
             s.get_load_state() == LoadState::Ready && s.get_pack_rows().row_count() > 0
@@ -2417,24 +2434,20 @@ mod tests {
         });
         scroll_to_button(
             &app,
-            "PerformancePage::complock-options",
+            "PerfShell::complock-options",
             "Make your own in the HP Bar Builder",
         )
         .invoke_accessible_default_action();
         scroll_to_button(
             &app,
-            "PerformancePage::complock-options",
+            "PerfShell::complock-options",
             "deadlockconfig.com/docs/hitsound/",
         )
         .invoke_accessible_default_action();
-        scroll_to_button(
-            &app,
-            "PerformancePage::complock-options",
-            "Open Hitsound Builder",
-        )
-        .invoke_accessible_default_action();
+        scroll_to_button(&app, "PerfShell::complock-options", "Open Hitsound Builder")
+            .invoke_accessible_default_action();
         if let Some(sv) =
-            ElementHandle::find_by_element_id(&app, "PerformancePage::complock-options").next()
+            ElementHandle::find_by_element_id(&app, "PerfShell::complock-options").next()
         {
             sv.scroll(0.0, 20_000.0);
             run_until(&app, Duration::from_millis(20), |_| false);
@@ -2539,8 +2552,8 @@ mod tests {
         pointer_click(&app, &nav("Installed"));
         assert_eq!(app.get_screen(), 1);
         run_until(&app, Duration::from_millis(100), |_| false);
-        pointer_click(&app, &nav("CompLock / Performance"));
-        assert_eq!(app.get_screen(), 4);
+        pointer_click(&app, &nav("CompLock"));
+        assert_eq!(app.get_screen(), screen::COMPLOCK);
         assert!(
             run_until(&app, Duration::from_secs(20), ready),
             "the CompLock options are back after a nav round trip: {} rows",
@@ -2555,11 +2568,16 @@ mod tests {
             "the soundcap row is on screen"
         );
 
-        // Installing a CompLock option while CompLock is not selected auto-switches
-        // the config profile to CompLock and shows the compatibility notice.
+        // Installing a CompLock option while a Performance preset is staged
+        // auto-switches the config profile to CompLock and shows the compatibility notice.
+        pointer_click(&app, &nav("Performance"));
+        assert_eq!(app.get_screen(), screen::PERFORMANCE);
         click(&app, "Balanced preset");
         assert_eq!(state.get_active_tier(), 1);
         assert!(!state.get_complock_staged());
+        pointer_click(&app, &nav("CompLock"));
+        assert_eq!(app.get_screen(), screen::COMPLOCK);
+        run_until(&app, Duration::from_millis(50), |_| false);
         let label = pack_row(&app, "soundcap").install_label.to_string();
         let install = ElementHandle::find_by_accessible_label(&app, &label)
             .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
@@ -2640,7 +2658,7 @@ mod tests {
         run_until(&app, Duration::from_millis(1100), |_| false);
         let scroll_soundcap_into_view = || {
             if let Some(sv) =
-                ElementHandle::find_by_element_id(&app, "PerformancePage::complock-options").next()
+                ElementHandle::find_by_element_id(&app, "PerfShell::complock-options").next()
             {
                 for _ in 0..10 {
                     let c = ElementHandle::find_by_accessible_label(&app, "Sound stack update cap")
@@ -2906,7 +2924,7 @@ mod tests {
         // Defaults until shown; showing reads the hero settings on a worker.
         assert_eq!(state.get_values().pip_gap, 0.0);
         // (`changed screen` runs on the event loop, not inside set_screen.)
-        app.set_screen(3);
+        app.set_screen(screen::CROSSHAIR);
         let loaded = |a: &App| {
             let s = a.global::<CrosshairState>();
             !s.get_loading() && s.get_values().pip_gap == 5.0
@@ -3223,7 +3241,7 @@ mod tests {
         // Fixing the files elsewhere: a screen change refreshes the count.
         std::fs::remove_file(&bad).expect("remove");
         std::fs::remove_file(&bad2).expect("remove");
-        app.set_screen(3);
+        app.set_screen(screen::CROSSHAIR);
         assert!(run_until(&app, Duration::from_secs(20), count(0)));
 
         // Clean: Launch goes straight through.
@@ -3745,8 +3763,10 @@ mod tests {
         assert!(!reloaded.sources()[0].predates_origins());
         assert!(paths.addons.join("pak01_dir.vpk").is_file());
 
-        // Built-in GameBanana toggle and docs links on Sources (#68).
-        app.set_screen(2);
+        // Built-in GameBanana toggle and docs links on Settings -> Sources (#68).
+        app.set_screen(screen::SETTINGS);
+        app.global::<SettingsState>().set_tab(1);
+        app.global::<SourcesState>().invoke_refresh();
         let docs_links = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let docs_sink = docs_links.clone();
         sources::set_opener(move |u| {
@@ -4925,13 +4945,13 @@ mod tests {
         assert_eq!(state.get_summary().as_str(), "32 mods");
 
         // Opened from another screen, Back returns there.
-        assert!(!browse::show_detail_from("missing", 3));
-        assert!(browse::show_detail_from("f4", 3));
-        assert_eq!(app.get_screen(), 0);
+        assert!(!browse::show_detail_from("missing", screen::CROSSHAIR));
+        assert!(browse::show_detail_from("f4", screen::CROSSHAIR));
+        assert_eq!(app.get_screen(), screen::BROWSE);
         assert!(state.get_detail_open());
         click(&app, "Back");
         assert!(!state.get_detail_open());
-        assert_eq!(app.get_screen(), 3);
+        assert_eq!(app.get_screen(), screen::CROSSHAIR);
         assert_eq!(state.get_return_screen(), -1);
         app.set_screen(0);
 
@@ -5843,5 +5863,218 @@ mod tests {
         }));
 
         downloads::set_dir_for_test(None);
+    }
+
+    fn settings_and_tracker_flow() {
+        use i_slint_backend_testing::AccessibleRole;
+        use shiv_core::settings::{self as core_settings, AppSettings, StartupScreen};
+        use shiv_core::steam_user::{STEAM_ID64_BASE, SteamAccount};
+        use slint::Model;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings_path = dir.path().join("settings.json");
+        let opened = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = opened.clone();
+
+        let app = App::new().expect("app");
+        app.window()
+            .set_size(slint::LogicalSize::new(1120.0, 760.0));
+        settings::attach_with(
+            &app,
+            AppSettings::default(),
+            settings::Deps {
+                settings_path: Some(settings_path.clone()),
+                discover_accounts: Arc::new(|| {
+                    vec![SteamAccount {
+                        account_id: 64_826_869,
+                        persona_name: "luxus".into(),
+                        account_name: "pureluxus".into(),
+                        most_recent: true,
+                        auto_login: true,
+                        timestamp: 1_795_801_798,
+                    }]
+                }),
+                opener: Arc::new(move |url| {
+                    sink.lock().expect("lock").push(url.to_owned());
+                    Ok(())
+                }),
+            },
+        );
+        app.show().expect("show");
+
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            let s = a.global::<SettingsState>();
+            s.get_tracker_ready() && s.get_active_account_id().as_str() == "64826869"
+        }));
+        assert!(
+            ElementHandle::find_by_accessible_label(&app, "Your tracker profile")
+                .next()
+                .is_some()
+        );
+
+        let button_named = |a: &App, label: &str| {
+            ElementHandle::find_by_accessible_label(a, label)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        };
+        let switch_named = |a: &App, label: &str| {
+            ElementHandle::find_by_accessible_label(a, label)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+        };
+        let tab_named = |a: &App, label: &str| {
+            ElementHandle::find_by_accessible_label(a, label)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Tab))
+        };
+
+        for label in ["Deadlock Labs", "Deadchaps", "Statlocker", "Deadlock API"] {
+            button_named(&app, label)
+                .unwrap_or_else(|| panic!("tracker button {label}"))
+                .invoke_accessible_default_action();
+        }
+        let check_opened = opened.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            check_opened.lock().expect("lock").len() == 4
+        }));
+        assert_eq!(
+            opened.lock().expect("lock").as_slice(),
+            [
+                "https://deadlocklabs.gg/player/64826869/",
+                "https://www.deadchaps.gg/player/64826869",
+                "https://statlocker.gg/profile/64826869",
+                "https://deadlock-api.com/tracker/players/64826869",
+            ]
+        );
+
+        tab_named(&app, "Settings")
+            .expect("Settings tab")
+            .invoke_accessible_default_action();
+        assert_eq!(app.get_screen(), screen::SETTINGS);
+
+        // Sources tab inside Settings exposes Sources controls.
+        tab_named(&app, "Sources")
+            .expect("Sources tab")
+            .invoke_accessible_default_action();
+        assert_eq!(app.global::<SettingsState>().get_tab(), 1);
+        assert!(switch_named(&app, "GameBanana").is_some());
+        assert!(button_named(&app, "Add source").is_some());
+
+        tab_named(&app, "General")
+            .expect("General tab")
+            .invoke_accessible_default_action();
+        assert_eq!(app.global::<SettingsState>().get_tab(), 0);
+
+        // Manual override accepts SteamID64 and rejects invalid input without clobbering.
+        let st = app.global::<SettingsState>();
+        let override_id64 = (STEAM_ID64_BASE + 12_345).to_string();
+        st.set_player_id_input(override_id64.into());
+        click(&app, "Save ID");
+        assert_eq!(st.get_active_account_id().as_str(), "12345");
+        assert!(st.get_has_player_id_override());
+        assert_eq!(st.get_player_id_error().as_str(), "");
+
+        st.set_player_id_input("not-valid".into());
+        click(&app, "Save ID");
+        assert!(!st.get_player_id_error().is_empty());
+        assert_eq!(st.get_active_account_id().as_str(), "12345");
+
+        opened.lock().expect("lock").clear();
+        button_named(&app, "Statlocker")
+            .expect("Statlocker button")
+            .invoke_accessible_default_action();
+        let check_override_url = opened.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            check_override_url.lock().expect("lock").as_slice()
+                == ["https://statlocker.gg/profile/12345"]
+        }));
+
+        click(&app, "Use detected");
+        assert_eq!(st.get_active_account_id().as_str(), "64826869");
+        assert!(!st.get_has_player_id_override());
+
+        // Per-tracker and master tracker-links toggles hide buttons immediately.
+        let scroll_switch = |label: &str| {
+            if let Some(el) = switch_named(&app, label) {
+                return el;
+            }
+            let sv = ElementHandle::find_by_element_id(&app, "SettingsPage::general-scroll")
+                .next()
+                .expect("SettingsPage::general-scroll");
+            for _ in 0..20 {
+                sv.scroll(0.0, -180.0);
+                run_until(&app, Duration::from_millis(20), |_| false);
+                if let Some(el) = switch_named(&app, label) {
+                    return el;
+                }
+            }
+            for _ in 0..20 {
+                sv.scroll(0.0, 180.0);
+                run_until(&app, Duration::from_millis(20), |_| false);
+                if let Some(el) = switch_named(&app, label) {
+                    return el;
+                }
+            }
+            panic!("switch {label:?} not found inside SettingsPage::general-scroll");
+        };
+
+        scroll_switch("Deadchaps").invoke_accessible_default_action();
+        run_until(&app, Duration::from_millis(50), |_| false);
+        assert!(!st.get_show_deadchaps());
+        assert!(button_named(&app, "Deadchaps").is_none());
+        assert!(button_named(&app, "Deadlock Labs").is_some());
+
+        scroll_switch("Tracker profile links").invoke_accessible_default_action();
+        run_until(&app, Duration::from_millis(50), |_| false);
+        assert!(!st.get_tracker_ready());
+        assert!(button_named(&app, "Deadlock Labs").is_none());
+
+        // Sidebar section switches independently hide Crosshair, CompLock, and Performance.
+        for label in ["Crosshair", "CompLock", "Performance"] {
+            assert!(tab_named(&app, label).is_some(), "{label} initially shown");
+            scroll_switch(label).invoke_accessible_default_action();
+            run_until(&app, Duration::from_millis(50), |_| false);
+            assert!(
+                tab_named(&app, label).is_none(),
+                "{label} hidden from sidebar"
+            );
+        }
+        // Re-enable Performance and pick it as the startup section.
+        scroll_switch("Performance").invoke_accessible_default_action();
+        run_until(&app, Duration::from_millis(50), |_| false);
+        assert!(tab_named(&app, "Performance").is_some());
+
+        let perf_pos = st
+            .get_startup_options()
+            .iter()
+            .position(|o| o.as_str() == "Performance")
+            .expect("Performance in startup options");
+        st.invoke_select_startup(perf_pos as i32);
+
+        let check_saved = settings_path.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            let loaded = core_settings::load_from(&check_saved);
+            loaded.startup_screen == StartupScreen::Performance
+                && loaded.hidden.crosshair
+                && loaded.hidden.complock
+                && !loaded.hidden.performance
+                && loaded.hidden.tracker_links
+                && loaded.tracker.hide_deadchaps
+        }));
+
+        // Fresh App starts directly on the persisted startup section.
+        let reloaded = core_settings::load_from(&settings_path);
+        let app2 = App::new().expect("app2");
+        activate_screen(
+            &app2,
+            settings::screen_id(reloaded.effective_startup_screen()),
+        );
+        assert_eq!(app2.get_screen(), screen::PERFORMANCE);
+
+        // Hiding the chosen startup section falls back to Browse.
+        scroll_switch("Performance").invoke_accessible_default_action();
+        let check_fallback = settings_path.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            let loaded = core_settings::load_from(&check_fallback);
+            loaded.hidden.performance && loaded.startup_screen == StartupScreen::Browse
+        }));
     }
 }

@@ -514,3 +514,38 @@ export component Slider inherits Rectangle {
         }
     }
 }
+
+// Tab in a page's section switch: text with an accent underline.
+export component SectionTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    height: 36px;
+    min-width: t.preferred-width;
+
+    t := Text {
+        y: 0px;
+        height: parent.height - 2px;
+        text: root.label;
+        color: root.active ? Theme.text : (ta.has-hover ? Theme.text : Theme.text-muted);
+        font-size: Theme.text-md;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        background: Theme.accent;
+        visible: root.active;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

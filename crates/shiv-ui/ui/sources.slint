@@ -92,13 +92,15 @@ component SourceCard inherits Rectangle {
 }
 
 export component SourcesPage inherits Rectangle {
+    in property <bool> embedded: false;
     background: Theme.bg;
 
     VerticalLayout {
         padding: Theme.s3;
+        padding-top: root.embedded ? Theme.s2 : Theme.s3;
         spacing: Theme.s2;
 
-        Text {
+        if !root.embedded: Text {
             text: "Mod sources";
             color: Theme.text;
             font-size: Theme.text-xl;

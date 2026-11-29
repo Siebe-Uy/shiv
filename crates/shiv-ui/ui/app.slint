@@ -1,19 +1,20 @@
-// Application shell: sidebar navigation over six screens.
+// Application shell: sidebar navigation over the app screens.
 
 import { Theme } from "theme.slint";
 import { BrowsePage, BrowseState, ModRow, LoadState, InstallState, DownloadPicker, DownloadRow, ModDetail, GalleryThumb, HeroOption, ImageState, TabLoad, TextRow } from "browse.slint";
 import { InstalledPage, InstalledState, InstalledRow, SourceKind, ConflictDialog, ConflictState, SlotDialog, ModEditDialog, ModEditState, LocalInstallDialog, LocalInstallState, UpdateFileDialog, UpdateFileState, RestoreDialog, RestoreState, DropState, DropOverlay } from "installed.slint";
-import { SourcesPage, SourcesState, SourceRow } from "sources.slint";
+import { SourcesState, SourceRow } from "sources.slint";
 import { LaunchPanel, LaunchDialog, LaunchState, FindingRow } from "launch.slint";
 import { RepairPage, RepairDialog, RepairState, RepairRow, RepairTone } from "repair.slint";
 import { CrosshairPage, CrosshairState, CrosshairValues, CrosshairField } from "crosshair.slint";
 import { DownloadsPage, DownloadsState, TransferRow, DownloadPhase } from "downloads.slint";
 import { ProfilesPage, ProfilesState, ProfileRow } from "profiles.slint";
 import { Dropdown, TooltipLayer } from "widgets.slint";
-import { PerformancePage, PerfState, PerfTier, PerfComplock, PerfPackRow, PerfPackKind, PerfRow, PerfControl, PerfEditor, PerfChange } from "performance.slint";
+import { CompLockPage, PerformancePage, PerfState, PerfTier, PerfComplock, PerfPackRow, PerfPackKind, PerfRow, PerfControl, PerfEditor, PerfChange } from "performance.slint";
+import { SettingsPage, SettingsState, TrackerLinksPanel } from "settings.slint";
 import { UpdateState } from "update.slint";
 
-export { BrowseState, ModRow, LoadState, InstallState, DownloadRow, ModDetail, GalleryThumb, HeroOption, ImageState, TabLoad, TextRow, InstalledState, InstalledRow, SourceKind, ConflictState, ModEditState, LocalInstallState, UpdateFileState, RestoreState, DropState, SourcesState, SourceRow, LaunchState, FindingRow, RepairState, RepairRow, RepairTone, CrosshairState, CrosshairValues, CrosshairField, PerfState, PerfTier, PerfComplock, PerfRow, PerfControl, PerfEditor, PerfChange, ProfilesState, ProfileRow, DownloadsState, DownloadPhase, TransferRow, UpdateState }
+export { BrowseState, ModRow, LoadState, InstallState, DownloadRow, ModDetail, GalleryThumb, HeroOption, ImageState, TabLoad, TextRow, InstalledState, InstalledRow, SourceKind, ConflictState, ModEditState, LocalInstallState, UpdateFileState, RestoreState, DropState, SourcesState, SourceRow, LaunchState, FindingRow, RepairState, RepairRow, RepairTone, CrosshairState, CrosshairValues, CrosshairField, PerfState, PerfTier, PerfComplock, PerfRow, PerfControl, PerfEditor, PerfChange, ProfilesState, ProfileRow, DownloadsState, DownloadPhase, TransferRow, SettingsState, UpdateState }
 
 component NavItem inherits Rectangle {
     in property <string> label;
@@ -95,6 +96,59 @@ component UpdateRow inherits Rectangle {
     }
 }
 
+component SettingsRow inherits Rectangle {
+    in property <bool> active;
+    callback clicked;
+
+    accessible-role: tab;
+    accessible-label: "Settings";
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    height: 28px;
+    border-radius: Theme.radius;
+    background: root.active ? Theme.raised : (ta.has-hover ? Theme.hover : transparent);
+
+    Rectangle {
+        x: 0px;
+        y: 6px;
+        width: 2px;
+        height: parent.height - 12px;
+        background: Theme.accent;
+        visible: root.active;
+    }
+
+    Path {
+        x: Theme.s2;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 2 4 L 14 4 M 2 8 L 14 8 M 2 12 L 14 12 M 5 2.5 L 5 5.5 M 11 6.5 L 11 9.5 M 7 10.5 L 7 13.5";
+        stroke: root.active ? Theme.accent : Theme.text-muted;
+        stroke-width: 1.5px;
+        fill: transparent;
+    }
+
+    Text {
+        x: Theme.s2 + 22px;
+        width: parent.width - 2 * Theme.s2 - 22px;
+        height: parent.height;
+        text: "Settings";
+        color: root.active ? Theme.text : Theme.text-muted;
+        font-size: Theme.text-sm;
+        font-weight: root.active ? 600 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component App inherits Window {
     title: "Shiv";
     icon: @image-url("assets/shiv-icon-64.png");
@@ -108,7 +162,6 @@ export component App inherits Window {
 
     in-out property <int> screen: 0;
     in property <string> app-version;
-    property <[string]> screens: ["Browse", "Installed", "Sources", "Crosshair", "CompLock / Performance", "Repair", "Profiles", "Activity"];
 
     // Re-read the addons folder whenever the Installed screen is shown.
     changed screen => {
@@ -119,12 +172,9 @@ export component App inherits Window {
             InstalledState.refresh();
         }
         if (root.screen == 2) {
-            SourcesState.refresh();
-        }
-        if (root.screen == 3) {
             CrosshairState.shown();
         }
-        if (root.screen == 4) {
+        if (root.screen == 3 || root.screen == 4) {
             PerfState.shown();
         } else {
             PerfState.hidden();
@@ -134,6 +184,12 @@ export component App inherits Window {
         }
         if (root.screen == 6) {
             ProfilesState.shown();
+        }
+        if (root.screen == 8) {
+            SettingsState.shown();
+            if (SettingsState.tab == 1) {
+                SourcesState.refresh();
+            }
         }
         LaunchState.refresh();
     }
@@ -145,10 +201,10 @@ export component App inherits Window {
 
             VerticalLayout {
                 padding: Theme.s2;
-                spacing: Theme.s1;
+                spacing: 4px;
 
                 Rectangle {
-                    height: Theme.s4 * 2;
+                    height: 52px;
 
                     Image {
                         x: 0px;
@@ -167,17 +223,87 @@ export component App inherits Window {
                     selected(i) => { ProfilesState.switch-index(i); }
                 }
 
-                for name[i] in root.screens: NavItem {
-                    label: name;
-                    active: root.screen == i;
-                    badge: i == 5 && RepairState.fixable-count > 0 ? RepairState.fixable-count : (i == 7 && DownloadsState.active-count > 0 ? DownloadsState.active-count : "");
+                NavItem {
+                    label: "Browse";
+                    active: root.screen == 0;
                     clicked => {
                         BrowseState.return-screen = -1;
-                        root.screen = i;
+                        root.screen = 0;
+                    }
+                }
+                NavItem {
+                    label: "Installed";
+                    active: root.screen == 1;
+                    clicked => {
+                        BrowseState.return-screen = -1;
+                        root.screen = 1;
+                    }
+                }
+                if SettingsState.show-crosshair: NavItem {
+                    label: "Crosshair";
+                    active: root.screen == 2;
+                    clicked => {
+                        BrowseState.return-screen = -1;
+                        root.screen = 2;
+                    }
+                }
+                if SettingsState.show-complock: NavItem {
+                    label: "CompLock";
+                    active: root.screen == 3;
+                    clicked => {
+                        BrowseState.return-screen = -1;
+                        root.screen = 3;
+                    }
+                }
+                if SettingsState.show-performance: NavItem {
+                    label: "Performance";
+                    active: root.screen == 4;
+                    clicked => {
+                        BrowseState.return-screen = -1;
+                        root.screen = 4;
+                    }
+                }
+                if SettingsState.show-repair: NavItem {
+                    label: "Repair";
+                    active: root.screen == 5;
+                    badge: RepairState.fixable-count > 0 ? RepairState.fixable-count : "";
+                    clicked => {
+                        BrowseState.return-screen = -1;
+                        root.screen = 5;
+                    }
+                }
+                if SettingsState.show-profiles: NavItem {
+                    label: "Profiles";
+                    active: root.screen == 6;
+                    clicked => {
+                        BrowseState.return-screen = -1;
+                        root.screen = 6;
+                    }
+                }
+                if SettingsState.show-activity: NavItem {
+                    label: "Activity";
+                    active: root.screen == 7;
+                    badge: DownloadsState.active-count > 0 ? DownloadsState.active-count : "";
+                    clicked => {
+                        BrowseState.return-screen = -1;
+                        root.screen = 7;
                     }
                 }
 
                 Rectangle { vertical-stretch: 1; }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                SettingsRow {
+                    active: root.screen == 8;
+                    clicked => {
+                        BrowseState.return-screen = -1;
+                        root.screen = 8;
+                    }
+                }
 
                 // One row: quiet check button, progress line, or the
                 // update action. A managed install opens the release
@@ -188,7 +314,7 @@ export component App inherits Window {
                     clicked => { UpdateState.check(); }
                 }
                 if UpdateState.busy: Text {
-                    height: Theme.control-h;
+                    height: 28px;
                     text: UpdateState.status;
                     color: Theme.text-muted;
                     font-size: Theme.text-sm;
@@ -213,6 +339,8 @@ export component App inherits Window {
                     strong: true;
                     clicked => { UpdateState.restart(); }
                 }
+
+                TrackerLinksPanel { }
 
                 LaunchPanel { }
 
@@ -249,16 +377,20 @@ export component App inherits Window {
                 visible: root.screen == 1;
             }
 
-            SourcesPage {
+            CrosshairPage {
                 width: parent.width;
                 height: parent.height;
                 visible: root.screen == 2;
             }
 
-            CrosshairPage {
+            if root.screen == 3: CompLockPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == 3;
+            }
+
+            if root.screen == 4: PerformancePage {
+                width: parent.width;
+                height: parent.height;
             }
 
             RepairPage {
@@ -267,10 +399,10 @@ export component App inherits Window {
                 visible: root.screen == 5;
             }
 
-            PerformancePage {
+            ProfilesPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == 4;
+                visible: root.screen == 6;
             }
 
             DownloadsPage {
@@ -279,10 +411,9 @@ export component App inherits Window {
                 visible: root.screen == 7;
             }
 
-            ProfilesPage {
+            if root.screen == 8: SettingsPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == 6;
             }
         }
     }

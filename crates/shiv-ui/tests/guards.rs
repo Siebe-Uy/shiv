@@ -73,6 +73,7 @@ const MODULES_UNDER_GUARD: &[&str] = &[
     "performance",
     "profiles",
     "repair",
+    "settings",
     "source_filter",
     "sources",
     "thumbs",

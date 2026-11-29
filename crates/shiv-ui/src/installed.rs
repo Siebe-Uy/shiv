@@ -2469,7 +2469,8 @@ impl Installed {
         }
         if !crate::browse::gamebanana_enabled() {
             return Err(
-                "GameBanana is disabled. Enable it in Sources to open GameBanana mod pages.".into(),
+                "GameBanana is disabled. Enable it in Settings → Sources to open GameBanana mod pages."
+                    .into(),
             );
         }
         let kind = if audio { "sound" } else { "mod" };

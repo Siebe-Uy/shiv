@@ -127,8 +127,6 @@ export struct PerfChange {
 }
 
 export global PerfState {
-    // Left column of the page: 0 the CompLock options, 1 every setting.
-    in-out property <int> section: 0;
     in property <LoadState> load-state: LoadState.loading;
     in property <string> error-text;
     // Line under the title: catalog revision and the file's state.
@@ -290,41 +288,6 @@ component ChoiceChip inherits Rectangle {
         vertical-alignment: center;
     }
 
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-// Tab in the page's section switch: text with an accent underline.
-component SectionTab inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    callback clicked;
-
-    accessible-role: tab;
-    accessible-label: root.label;
-    accessible-item-selected: root.active;
-    accessible-action-default => { root.clicked(); }
-
-    height: 36px;
-    min-width: t.preferred-width;
-
-    t := Text {
-        y: 0px;
-        height: parent.height - 2px;
-        text: root.label;
-        color: root.active ? Theme.text : (ta.has-hover ? Theme.text : Theme.text-muted);
-        font-size: Theme.text-md;
-        font-weight: 600;
-        vertical-alignment: center;
-    }
-    Rectangle {
-        y: parent.height - 2px;
-        height: 2px;
-        background: Theme.accent;
-        visible: root.active;
-    }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -867,7 +830,8 @@ component ChangeRow inherits Rectangle {
     }
 }
 
-export component PerformancePage inherits Rectangle {
+component PerfShell inherits Rectangle {
+    in property <bool> complock-view: false;
     background: Theme.bg;
 
     // The pending-changes list above the footer is open.
@@ -883,7 +847,7 @@ export component PerformancePage inherits Rectangle {
             VerticalLayout {
                 spacing: 2px;
                 Text {
-                    text: "CompLock / Performance";
+                    text: root.complock-view ? "CompLock" : "Performance";
                     color: Theme.text;
                     font-size: Theme.text-xl;
                     font-weight: 600;
@@ -896,7 +860,7 @@ export component PerformancePage inherits Rectangle {
                 }
             }
 
-            // Config profiles on one line; the picked one's source below it.
+            // Config profile(s) on one line; the picked one's source below it.
             if PerfState.load-state == LoadState.ready: VerticalLayout {
                 spacing: 6px;
                 HorizontalLayout {
@@ -911,18 +875,21 @@ export component PerformancePage inherits Rectangle {
                         vertical-alignment: center;
                         width: 64px;
                     }
-                    PresetChip {
+                    if root.complock-view: PresetChip {
                         label: "CompLock (recommended)";
                         tip: PerfState.complock.note;
                         available: PerfState.complock.available;
                         active: PerfState.complock-staged;
                         clicked => { PerfState.stage-complock(); }
                     }
-                    for tier[i] in PerfState.tiers: PresetChip {
-                        label: tier.label;
-                        available: tier.available;
-                        active: PerfState.active-tier == i;
-                        clicked => { PerfState.pick-tier(i); }
+                    if !root.complock-view: HorizontalLayout {
+                        spacing: Theme.s1;
+                        for tier[i] in PerfState.tiers: PresetChip {
+                            label: tier.label;
+                            available: tier.available;
+                            active: PerfState.active-tier == i;
+                            clicked => { PerfState.pick-tier(i); }
+                        }
                     }
                 }
                 HorizontalLayout {
@@ -930,21 +897,23 @@ export component PerformancePage inherits Rectangle {
                     spacing: Theme.s1;
                     alignment: start;
                     Text {
-                        text: PerfState.complock-staged ? PerfState.complock.subtitle
+                        text: root.complock-view
+                            ? (PerfState.complock-staged ? PerfState.complock.subtitle
+                                : "Stages CompLock engine settings. Nothing is written until you apply.")
                             : (PerfState.active-tier >= 0 ? PerfState.tiers[PerfState.active-tier].name
-                            : "A profile stages a whole config. Nothing is written until you apply.");
+                                : "A preset stages a whole config. Nothing is written until you apply.");
                         color: Theme.text-muted;
                         font-size: Theme.text-sm;
                         overflow: elide;
                         vertical-alignment: center;
                     }
-                    if PerfState.complock-staged && PerfState.complock.by != "": Text {
+                    if root.complock-view && PerfState.complock-staged && PerfState.complock.by != "": Text {
                         text: "\u{b7} " + PerfState.complock.by;
                         color: Theme.text-faint;
                         font-size: Theme.text-sm;
                         vertical-alignment: center;
                     }
-                    if PerfState.complock-staged && PerfState.complock.link-text != "" && PerfState.complock.link-url != "": InlineLink {
+                    if root.complock-view && PerfState.complock-staged && PerfState.complock.link-text != "" && PerfState.complock.link-url != "": InlineLink {
                         text: PerfState.complock.link-text;
                         clicked => { PerfState.open-link(PerfState.complock.link-url); }
                     }
@@ -976,29 +945,6 @@ export component PerformancePage inherits Rectangle {
                     }
                 }
             }
-
-            if PerfState.load-state == LoadState.ready: Rectangle {
-                height: 36px;
-                Rectangle {
-                    y: parent.height - 1px;
-                    height: 1px;
-                    background: Theme.border;
-                }
-                HorizontalLayout {
-                    spacing: Theme.s3;
-                    alignment: start;
-                    SectionTab {
-                        label: "CompLock options";
-                        active: PerfState.section == 0;
-                        clicked => { PerfState.section = 0; }
-                    }
-                    SectionTab {
-                        label: "All settings";
-                        active: PerfState.section == 1;
-                        clicked => { PerfState.section = 1; }
-                    }
-                }
-            }
         }
 
         if PerfState.load-state == LoadState.loading: CenteredMessage {
@@ -1025,8 +971,8 @@ export component PerformancePage inherits Rectangle {
             }
         }
 
-        // The page's one scroll: intro credits, group headings and one card per option.
-        if PerfState.load-state == LoadState.ready && PerfState.section == 0: complock-options := ScrollView {
+        // CompLock options: intro credits, group headings and one card per option.
+        if PerfState.load-state == LoadState.ready && root.complock-view: complock-options := ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 padding-left: Theme.s3;
@@ -1224,7 +1170,7 @@ export component PerformancePage inherits Rectangle {
         }
 
         // Every setting: the searchable list and the selected one's editor.
-        if PerfState.load-state == LoadState.ready && PerfState.section == 1: HorizontalLayout {
+        if PerfState.load-state == LoadState.ready && !root.complock-view: HorizontalLayout {
             vertical-stretch: 1;
             padding: Theme.s3;
             padding-top: Theme.s2;
@@ -1346,5 +1292,23 @@ export component PerformancePage inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+export component CompLockPage inherits Rectangle {
+    background: Theme.bg;
+    PerfShell {
+        width: parent.width;
+        height: parent.height;
+        complock-view: true;
+    }
+}
+
+export component PerformancePage inherits Rectangle {
+    background: Theme.bg;
+    PerfShell {
+        width: parent.width;
+        height: parent.height;
+        complock-view: false;
     }
 }
