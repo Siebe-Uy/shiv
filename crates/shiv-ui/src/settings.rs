@@ -374,6 +374,7 @@ impl Settings {
                 crate::set_game_root_override(Some(root));
                 crate::launch::refresh();
                 crate::installed::reload();
+                crate::repair::reload();
                 self.with_ui(|ui| {
                     ui.set_game_path_error("".into());
                     ui.set_game_path_input(normalized.into());
@@ -396,6 +397,7 @@ impl Settings {
         crate::set_game_root_override(None);
         crate::launch::refresh();
         crate::installed::reload();
+        crate::repair::reload();
         self.with_ui(|ui| {
             ui.set_game_path_error("".into());
             ui.set_game_path_input("".into());

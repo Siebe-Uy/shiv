@@ -16,12 +16,15 @@ use std::sync::Arc;
 
 use shiv_core::addons;
 use shiv_core::game::GamePaths;
-use shiv_repair::{FixReport, ModHealth, ModId, OverlayState, RepairError, RepairStatus};
+use shiv_repair::{
+    FixReport, ModHealth, ModId, OverlayState, RepairError, RepairStatus, ScanReport,
+    StateSignature,
+};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::browse::game_error_text;
 use crate::installed::{Locate, Running};
-use crate::{App, LoadState, RepairRow, RepairState, RepairTone};
+use crate::{App, LoadState, RepairConfirm, RepairRow, RepairState, RepairTone};
 
 /// Where the game is and whether it runs; injectable so tests never touch the
 /// real install or depend on a running game.
@@ -35,7 +38,7 @@ impl Deps {
     fn system() -> Self {
         Deps {
             locate: Arc::new(crate::locate_game),
-            running: Arc::new(shiv_core::game::running_here),
+            running: Arc::new(crate::game_running_here),
         }
     }
 }
@@ -157,7 +160,9 @@ pub(crate) fn summary(mods: &[ModHealth]) -> String {
     if fixable > 0 {
         parts.push(format!("{fixable} fixable"));
     }
-    if update > 0 {
+    if update == 1 {
+        parts.push("1 needs an update".into());
+    } else if update > 1 {
         parts.push(format!("{update} need an update"));
     }
     if parts.len() == 1 && !mods.is_empty() {
@@ -262,30 +267,37 @@ pub(crate) fn remove_result(report: &shiv_repair::RemoveReport) -> (String, Vec<
     ("Removed the repair package".into(), lines)
 }
 
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "worker snapshot of independent UI state flags"
-)]
-struct Scan {
-    mods: Vec<ModHealth>,
-    stale: bool,
-    running: bool,
-    can_undo: bool,
-    has_package: bool,
+enum ScanOutcome {
+    Unchanged {
+        running: bool,
+    },
+    Scanned {
+        report: ScanReport,
+        signature: Option<StateSignature>,
+        running: bool,
+    },
 }
 
 /// Worker body: `addons::list` runs first: `analyze` yields no rows for an
 /// unreadable folder, which would read as "no mods" instead of an error.
-fn scan(deps: &Deps) -> Result<Scan, String> {
+fn scan(deps: &Deps, cached: Option<&StateSignature>) -> Result<ScanOutcome, String> {
     let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     addons::list(&paths.addons).map_err(|e| format!("The addons folder could not be read. {e}"))?;
+    let sig = shiv_repair::state_signature(&paths).ok();
+    if let (Some(prev), Some(curr)) = (cached, &sig)
+        && prev == curr
+    {
+        return Ok(ScanOutcome::Unchanged {
+            running: (deps.running)(),
+        });
+    }
     let build = shiv_repair::game_build(&paths).unwrap_or(0);
-    Ok(Scan {
-        mods: shiv_repair::analyze(&paths, build),
-        stale: shiv_repair::overlay_state(&paths) == OverlayState::Stale,
+    let report = shiv_repair::scan(&paths, build)
+        .map_err(|e| format!("The addons folder could not be read. {e}"))?;
+    Ok(ScanOutcome::Scanned {
+        report,
+        signature: sig,
         running: (deps.running)(),
-        can_undo: shiv_repair::can_undo(&paths),
-        has_package: shiv_repair::has_package(&paths),
     })
 }
 
@@ -297,6 +309,7 @@ enum Action {
 
 type Outcome = Result<(String, Vec<String>), String>;
 
+/// Worker body: run a mutating Repair operation (`apply`, `restore_last`, or `remove_package`).
 fn run_action(deps: &Deps, action: &Action, names: &[(ModId, String)]) -> Outcome {
     let paths: GamePaths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     let running = deps.running.clone();
@@ -320,6 +333,7 @@ struct Repair {
     result_lines: Rc<VecModel<SharedString>>,
     /// The last check's mods, for Apply's targets and names in results.
     mods: RefCell<Vec<ModHealth>>,
+    last_signature: RefCell<Option<StateSignature>>,
     generation: Cell<u64>,
 }
 
@@ -337,13 +351,14 @@ pub(crate) fn attach_with(app: &App, deps: Deps) {
         rows: rows.clone(),
         result_lines: result_lines.clone(),
         mods: RefCell::new(Vec::new()),
+        last_signature: RefCell::new(None),
         generation: Cell::new(0),
     });
     REPAIR.with(|c| *c.borrow_mut() = Some(controller));
     let state = app.global::<RepairState>();
     state.set_rows(ModelRc::from(rows));
     state.set_result_lines(ModelRc::from(result_lines));
-    state.on_shown(|| with_repair(|r| r.rescan()));
+    state.on_shown(|| with_repair(|r| r.shown()));
     state.on_rescan(|| with_repair(|r| r.rescan()));
     state.on_apply(|| with_repair(|r| r.apply()));
     state.on_undo(|| with_repair(|r| r.act(Action::Undo)));
@@ -351,10 +366,12 @@ pub(crate) fn attach_with(app: &App, deps: Deps) {
     state.on_dismiss_result(|| with_repair(|r| r.show_result(None)));
 }
 
-/// Re-read the Repair screen after the active profile changes (only when it has already loaded).
+/// Re-read the Repair screen after the active profile or game path changes
+/// (only when it has already loaded).
 pub(crate) fn reload() {
     with_repair(|r| {
         if r.generation.get() > 0 {
+            *r.last_signature.borrow_mut() = None;
             r.rescan();
         }
     });
@@ -375,16 +392,25 @@ impl Repair {
         })
     }
 
-    /// Start a check unless one or an action is already running: a check
+    fn shown(&self) {
+        if self.locked() {
+            return;
+        }
+        let cached = self.last_signature.borrow().clone();
+        self.start_scan(cached);
+    }
+
+    /// Start a full check unless one or an action is already running: a check
     /// reads every game VPK, so repeated clicks must not pile up threads.
     fn rescan(&self) {
         if self.locked() {
             return;
         }
-        self.start_scan();
+        *self.last_signature.borrow_mut() = None;
+        self.start_scan(None);
     }
 
-    fn start_scan(&self) {
+    fn start_scan(&self, cached: Option<StateSignature>) {
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         self.with_state(|s| {
@@ -397,7 +423,7 @@ impl Repair {
         let weak = self.weak.clone();
         let started = crate::spawn_worker(
             "shiv-repair-scan",
-            move || scan(&deps),
+            move || scan(&deps, cached.as_ref()),
             move |result| {
                 // The check decodes the embedded game history (tens of MB) in
                 // this thread's arena; hand it back now that it is freed.
@@ -416,6 +442,7 @@ impl Repair {
     fn fail(&self, text: String) {
         self.rows.set_vec(Vec::new());
         self.mods.borrow_mut().clear();
+        *self.last_signature.borrow_mut() = None;
         self.with_state(|s| {
             s.set_scanning(false);
             s.set_fixable_count(0);
@@ -425,33 +452,49 @@ impl Repair {
         });
     }
 
-    fn scanned(&self, generation: u64, result: Result<Scan, String>) {
+    fn scanned(&self, generation: u64, result: Result<ScanOutcome, String>) {
         if generation != self.generation.get() {
             return;
         }
-        let scan = match result {
+        let outcome = match result {
             Ok(s) => s,
             Err(text) => return self.fail(text),
         };
-        self.rows
-            .set_vec(scan.mods.iter().map(row).collect::<Vec<_>>());
-        let fixable = fixable(&scan.mods);
-        let targets = targets(&scan.mods).len();
-        let (label, can_apply) = apply_label(fixable, scan.stale);
-        self.with_state(|s| {
-            s.set_scanning(false);
-            s.set_game_running(scan.running);
-            s.set_stale(scan.stale);
-            s.set_can_undo(scan.can_undo);
-            s.set_has_package(scan.has_package);
-            s.set_fixable_count(i32::try_from(fixable).unwrap_or(i32::MAX));
-            s.set_summary(summary(&scan.mods).into());
-            s.set_apply_label(label.into());
-            s.set_can_apply(can_apply);
-            s.set_confirm_apply_title(confirm_title(fixable, targets).into());
-            s.set_load_state(LoadState::Ready);
-        });
-        *self.mods.borrow_mut() = scan.mods;
+        match outcome {
+            ScanOutcome::Unchanged { running } => {
+                self.with_state(|s| {
+                    s.set_scanning(false);
+                    s.set_game_running(running);
+                });
+            }
+            ScanOutcome::Scanned {
+                report,
+                signature,
+                running,
+            } => {
+                let stale = report.overlay_state == OverlayState::Stale;
+                self.rows
+                    .set_vec(report.mods.iter().map(row).collect::<Vec<_>>());
+                let fixable = fixable(&report.mods);
+                let targets = targets(&report.mods).len();
+                let (label, can_apply) = apply_label(fixable, stale);
+                self.with_state(|s| {
+                    s.set_scanning(false);
+                    s.set_game_running(running);
+                    s.set_stale(stale);
+                    s.set_can_undo(report.can_undo);
+                    s.set_has_package(report.has_package);
+                    s.set_fixable_count(i32::try_from(fixable).unwrap_or(i32::MAX));
+                    s.set_summary(summary(&report.mods).into());
+                    s.set_apply_label(label.into());
+                    s.set_can_apply(can_apply);
+                    s.set_confirm_apply_title(confirm_title(fixable, targets).into());
+                    s.set_load_state(LoadState::Ready);
+                });
+                *self.mods.borrow_mut() = report.mods;
+                *self.last_signature.borrow_mut() = signature;
+            }
+        }
     }
 
     fn apply(&self) {
@@ -460,7 +503,7 @@ impl Repair {
     }
 
     fn act(&self, action: Action) {
-        self.with_state(|s| s.set_confirm(0));
+        self.with_state(|s| s.set_confirm(RepairConfirm::None));
         if self.locked() {
             return;
         }
@@ -534,7 +577,8 @@ impl Repair {
         // gameinfo.gi and the package may have changed: keep the Launch check
         // current, and re-check the mods (also refreshes game-running).
         crate::launch::refresh();
-        self.start_scan();
+        *self.last_signature.borrow_mut() = None;
+        self.start_scan(None);
     }
 
     fn show_result(&self, result: Option<(String, Vec<String>, bool)>) {
@@ -641,7 +685,14 @@ mod tests {
         ];
         assert_eq!(targets(&mods), vec!["fix".to_string(), "done".to_string()]);
         assert_eq!(fixable(&mods), 1);
-        assert_eq!(summary(&mods), "5 mods, 1 fixable, 1 need an update");
+        assert_eq!(summary(&mods), "5 mods, 1 fixable, 1 needs an update");
+        assert_eq!(
+            summary(&[
+                health("a", RepairStatus::NeedsUpdate, true),
+                health("b", RepairStatus::NeedsUpdate, true),
+            ]),
+            "2 mods, 2 need an update"
+        );
         assert_eq!(
             summary(&[health("ok", RepairStatus::Works, true)]),
             "1 mod, nothing to repair"

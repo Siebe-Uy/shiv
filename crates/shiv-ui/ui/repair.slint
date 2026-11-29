@@ -9,6 +9,9 @@ import { LoadState, CenteredMessage } from "browse.slint";
 // How a mod's verdict is coloured.
 export enum RepairTone { works, fixable, update, fixed, unchecked }
 
+// Pending confirmation dialog for Repair actions.
+export enum RepairConfirm { none, apply, undo, remove }
+
 export struct RepairRow {
     id: string,
     name: string,
@@ -50,8 +53,7 @@ export global RepairState {
     in property <string> result-title;
     in property <[string]> result-lines;
     in property <bool> result-error;
-    // 0: no dialog, 1: confirm apply, 2: confirm undo, 3: confirm removing the package.
-    in-out property <int> confirm;
+    in-out property <RepairConfirm> confirm: RepairConfirm.none;
 
     // The screen was shown.
     callback shown();
@@ -227,13 +229,13 @@ export component RepairPage inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 text: "Remove repair package";
                 disabled: !RepairState.has-package || root.locked;
-                clicked => { RepairState.confirm = 3; }
+                clicked => { RepairState.confirm = RepairConfirm.remove; }
             }
             TextButton {
                 y: (parent.height - self.height) / 2;
                 text: "Undo last repair";
                 disabled: !RepairState.can-undo || root.locked;
-                clicked => { RepairState.confirm = 2; }
+                clicked => { RepairState.confirm = RepairConfirm.undo; }
             }
             TextButton {
                 y: (parent.height - self.height) / 2;
@@ -246,7 +248,7 @@ export component RepairPage inherits Rectangle {
                 text: RepairState.apply-label;
                 primary: true;
                 disabled: !RepairState.can-apply || root.locked;
-                clicked => { RepairState.confirm = 1; }
+                clicked => { RepairState.confirm = RepairConfirm.apply; }
             }
         }
 
@@ -344,8 +346,8 @@ export component RepairPage inherits Rectangle {
 
 // Confirmation for Apply, Undo and Remove, modal over the whole window.
 export component RepairDialog inherits Rectangle {
-    property <bool> undo: RepairState.confirm == 2;
-    property <bool> remove: RepairState.confirm == 3;
+    property <bool> undo: RepairState.confirm == RepairConfirm.undo;
+    property <bool> remove: RepairState.confirm == RepairConfirm.remove;
     background: Theme.bg-sunken.with-alpha(0.75);
 
     TouchArea { }
@@ -353,7 +355,7 @@ export component RepairDialog inherits Rectangle {
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
-                RepairState.confirm = 0;
+                RepairState.confirm = RepairConfirm.none;
                 return accept;
             }
             reject
@@ -401,7 +403,7 @@ export component RepairDialog inherits Rectangle {
                 spacing: Theme.s1;
                 Button {
                     text: "Cancel";
-                    clicked => { RepairState.confirm = 0; }
+                    clicked => { RepairState.confirm = RepairConfirm.none; }
                 }
                 Button {
                     text: root.remove ? "Remove package" : root.undo ? "Undo repair" : "Apply repair";

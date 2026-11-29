@@ -37,13 +37,15 @@ use crate::mod_health::{
     ModHealthSymptom,
 };
 use crate::repair_backup::{
-    create_backup_set, latest_backup_set, restore_backup_set, restore_backup_set_except, saved_file,
+    create_backup_set, latest_backup_set, prune_backups, restore_backup_set,
+    restore_backup_set_except, saved_file,
 };
 use crate::vdata_history::{BaselineStatus, VdataHistoryIndex};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shiv_core::addons::InstalledVpk;
 use shiv_core::game::{self, GamePaths};
+use shiv_core::install::{InstallError, InstallGuard};
 use shiv_core::sidecar;
 use shiv_core::timestamp::rfc3339_utc_now;
 use std::collections::BTreeSet;
@@ -149,7 +151,23 @@ pub fn overlay_dir(paths: &GamePaths) -> PathBuf {
 }
 
 fn backup_dir(paths: &GamePaths) -> PathBuf {
+    citadel(paths).join("shiv_repair_backups")
+}
+
+fn legacy_backup_dir(paths: &GamePaths) -> PathBuf {
     paths.addons.join(".shiv").join("repair-backups")
+}
+
+const KEEP_BACKUPS: usize = 5;
+
+fn acquire_guard(addons: &Path) -> Result<InstallGuard, RepairError> {
+    InstallGuard::acquire(addons).map_err(|err| match err {
+        InstallError::AlreadyInstalling => {
+            RepairError::InvalidInput("Another mod install or repair is already in progress".into())
+        }
+        InstallError::Io { source, .. } => RepairError::Io(source),
+        other => RepairError::InvalidInput(other.to_string()),
+    })
 }
 
 /// The installed game build (`ClientVersion` in `game/citadel/steam.inf`).
@@ -263,6 +281,29 @@ struct Receipt {
     inputs: Vec<InputStamp>,
     fixed: BTreeSet<ModId>,
     overlay_hash: Option<String>,
+    #[serde(default)]
+    overlay_len: Option<u64>,
+    #[serde(default)]
+    overlay_modified: Option<SystemTime>,
+}
+
+/// Lightweight fingerprint of everything a Repair check depends on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateSignature {
+    game_build: Option<u32>,
+    inputs: Vec<InputStamp>,
+    overlay_state: OverlayState,
+    can_undo: bool,
+    has_package: bool,
+}
+
+/// Single-pass Repair scan result: health verdicts plus overlay and undo state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanReport {
+    pub mods: Vec<ModHealth>,
+    pub overlay_state: OverlayState,
+    pub can_undo: bool,
+    pub has_package: bool,
 }
 
 fn stamp(mod_id: &str, path: &Path) -> io::Result<InputStamp> {
@@ -286,6 +327,10 @@ fn stamps(installed: &[Installed]) -> io::Result<Vec<InputStamp>> {
     Ok(out)
 }
 
+#[allow(
+    clippy::large_stack_arrays,
+    reason = "64 KiB hash buffer avoids per-file heap allocation"
+)]
 fn digest(path: &Path) -> io::Result<Option<String>> {
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
@@ -293,7 +338,7 @@ fn digest(path: &Path) -> io::Result<Option<String>> {
         Err(error) => return Err(error),
     };
     let mut hasher = Sha256::new();
-    let mut buffer = [0; 8192];
+    let mut buffer = [0u8; 64 * 1024];
     loop {
         let length = file.read(&mut buffer)?;
         if length == 0 {
@@ -314,11 +359,26 @@ fn load_receipt(dir: &Path) -> Option<Receipt> {
 
 impl Receipt {
     fn is_current(&self, game_build: Option<u32>, inputs: &[InputStamp], overlay: &Path) -> bool {
-        self.revision == REPAIR_REVISION
-            && self.game_build == game_build
-            && self.inputs == inputs
-            && self.overlay_hash.is_some()
-            && digest(overlay).ok().flatten() == self.overlay_hash
+        if self.revision != REPAIR_REVISION
+            || self.game_build != game_build
+            || self.inputs != inputs
+            || self.overlay_hash.is_none()
+        {
+            return false;
+        }
+        let Ok(meta) = fs::metadata(overlay) else {
+            return false;
+        };
+        if !meta.is_file() {
+            return false;
+        }
+        if let (Some(expected_len), Some(expected_mod)) = (self.overlay_len, self.overlay_modified)
+            && meta.len() == expected_len
+            && meta.modified().ok() == Some(expected_mod)
+        {
+            return true;
+        }
+        digest(overlay).ok().flatten() == self.overlay_hash
     }
 }
 
@@ -329,19 +389,30 @@ fn mounts_overlay(paths: &GamePaths) -> bool {
         .unwrap_or(false)
 }
 
-/// Mods whose repairs the mounted, current package holds.
-fn applied(paths: &GamePaths, version: Option<u32>, installed: &[Installed]) -> BTreeSet<ModId> {
+fn overlay_state_for(
+    paths: &GamePaths,
+    version: Option<u32>,
+    installed: &[Installed],
+    mounted_overlay: bool,
+) -> (OverlayState, BTreeSet<ModId>) {
     let dir = overlay_dir(paths);
+    let overlay = dir.join(OVERLAY_VPK_NAME);
+    if !overlay.is_file() {
+        return (OverlayState::Absent, BTreeSet::new());
+    }
+    if !mounted_overlay {
+        return (OverlayState::Stale, BTreeSet::new());
+    }
     let Some(receipt) = load_receipt(&dir) else {
-        return BTreeSet::new();
+        return (OverlayState::Stale, BTreeSet::new());
     };
     let Ok(inputs) = stamps(installed) else {
-        return BTreeSet::new();
+        return (OverlayState::Stale, BTreeSet::new());
     };
-    if receipt.is_current(version, &inputs, &dir.join(OVERLAY_VPK_NAME)) && mounts_overlay(paths) {
-        receipt.fixed
+    if receipt.is_current(version, &inputs, &overlay) {
+        (OverlayState::Current, receipt.fixed)
     } else {
-        BTreeSet::new()
+        (OverlayState::Stale, BTreeSet::new())
     }
 }
 
@@ -349,24 +420,40 @@ fn applied(paths: &GamePaths, version: Option<u32>, installed: &[Installed]) -> 
 #[must_use]
 pub fn overlay_state(paths: &GamePaths) -> OverlayState {
     let dir = overlay_dir(paths);
-    let overlay = dir.join(OVERLAY_VPK_NAME);
-    if !overlay.is_file() {
+    if !dir.join(OVERLAY_VPK_NAME).is_file() {
         return OverlayState::Absent;
     }
-    let current = mounts_overlay(paths)
-        && load_receipt(&dir).is_some_and(|receipt| {
-            installed(&paths.addons)
-                .ok()
-                .and_then(|installed| stamps(&installed).ok())
-                .is_some_and(|inputs| {
-                    receipt.is_current(game_build(paths).and_then(version), &inputs, &overlay)
-                })
-        });
-    if current {
-        OverlayState::Current
-    } else {
-        OverlayState::Stale
+    let mounted = mounts_overlay(paths);
+    if !mounted {
+        return OverlayState::Stale;
     }
+    let Ok(installed) = installed(&paths.addons) else {
+        return OverlayState::Stale;
+    };
+    let ver = game_build(paths).and_then(version);
+    overlay_state_for(paths, ver, &installed, true).0
+}
+
+/// Fast fingerprint of everything a full [`scan`] reads: installed pak stamps,
+/// game build, overlay freshness and undo/package flags.
+///
+/// # Errors
+///
+/// Returns an error when the addons folder cannot be listed.
+pub fn state_signature(paths: &GamePaths) -> Result<StateSignature, RepairError> {
+    let installed = installed(&paths.addons)?;
+    let inputs = stamps(&installed)?;
+    let ver = game_build(paths).and_then(version);
+    let mounted = mounts_overlay(paths);
+    let has_overlay = overlay_dir(paths).join(OVERLAY_VPK_NAME).is_file();
+    let (state, _) = overlay_state_for(paths, ver, &installed, mounted);
+    Ok(StateSignature {
+        game_build: ver,
+        inputs,
+        overlay_state: state,
+        can_undo: can_undo(paths),
+        has_package: has_overlay || mounted,
+    })
 }
 
 fn load_history(dir: &Path) -> VdataHistoryIndex {
@@ -398,6 +485,12 @@ fn write_atomic(
     staged.as_file().sync_all()?;
     if let Some(permissions) = permissions {
         fs::set_permissions(staged.path(), permissions)?;
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o644))?;
+        }
     }
     staged
         .persist(path)
@@ -640,11 +733,43 @@ pub fn analyze(paths: &GamePaths, build_id: u64) -> Vec<ModHealth> {
             return Vec::new();
         }
     };
+    let mounted = mounts_overlay(paths);
+    let version = version(build_id);
+    let (_, applied) = overlay_state_for(paths, version, &installed, mounted);
+    analyze_installed(paths, &installed, version, &applied)
+}
+
+/// Single-pass repair scan returning mod health verdicts, overlay status, and
+/// undo/package flags without re-reading the addons folder or `Receipt` multiple times.
+///
+/// # Errors
+///
+/// Returns an error when the addons folder cannot be listed.
+pub fn scan(paths: &GamePaths, build_id: u64) -> Result<ScanReport, RepairError> {
+    let _cache_scope = localization_overlay::enter_cache_scope();
+    let installed = installed(&paths.addons)?;
+    let mounted = mounts_overlay(paths);
+    let has_overlay = overlay_dir(paths).join(OVERLAY_VPK_NAME).is_file();
+    let version = version(build_id);
+    let (overlay_state, applied) = overlay_state_for(paths, version, &installed, mounted);
+    let mods = analyze_installed(paths, &installed, version, &applied);
+    Ok(ScanReport {
+        mods,
+        overlay_state,
+        can_undo: can_undo(paths),
+        has_package: has_overlay || mounted,
+    })
+}
+
+fn analyze_installed(
+    paths: &GamePaths,
+    installed: &[Installed],
+    version: Option<u32>,
+    applied: &BTreeSet<ModId>,
+) -> Vec<ModHealth> {
     if installed.is_empty() {
         return Vec::new();
     }
-    let version = version(build_id);
-    let applied = applied(paths, version, &installed);
     let game = match GameIndex::open(&citadel(paths)) {
         Ok(game) => Arc::new(game),
         Err(error) => {
@@ -662,7 +787,7 @@ pub fn analyze(paths: &GamePaths, build_id: u64) -> Vec<ModHealth> {
     let mut recorded = BTreeSet::new();
     let checked_at = rfc3339_utc_now();
     let mut out = Vec::with_capacity(installed.len());
-    for m in &installed {
+    for m in installed {
         match check_mod(&game, m, &mut observed, version, &mut recorded) {
             Ok((findings, changes)) => {
                 let choice = if applied.contains(&m.id) {
@@ -783,12 +908,15 @@ fn write_apply_outputs(outputs: ApplyOutputs<'_>) -> Result<(), RepairError> {
         }
     }
     if outputs.has_result {
+        let overlay_meta = fs::metadata(outputs.overlay).ok();
         let receipt = Receipt {
             revision: REPAIR_REVISION,
             game_build: outputs.version,
             inputs: outputs.stamps,
             fixed: outputs.selected,
             overlay_hash: digest(outputs.overlay)?,
+            overlay_len: overlay_meta.as_ref().map(fs::Metadata::len),
+            overlay_modified: overlay_meta.and_then(|m| m.modified().ok()),
         };
         let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| {
             RepairError::InvalidInput(format!("Could not record the repair package: {error}"))
@@ -912,7 +1040,12 @@ pub fn apply_with(
     game_running: impl Fn() -> bool,
 ) -> Result<FixReport, RepairError> {
     let _cache_scope = localization_overlay::enter_cache_scope();
-    // Checked first: nothing may be written while the game runs.
+    // Checked first before taking the lock (and creating `.shiv/lock`): nothing
+    // may be written while the game runs.
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
+    let _guard = acquire_guard(&paths.addons)?;
     if game_running() {
         return Err(RepairError::GameRunning);
     }
@@ -976,6 +1109,10 @@ pub fn apply_with(
     let writes = result.is_some()
         || new_gameinfo.is_some()
         || targets.iter().any(|(d, n)| d.join(n).is_file());
+    // Re-check before modifying anything on disk: the game may have launched during planning.
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
     let backup = if writes {
         let new_dirs: Vec<&Path> = if dir_guard.existed {
             Vec::new()
@@ -1005,6 +1142,11 @@ pub fn apply_with(
     }) {
         rollback_failed_apply(backup.as_ref(), &error);
         return Err(error);
+    }
+    if backup.is_some()
+        && let Err(error) = prune_backups(&backup_dir(paths), KEEP_BACKUPS)
+    {
+        log::warn!("Could not prune repair backups: {error}");
     }
 
     Ok(FixReport {
@@ -1047,6 +1189,7 @@ pub struct RestoreReport {
 #[must_use]
 pub fn can_undo(paths: &GamePaths) -> bool {
     latest_backup_set(&backup_dir(paths)).is_ok_and(|backup| backup.is_some())
+        || latest_backup_set(&legacy_backup_dir(paths)).is_ok_and(|backup| backup.is_some())
 }
 
 /// Undo the last [`apply`] (or [`remove_package`]): puts back the package,
@@ -1080,11 +1223,21 @@ pub fn restore_last_with(
     if game_running() {
         return Err(RepairError::GameRunning);
     }
-    let root = backup_dir(paths);
-    let Some(backup) = latest_backup_set(&root)? else {
-        return Err(RepairError::BackupRestoreFailed(
-            "There is no repair to undo".to_owned(),
-        ));
+    let _guard = acquire_guard(&paths.addons)?;
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
+    let primary = backup_dir(paths);
+    let (root, backup) = if let Some(backup) = latest_backup_set(&primary)? {
+        (primary, backup)
+    } else {
+        let legacy = legacy_backup_dir(paths);
+        let Some(backup) = latest_backup_set(&legacy)? else {
+            return Err(RepairError::BackupRestoreFailed(
+                "There is no repair to undo".to_owned(),
+            ));
+        };
+        (legacy, backup)
     };
     // Plan the mount edit before anything is written, then restore the backup
     // files before mutating `gameinfo.gi` so a failed restore leaves gameinfo untouched.
@@ -1117,6 +1270,9 @@ pub fn restore_last_with(
             backup
         }
     };
+    if let Err(error) = prune_backups(&root, KEEP_BACKUPS) {
+        log::warn!("Could not prune repair backups: {error}");
+    }
     Ok(RestoreReport {
         backup,
         restored,
@@ -1298,6 +1454,10 @@ pub fn remove_package_with(
             "There is no repair package to remove".to_owned(),
         ));
     }
+    let _guard = acquire_guard(&paths.addons)?;
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
 
     let gameinfo_name = file_name(&paths.gameinfo);
     let citadel = citadel(paths);
@@ -1341,6 +1501,9 @@ pub fn remove_package_with(
             ),
         }
         return Err(error);
+    }
+    if let Err(error) = prune_backups(&backup_dir(paths), KEEP_BACKUPS) {
+        log::warn!("Could not prune repair backups: {error}");
     }
     Ok(RemoveReport {
         backup,
@@ -1442,7 +1605,11 @@ mod tests {
         while let Some(dir) = pending.pop() {
             for entry in fs::read_dir(&dir).unwrap() {
                 let path = entry.unwrap().path();
-                if skip.is_some_and(|skip| path.starts_with(skip)) {
+                if skip.is_some_and(|skip| path.starts_with(skip))
+                    || (path.file_name() == Some(std::ffi::OsStr::new("lock"))
+                        && path.parent().and_then(Path::file_name)
+                            == Some(std::ffi::OsStr::new(".shiv")))
+                {
                     continue;
                 }
                 if path.is_dir() {
@@ -1560,13 +1727,7 @@ mod tests {
         assert_eq!(report.backup, None);
         // Nothing was repaired, so nothing is created: no empty package folder.
         assert!(!fx.citadel().join("shiv_repair").exists());
-        assert!(
-            !fx.paths
-                .addons
-                .join(".shiv")
-                .join("repair-backups")
-                .exists()
-        );
+        assert!(!backup_dir(&fx.paths).exists());
     }
 
     #[test]
@@ -1621,7 +1782,7 @@ mod tests {
     #[test]
     fn restore_last_undoes_an_apply_exactly() {
         let fx = fixture();
-        let backups = fx.paths.addons.join(".shiv").join("repair-backups");
+        let backups = backup_dir(&fx.paths);
         let before = snapshot(&fx.paths.root);
         assert!(!can_undo(&fx.paths));
         apply_with(&fx.paths, &["data".into()], || false).unwrap();
@@ -1903,7 +2064,7 @@ mod tests {
     fn restore_last_steps_back_one_apply_at_a_time() {
         let fx = fixture();
         apply_with(&fx.paths, &["data".into()], || false).unwrap();
-        let backups = fx.paths.addons.join(".shiv").join("repair-backups");
+        let backups = backup_dir(&fx.paths);
         let after_first = snapshot_except(&fx.paths.root, Some(&backups));
         apply_with(&fx.paths, &[], || false).unwrap();
         assert!(!fx.overlay().exists());
@@ -1941,5 +2102,81 @@ mod tests {
                 .unwrap();
         fs::write(&fx.paths.gameinfo, unmounted).unwrap();
         assert_eq!(overlay_state(&fx.paths), OverlayState::Stale);
+    }
+
+    #[test]
+    fn restore_last_falls_back_to_legacy_addons_backups() {
+        let fx = fixture();
+        apply_with(&fx.paths, &["data".into()], || false).unwrap();
+        let primary = backup_dir(&fx.paths);
+        let legacy = legacy_backup_dir(&fx.paths);
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::rename(&primary, &legacy).unwrap();
+
+        assert!(can_undo(&fx.paths));
+        restore_last_with(&fx.paths, || false).unwrap();
+        assert!(!fx.overlay().exists());
+        assert!(!can_undo(&fx.paths));
+    }
+
+    #[test]
+    fn apply_refuses_when_install_lock_is_held_by_another_process() {
+        let fx = fixture();
+        let lock_dir = fx.paths.addons.join(".shiv");
+        fs::create_dir_all(&lock_dir).unwrap();
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_dir.join("lock"))
+            .unwrap();
+        lock_file.try_lock().unwrap();
+        assert!(matches!(
+            apply_with(&fx.paths, &["data".into()], || false),
+            Err(RepairError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn receipt_metadata_fast_path_skips_sha256_until_size_or_mtime_changes() {
+        let fx = fixture();
+        apply_with(&fx.paths, &["data".into()], || false).unwrap();
+        let overlay = fx.overlay();
+        let meta = fs::metadata(&overlay).unwrap();
+        let mtime = meta.modified().unwrap();
+        let len = meta.len() as usize;
+
+        // Same length + restored mtime: fast path considers it current without re-hashing.
+        fs::write(&overlay, vec![b'x'; len]).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&overlay)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_eq!(overlay_state(&fx.paths), OverlayState::Current);
+
+        // Changed length invalidates fast path and triggers digest verification -> Stale.
+        fs::write(&overlay, vec![b'x'; len + 1]).unwrap();
+        assert_eq!(overlay_state(&fx.paths), OverlayState::Stale);
+    }
+
+    #[test]
+    fn scan_returns_consistent_single_pass_report_and_signature() {
+        let fx = fixture();
+        let sig_before = state_signature(&fx.paths).unwrap();
+        let report_before = scan(&fx.paths, 100).unwrap();
+        assert_eq!(report_before.overlay_state, OverlayState::Absent);
+        assert_eq!(only(&report_before.mods).status, RepairStatus::Fixable);
+
+        apply_with(&fx.paths, &["data".into()], || false).unwrap();
+        let sig_after = state_signature(&fx.paths).unwrap();
+        assert_ne!(sig_before, sig_after);
+        let report_after = scan(&fx.paths, 100).unwrap();
+        assert_eq!(report_after.overlay_state, OverlayState::Current);
+        assert!(report_after.can_undo);
+        assert!(report_after.has_package);
+        assert_eq!(only(&report_after.mods).status, RepairStatus::Fixed);
     }
 }

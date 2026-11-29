@@ -389,6 +389,37 @@ pub fn latest_backup_set(directory: &Path) -> Result<Option<PathBuf>, Error> {
     }))
 }
 
+/// Remove `restored-*` backup sets and prune active `addons-backup-repair-*`
+/// sets down to the newest `keep` entries.
+pub fn prune_backups(directory: &Path, keep: usize) -> Result<(), Error> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut active = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with("restored-") {
+            let _ = fs::remove_dir_all(&path);
+        } else if name.starts_with(REPAIR_BACKUP_PREFIX) {
+            active.push(path);
+        }
+    }
+    active.sort();
+    let drop_count = active.len().saturating_sub(keep);
+    for old in active.into_iter().take(drop_count) {
+        let _ = fs::remove_dir_all(&old);
+    }
+    Ok(())
+}
+
 /// Copy a backup's files back into `addons`. Refuses to overwrite anything:
 /// the caller removes the repaired files first. On failure every file this
 /// call created is removed again.
@@ -566,5 +597,29 @@ mod tests {
             create_backup_set(root.path(), &[(&a, "x.vpk"), (&b, "x.vpk")], &[]),
             Err(Error::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn prune_backups_keeps_newest_and_drops_restored_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        for name in [
+            "addons-backup-repair-20260101T000001Z",
+            "addons-backup-repair-20260101T000002Z",
+            "addons-backup-repair-20260101T000003Z",
+            "addons-backup-repair-20260101T000004Z",
+            "restored-addons-backup-repair-20260101T000000Z",
+        ] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        prune_backups(dir, 2).unwrap();
+        assert!(
+            !dir.join("restored-addons-backup-repair-20260101T000000Z")
+                .exists()
+        );
+        assert!(!dir.join("addons-backup-repair-20260101T000001Z").exists());
+        assert!(!dir.join("addons-backup-repair-20260101T000002Z").exists());
+        assert!(dir.join("addons-backup-repair-20260101T000003Z").exists());
+        assert!(dir.join("addons-backup-repair-20260101T000004Z").exists());
     }
 }

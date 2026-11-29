@@ -2029,15 +2029,15 @@ mod tests {
 
         // Apply asks first; Cancel writes nothing.
         click(&app, "Repair 1 mod");
-        assert_eq!(state.get_confirm(), 1);
+        assert_eq!(state.get_confirm(), RepairConfirm::Apply);
         click(&app, "Cancel");
-        assert_eq!(state.get_confirm(), 0);
+        assert_eq!(state.get_confirm(), RepairConfirm::None);
         assert!(!overlay.exists());
 
         // Apply: backup, package, gameinfo mount; the mod VPK is untouched.
         click(&app, "Repair 1 mod");
         click(&app, "Apply repair");
-        assert_eq!(state.get_confirm(), 0);
+        assert_eq!(state.get_confirm(), RepairConfirm::None);
         assert!(run_until(&app, Duration::from_secs(60), move |a| idle(a)
             && a.global::<RepairState>().get_result_title()
                 == "Repaired 1 mod"));
@@ -2060,7 +2060,7 @@ mod tests {
 
         // Undo asks first, then puts the package and gameinfo back.
         click(&app, "Undo last repair");
-        assert_eq!(state.get_confirm(), 2);
+        assert_eq!(state.get_confirm(), RepairConfirm::Undo);
         click(&app, "Undo repair");
         assert!(run_until(&app, Duration::from_secs(60), move |a| idle(a)
             && a.global::<RepairState>().get_result_title()
@@ -2159,7 +2159,7 @@ mod tests {
         // Remove repair package: asks, unmounts and deletes, independent of
         // Undo; gameinfo.gi is as before any repair.
         click(&app, "Remove repair package");
-        assert_eq!(state.get_confirm(), 3);
+        assert_eq!(state.get_confirm(), RepairConfirm::Remove);
         click(&app, "Remove package");
         assert!(run_until(&app, Duration::from_secs(60), move |a| idle(a)
             && a.global::<RepairState>().get_result_title()

@@ -19,9 +19,10 @@ pub mod repair_backup;
 pub mod vdata_history;
 
 pub use api::{
-    FixReport, ModHealth, ModId, OverlayState, RemoveReport, RepairStatus, RestoreReport, analyze,
-    apply, apply_with, can_undo, game_build, gameinfo_backup_path, has_package, overlay_dir,
-    overlay_state, remove_package, remove_package_with, restore_last, restore_last_with,
+    FixReport, ModHealth, ModId, OverlayState, RemoveReport, RepairStatus, RestoreReport,
+    ScanReport, StateSignature, analyze, apply, apply_with, can_undo, game_build,
+    gameinfo_backup_path, has_package, overlay_dir, overlay_state, remove_package,
+    remove_package_with, restore_last, restore_last_with, scan, state_signature,
 };
 pub use error::RepairError;
 pub use mod_health::FixModsStatus;

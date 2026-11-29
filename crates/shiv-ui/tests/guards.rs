@@ -551,6 +551,29 @@ impl<'s> Walker<'s> {
                     self.blocker(start, FILE_RULE);
                 }
             }
+            "shiv_repair" if colons => {
+                let rest = &self.source[end + 2..];
+                if [
+                    "analyze(",
+                    "apply(",
+                    "apply_with(",
+                    "restore_last(",
+                    "restore_last_with(",
+                    "remove_package(",
+                    "remove_package_with(",
+                    "overlay_state(",
+                    "can_undo(",
+                    "has_package(",
+                    "game_build(",
+                    "scan(",
+                    "state_signature(",
+                ]
+                .iter()
+                .any(|prefix| rest.starts_with(prefix))
+                {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
             "source_filter" if colons => {
                 let rest = &self.source[end + 2..];
                 if rest.starts_with("load(")
@@ -987,6 +1010,19 @@ fn lawful_controller_code_passes_both_guards() {
         event_loop_blockers(LAWFUL_CONTROLLER)
     );
     assert!(sleep_polls(LAWFUL_CONTROLLER).is_empty());
+}
+
+#[test]
+fn shiv_repair_io_on_event_loop_is_flagged() {
+    let bad = r#"
+        fn on_click(paths: &shiv_core::game::GamePaths) {
+            let _ = shiv_repair::overlay_state(paths);
+            let _ = shiv_repair::scan(paths, 0);
+        }
+    "#;
+    let blockers = event_loop_blockers(bad);
+    assert_eq!(blockers.len(), 2, "{blockers:?}");
+    assert!(blockers.iter().all(|b| b.rule == FILE_RULE));
 }
 
 /// The worker guard's own proof: the queue re-checked on a timer is

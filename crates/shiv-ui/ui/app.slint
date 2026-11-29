@@ -5,7 +5,7 @@ import { BrowsePage, BrowseState, ModRow, LoadState, InstallState, DownloadPicke
 import { InstalledPage, InstalledState, InstalledRow, SourceKind, ConflictDialog, ConflictState, SlotDialog, ModEditDialog, ModEditState, LocalInstallDialog, LocalInstallState, UpdateFileDialog, UpdateFileState, RestoreDialog, RestoreState, DropState, DropOverlay } from "installed.slint";
 import { SourcesState, SourceRow } from "sources.slint";
 import { LaunchPanel, LaunchDialog, LaunchState, FindingRow } from "launch.slint";
-import { RepairPage, RepairDialog, RepairState, RepairRow, RepairTone } from "repair.slint";
+import { RepairPage, RepairDialog, RepairState, RepairRow, RepairTone, RepairConfirm } from "repair.slint";
 import { CrosshairPage, CrosshairState, CrosshairValues, CrosshairField } from "crosshair.slint";
 import { DownloadsPage, DownloadsState, TransferRow, DownloadPhase } from "downloads.slint";
 import { ProfilesPage, ProfilesState, ProfileRow } from "profiles.slint";
@@ -14,7 +14,7 @@ import { CompLockPage, PerformancePage, PerfState, PerfTier, PerfComplock, PerfP
 import { SettingsPage, SettingsState, TrackerLinksPanel } from "settings.slint";
 import { UpdateState } from "update.slint";
 
-export { Screen, BrowseState, ModRow, LoadState, InstallState, DownloadRow, ModDetail, GalleryThumb, HeroOption, ImageState, TabLoad, TextRow, InstalledState, InstalledRow, SourceKind, ConflictState, ModEditState, LocalInstallState, UpdateFileState, RestoreState, DropState, SourcesState, SourceRow, LaunchState, FindingRow, RepairState, RepairRow, RepairTone, CrosshairState, CrosshairValues, CrosshairField, PerfState, PerfTier, PerfComplock, PerfRow, PerfControl, PerfEditor, PerfChange, ProfilesState, ProfileRow, DownloadsState, DownloadPhase, TransferRow, SettingsState, UpdateState }
+export { Screen, BrowseState, ModRow, LoadState, InstallState, DownloadRow, ModDetail, GalleryThumb, HeroOption, ImageState, TabLoad, TextRow, InstalledState, InstalledRow, SourceKind, ConflictState, ModEditState, LocalInstallState, UpdateFileState, RestoreState, DropState, SourcesState, SourceRow, LaunchState, FindingRow, RepairState, RepairRow, RepairTone, RepairConfirm, CrosshairState, CrosshairValues, CrosshairField, PerfState, PerfTier, PerfComplock, PerfRow, PerfControl, PerfEditor, PerfChange, ProfilesState, ProfileRow, DownloadsState, DownloadPhase, TransferRow, SettingsState, UpdateState }
 
 component NavItem inherits Rectangle {
     in property <string> label;
@@ -350,7 +350,7 @@ export component App inherits Window {
         }
     }
 
-    if RepairState.confirm != 0: RepairDialog {
+    if RepairState.confirm != RepairConfirm.none: RepairDialog {
         x: 0px;
         y: 0px;
         width: root.width;
