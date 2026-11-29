@@ -9,7 +9,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,7 +21,6 @@ use shiv_core::complock;
 use shiv_core::drift::{self, Drift, Published};
 use shiv_core::game::{self, GameError, GamePaths};
 use shiv_core::install::{self, InstallError, MatchReason};
-use shiv_core::interchange;
 use shiv_core::registry::{self, AddedSource};
 use shiv_core::reset::{self, ResetError};
 use shiv_core::sidecar::{self, InstalledMod, Move};
@@ -1192,8 +1190,6 @@ struct Installed {
     pending: RefCell<VecDeque<PathBuf>>,
     /// A dropped file is being inspected on a worker.
     stepping: Cell<bool>,
-    /// An OS file/folder dialog is currently open.
-    picking: Cell<bool>,
     /// Mod pending confirmation in `RestoreDialog`.
     restore_target: RefCell<Option<RestoreTarget>>,
     /// Active "Update all" queue and progress counters.
@@ -1300,7 +1296,6 @@ pub(crate) fn attach_with(app: &App, cache: Arc<thumbs::Cache>, deps: Deps) {
         client: Arc::new(Client::new(crate::DEFAULT_API_URL)),
         pending: RefCell::new(VecDeque::new()),
         stepping: Cell::new(false),
-        picking: Cell::new(false),
         restore_target: RefCell::new(None),
         batch_updates: RefCell::new(None),
     });
@@ -1346,8 +1341,6 @@ fn wire_callbacks(app: &App, state: &InstalledState<'_>) {
     });
     state.on_edit(|id| with_installed(|i| i.open_edit(id.as_str())));
     state.on_install_file(|| with_installed(|i| i.open_local_install()));
-    state.on_export_library(crate::installed::pick_export_folder);
-    state.on_import_library(crate::installed::pick_import_folder);
     wire_dialog_callbacks(app, state);
 }
 
@@ -1560,196 +1553,6 @@ pub(crate) fn files_dropped(paths: Vec<PathBuf>) {
 /// Queued dropped files continue (a dialog that held them closed).
 pub(crate) fn queue_step() {
     with_installed(|i| i.step());
-}
-
-/// Pick a folder and write the installed library into an interchange
-/// bundle in it (the Installed screen's Export button).
-pub(crate) fn pick_export_folder() {
-    with_installed(|i| {
-        if !i.idle() || i.picking.get() {
-            return;
-        }
-        i.picking.set(true);
-        let weak = i.weak.clone();
-        let started = crate::spawn_worker(
-            "shiv-pick-export",
-            || {
-                rfd::FileDialog::new()
-                    .set_title("Export your mods for another mod manager")
-                    .pick_folder()
-            },
-            move |picked| {
-                let folder = picked.ok().flatten();
-                let _ = weak.upgrade_in_event_loop(move |_| {
-                    with_installed(|i| {
-                        i.picking.set(false);
-                        if let Some(folder) = folder {
-                            i.export_bundle(folder);
-                        }
-                    });
-                });
-            },
-        );
-        if !started {
-            i.picking.set(false);
-        }
-    });
-}
-
-/// Pick an interchange bundle folder (or its manifest) and import the mods
-/// it holds (the Installed screen's Import button).
-pub(crate) fn pick_import_folder() {
-    with_installed(|i| {
-        if !i.idle() || i.picking.get() {
-            return;
-        }
-        i.picking.set(true);
-        let weak = i.weak.clone();
-        let started = crate::spawn_worker(
-            "shiv-pick-import",
-            || {
-                rfd::FileDialog::new()
-                    .set_title("Import mods from another mod manager")
-                    .pick_folder()
-            },
-            move |picked| {
-                let folder = picked.ok().flatten();
-                let _ = weak.upgrade_in_event_loop(move |_| {
-                    with_installed(|i| {
-                        i.picking.set(false);
-                        if let Some(folder) = folder {
-                            i.import_bundle(folder);
-                        }
-                    });
-                });
-            },
-        );
-        if !started {
-            i.picking.set(false);
-        }
-    });
-}
-
-/// Export without the folder picker (tests drive this directly).
-#[cfg(test)]
-pub(crate) fn export_bundle_to(folder: PathBuf) {
-    with_installed(|i| i.export_bundle(folder));
-}
-
-/// Import without the folder picker (tests drive this directly).
-#[cfg(test)]
-pub(crate) fn import_bundle_from(folder: PathBuf) {
-    with_installed(|i| i.import_bundle(folder));
-}
-
-impl Installed {
-    /// Write the installed library into a new bundle inside `folder`.
-    fn export_bundle(&self, folder: PathBuf) {
-        if !self.idle() {
-            return;
-        }
-        self.with_state(|s| {
-            s.set_banner_text("Exporting mods\u{2026}".into());
-        });
-        self.set_flags(None, Some(true));
-        let remotes = crate::browse::catalog_remote_map();
-        let deps = self.deps.clone();
-        let weak = self.weak.clone();
-        let started = crate::spawn_worker(
-            "shiv-export",
-            move || -> Result<String, String> {
-                let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
-                let report = interchange::export(&paths.addons, &folder, &|id| {
-                    remotes
-                        .get(id)
-                        .map(|(submission_id, is_audio)| interchange::RemoteRef {
-                            submission_id: submission_id.clone(),
-                            is_audio: *is_audio,
-                        })
-                })
-                .map_err(|e| e.to_string())?;
-                let mut text = format!(
-                    "Exported {} to {}.",
-                    report.exported.len(),
-                    report.root.display()
-                );
-                for (name, why) in &report.skipped {
-                    let _ = write!(text, " {name} was skipped: {why}.");
-                }
-                Ok(text)
-            },
-            move |result| {
-                let result = result.and_then(|r| r);
-                let _ = weak.upgrade_in_event_loop(move |_| {
-                    with_installed(|i| i.interchanged(result));
-                });
-            },
-        );
-        if !started {
-            self.interchanged(Err("Could not start a background thread.".into()));
-        }
-    }
-
-    /// Import the bundle `folder` points at into the active profile.
-    fn import_bundle(&self, folder: PathBuf) {
-        if !self.idle() {
-            return;
-        }
-        self.with_state(|s| {
-            s.set_banner_text("Importing mods\u{2026}".into());
-        });
-        self.set_flags(None, Some(true));
-        let submissions = crate::browse::catalog_submission_map();
-        let deps = self.deps.clone();
-        let weak = self.weak.clone();
-        let started = crate::spawn_worker(
-            "shiv-import",
-            move || -> Result<String, String> {
-                let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
-                let running = deps.running.clone();
-                let report = interchange::import(&folder, &paths, move || running(), &|key| {
-                    key.strip_prefix("gamebanana:").and_then(|rest| {
-                        let (_kind, id) = rest.split_once(':')?;
-                        submissions.get(id).cloned()
-                    })
-                })
-                .map_err(|e| e.to_string())?;
-                let mut text = format!(
-                    "Imported {} mods ({} already on disk).",
-                    report.installed.len(),
-                    report.adopted.len()
-                );
-                for (name, why) in &report.skipped {
-                    let _ = write!(text, " {name}: {why}.");
-                }
-                Ok(text)
-            },
-            move |result| {
-                let result = result.and_then(|r| r);
-                let _ = weak.upgrade_in_event_loop(move |_| {
-                    with_installed(|i| i.interchanged(result));
-                });
-            },
-        );
-        if !started {
-            self.interchanged(Err("Could not start a background thread.".into()));
-        }
-    }
-
-    /// An export or import finished: its report (or error) is the banner.
-    fn interchanged(&self, result: Result<String, String>) {
-        match result {
-            Ok(text) => {
-                self.with_state(|s| s.set_banner_text(text.into()));
-                // The disk may have changed on an import.
-                self.acted(Ok(()));
-            }
-            Err(text) => {
-                self.with_state(|s| s.set_banner_text(text.into()));
-                self.set_flags(None, Some(false));
-            }
-        }
-    }
 }
 
 /// Cancel the link install behind a Downloads-screen row.

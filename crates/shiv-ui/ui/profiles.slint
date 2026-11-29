@@ -2,7 +2,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, TextButton, SearchField } from "widgets.slint";
+import { Button, TextButton, SearchField, Dropdown, Switch, SectionTab } from "widgets.slint";
 import { LoadState, CenteredMessage } from "browse.slint";
 
 export struct ProfileRow {
@@ -29,6 +29,18 @@ export global ProfilesState {
     // Row waiting for delete confirmation / being renamed, "" when none.
     in-out property <string> confirm-id;
     in-out property <string> rename-id;
+    in-out property <string> create-name;
+    in-out property <string> rename-draft;
+
+    // Interchange bundle import modal state.
+    in-out property <bool> import-open: false;
+    in property <string> import-summary;
+    in property <string> import-warnings;
+    in-out property <bool> import-as-new: true;
+    in-out property <string> import-new-name;
+    in-out property <bool> import-switch-after: false;
+    in-out property <int> import-target-index: 0;
+    in property <string> import-error;
 
     callback shown();
     callback setup();
@@ -39,12 +51,16 @@ export global ProfilesState {
     callback rename(string, string);
     callback remove(string);
     callback dismiss-banner();
+    // Empty id exports the current addons folder when profiles are not set up.
+    callback export-profile(string);
+    callback pick-import();
+    callback confirm-import();
+    callback cancel-import();
 }
 
 component ProfileRowView inherits Rectangle {
     in property <ProfileRow> item;
     in property <bool> locked;
-    property <string> draft: root.item.name;
 
     height: 64px + 2 * Theme.s1 + 1px;
 
@@ -78,10 +94,25 @@ component ProfileRowView inherits Rectangle {
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
-            if ProfilesState.rename-id == root.item.id: SearchField {
-                placeholder: "Profile name";
-                text: root.item.name;
-                edited(t) => { root.draft = t; }
+            if ProfilesState.rename-id == root.item.id: FocusScope {
+                height: Theme.control-h;
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        ProfilesState.rename-id = "";
+                        return accept;
+                    }
+                    reject
+                }
+                SearchField {
+                    width: parent.width;
+                    placeholder: "Profile name";
+                    text <=> ProfilesState.rename-draft;
+                    accepted(t) => {
+                        if (!root.locked) {
+                            ProfilesState.rename(root.item.id, t);
+                        }
+                    }
+                }
             }
             Text {
                 text: root.item.detail;
@@ -121,10 +152,7 @@ component ProfileRowView inherits Rectangle {
             if ProfilesState.rename-id == root.item.id: Button {
                 text: "Save";
                 disabled: root.locked;
-                clicked => {
-                    ProfilesState.rename-id = "";
-                    ProfilesState.rename(root.item.id, root.draft);
-                }
+                clicked => { ProfilesState.rename(root.item.id, ProfilesState.rename-draft); }
             }
 
             if ProfilesState.confirm-id != root.item.id && ProfilesState.rename-id != root.item.id: HorizontalLayout {
@@ -137,9 +165,18 @@ component ProfileRowView inherits Rectangle {
                     clicked => { ProfilesState.switch-to(root.item.id); }
                 }
                 TextButton {
+                    text: "Export";
+                    disabled: root.locked;
+                    clicked => { ProfilesState.export-profile(root.item.id); }
+                }
+                TextButton {
                     text: "Rename";
                     disabled: root.locked;
-                    clicked => { ProfilesState.rename-id = root.item.id; }
+                    clicked => {
+                        ProfilesState.confirm-id = "";
+                        ProfilesState.rename-draft = root.item.name;
+                        ProfilesState.rename-id = root.item.id;
+                    }
                 }
                 TextButton {
                     text: "Duplicate";
@@ -173,11 +210,27 @@ export component ProfilesPage inherits Rectangle {
         padding-bottom: 0px;
         spacing: Theme.s2;
 
-        Text {
-            text: "Profiles";
-            color: Theme.text;
-            font-size: Theme.text-xl;
-            font-weight: 600;
+        HorizontalLayout {
+            spacing: Theme.s1;
+
+            Text {
+                text: "Profiles";
+                color: Theme.text;
+                font-size: Theme.text-xl;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            if ProfilesState.load-state == LoadState.ready && !ProfilesState.set-up: TextButton {
+                text: "Export current mods\u{2026}";
+                disabled: root.locked;
+                clicked => { ProfilesState.export-profile(""); }
+            }
+            if ProfilesState.load-state == LoadState.ready: Button {
+                text: "Import bundle\u{2026}";
+                disabled: root.locked;
+                clicked => { ProfilesState.pick-import(); }
+            }
         }
         Text {
             text: "Each profile has its own set of installed mods. Switching changes which mods the game loads.";
@@ -258,14 +311,17 @@ export component ProfilesPage inherits Rectangle {
             new-name := SearchField {
                 horizontal-stretch: 1;
                 placeholder: "New profile name";
+                text <=> ProfilesState.create-name;
+                accepted(t) => {
+                    if (!root.locked && t != "") {
+                        ProfilesState.create(t);
+                    }
+                }
             }
             Button {
                 text: "Create";
-                disabled: root.locked || new-name.text == "";
-                clicked => {
-                    ProfilesState.create(new-name.text);
-                    new-name.text = "";
-                }
+                disabled: root.locked || ProfilesState.create-name == "";
+                clicked => { ProfilesState.create(ProfilesState.create-name); }
             }
         }
 
@@ -296,6 +352,158 @@ export component ProfilesPage inherits Rectangle {
                 for row[i] in ProfilesState.rows: ProfileRowView {
                     item: row;
                     locked: root.locked;
+                }
+            }
+        }
+    }
+}
+
+export component ProfilesImportDialog inherits Rectangle {
+    background: Theme.bg-sunken.with-alpha(0.75);
+
+    TouchArea { }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                ProfilesState.cancel-import();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    init => { keys.focus(); }
+
+    Rectangle {
+        width: min(520px, root.width - 2 * Theme.s4);
+        height: min(body.preferred-height, root.height - 2 * Theme.s4);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.raised;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        TouchArea { }
+
+        body := VerticalLayout {
+            padding: Theme.s3;
+            spacing: Theme.s2;
+
+            Text {
+                text: "Import mod bundle";
+                color: Theme.text;
+                font-size: Theme.text-xl;
+                font-weight: 600;
+            }
+            Text {
+                text: ProfilesState.import-summary;
+                color: Theme.text-muted;
+                font-size: Theme.text-md;
+                wrap: word-wrap;
+            }
+            if ProfilesState.import-warnings != "": Text {
+                text: ProfilesState.import-warnings;
+                color: Theme.accent;
+                font-size: Theme.text-sm;
+                wrap: word-wrap;
+            }
+
+            if ProfilesState.set-up: VerticalLayout {
+                spacing: Theme.s2;
+
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    SectionTab {
+                        label: "New profile";
+                        active: ProfilesState.import-as-new;
+                        clicked => { ProfilesState.import-as-new = true; }
+                    }
+                    SectionTab {
+                        label: "Existing profile";
+                        active: !ProfilesState.import-as-new;
+                        clicked => { ProfilesState.import-as-new = false; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                if ProfilesState.import-as-new: VerticalLayout {
+                    spacing: Theme.s2;
+                    SearchField {
+                        placeholder: "New profile name";
+                        text <=> ProfilesState.import-new-name;
+                        accepted(_) => {
+                            if (!ProfilesState.busy && !ProfilesState.game-running && ProfilesState.import-new-name != "") {
+                                ProfilesState.confirm-import();
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        Text {
+                            text: "Switch to this profile after import";
+                            color: Theme.text;
+                            font-size: Theme.text-md;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Switch {
+                            label: "Switch to this profile after import";
+                            checked: ProfilesState.import-switch-after;
+                            disabled: ProfilesState.busy || ProfilesState.game-running;
+                            toggled => {
+                                ProfilesState.import-switch-after = !ProfilesState.import-switch-after;
+                            }
+                        }
+                    }
+                }
+
+                if !ProfilesState.import-as-new: VerticalLayout {
+                    spacing: Theme.s1;
+                    Text {
+                        text: "Target profile";
+                        color: Theme.text-muted;
+                        font-size: Theme.text-sm;
+                    }
+                    Dropdown {
+                        label: "Target profile";
+                        options: ProfilesState.names;
+                        current-index <=> ProfilesState.import-target-index;
+                        disabled: ProfilesState.busy || ProfilesState.game-running;
+                        selected(i) => { ProfilesState.import-target-index = i; }
+                    }
+                }
+            }
+
+            if !ProfilesState.set-up: Text {
+                text: "Mods will be imported into your current addons folder.";
+                color: Theme.text-muted;
+                font-size: Theme.text-md;
+                wrap: word-wrap;
+            }
+
+            if ProfilesState.import-error != "": Text {
+                text: ProfilesState.import-error;
+                color: Theme.danger;
+                font-size: Theme.text-sm;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: Theme.s1;
+                TextButton {
+                    text: "Cancel";
+                    disabled: ProfilesState.busy;
+                    clicked => { ProfilesState.cancel-import(); }
+                }
+                Button {
+                    text: "Import";
+                    primary: true;
+                    disabled: ProfilesState.busy || ProfilesState.game-running
+                        || (ProfilesState.set-up && ProfilesState.import-as-new && ProfilesState.import-new-name == "");
+                    clicked => { ProfilesState.confirm-import(); }
                 }
             }
         }

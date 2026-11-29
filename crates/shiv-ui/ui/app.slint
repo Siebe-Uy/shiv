@@ -8,7 +8,7 @@ import { LaunchPanel, LaunchDialog, LaunchState, FindingRow } from "launch.slint
 import { RepairPage, RepairDialog, RepairState, RepairRow, RepairTone, RepairConfirm } from "repair.slint";
 import { CrosshairPage, CrosshairState, CrosshairValues, CrosshairField } from "crosshair.slint";
 import { DownloadsPage, DownloadsState, TransferRow, DownloadPhase } from "downloads.slint";
-import { ProfilesPage, ProfilesState, ProfileRow } from "profiles.slint";
+import { ProfilesPage, ProfilesImportDialog, ProfilesState, ProfileRow } from "profiles.slint";
 import { Dropdown, TooltipLayer } from "widgets.slint";
 import { CompLockPage, PerformancePage, PerfState, PerfTier, PerfComplock, PerfPackRow, PerfPackKind, PerfRow, PerfControl, PerfEditor, PerfChange } from "performance.slint";
 import { SettingsPage, SettingsState, TrackerLinksPanel } from "settings.slint";
@@ -351,6 +351,13 @@ export component App inherits Window {
     }
 
     if RepairState.confirm != RepairConfirm.none: RepairDialog {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+    }
+
+    if ProfilesState.import-open: ProfilesImportDialog {
         x: 0px;
         y: 0px;
         width: root.width;

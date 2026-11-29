@@ -377,6 +377,45 @@ fn unique_folder(root: PathBuf) -> PathBuf {
     root
 }
 
+/// Summary of an interchange bundle manifest for previewing before import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundlePreview {
+    pub root: PathBuf,
+    pub manager: String,
+    pub profile_name: Option<String>,
+    pub mod_count: usize,
+    pub enabled_count: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Read the manifest of `path` and summarize its contents without hashing or
+/// copying VPKs.
+///
+/// # Errors
+///
+/// Same errors as [`read_manifest`].
+pub fn inspect(path: &Path) -> Result<BundlePreview, InterchangeError> {
+    let (root, doc) = read_manifest(path)?;
+    let (manager, profile_name) = match doc.source {
+        Some(s) => (
+            s.manager,
+            s.profile_name
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty()),
+        ),
+        None => (String::new(), None),
+    };
+    let enabled_count = doc.mods.iter().filter(|m| m.enabled).count();
+    Ok(BundlePreview {
+        root,
+        manager,
+        profile_name,
+        mod_count: doc.mods.len(),
+        enabled_count,
+        warnings: doc.warnings,
+    })
+}
+
 /// Write the installed library of `addons` (the active profile's state:
 /// enabled and load order) into a new bundle under `dest`, which must not
 /// hold one yet. `remote_of` maps a sidecar's mod id to the `GameBanana`
@@ -395,6 +434,20 @@ pub fn export(
     dest: &Path,
     remote_of: &dyn Fn(&str) -> Option<RemoteRef>,
 ) -> Result<ExportReport, InterchangeError> {
+    export_with_profile(addons, dest, None, remote_of)
+}
+
+/// Like [`export`], recording `profile_name` on `source.profileName` in the manifest.
+///
+/// # Errors
+///
+/// As [`export`].
+pub fn export_with_profile(
+    addons: &Path,
+    dest: &Path,
+    profile_name: Option<&str>,
+    remote_of: &dyn Fn(&str) -> Option<RemoteRef>,
+) -> Result<ExportReport, InterchangeError> {
     let root = dest.join(format!("{EXPORT_PREFIX}{}", unix_now()));
     let root = unique_folder(root);
     fs::create_dir_all(&root).map_err(|source| InterchangeError::Io {
@@ -404,7 +457,7 @@ pub fn export(
     if root.join(MANIFEST).exists() {
         return Err(InterchangeError::DestinationExists(root));
     }
-    export_into(addons, &root, remote_of)
+    export_into_with_profile(addons, &root, profile_name, remote_of)
 }
 
 /// [`export`] into `root`, a folder that exists and holds no bundle yet.
@@ -415,6 +468,20 @@ pub fn export(
 pub fn export_into(
     addons: &Path,
     root: &Path,
+    remote_of: &dyn Fn(&str) -> Option<RemoteRef>,
+) -> Result<ExportReport, InterchangeError> {
+    export_into_with_profile(addons, root, None, remote_of)
+}
+
+/// [`export_into`] recording an optional `profile_name` in the manifest.
+///
+/// # Errors
+///
+/// As [`export`].
+pub fn export_into_with_profile(
+    addons: &Path,
+    root: &Path,
+    profile_name: Option<&str>,
     remote_of: &dyn Fn(&str) -> Option<RemoteRef>,
 ) -> Result<ExportReport, InterchangeError> {
     if root.join(MANIFEST).exists() {
@@ -485,7 +552,10 @@ pub fn export_into(
         source: Some(SourceInfo {
             manager: "shiv".into(),
             manager_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-            profile_name: None,
+            profile_name: profile_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
         }),
         contents: Some(vec!["mods".into()]),
         mods: entries,
@@ -614,7 +684,28 @@ fn interchange_mod(ctx: ExportMod<'_>, files: Vec<InterchangeFile>) -> Interchan
         link: None,
         nsfw: sc.and_then(|s| s.nsfw),
         files,
-        extensions: sc.map(|s| serde_json::json!({ "shiv": { "modId": s.mod_id } })),
+        extensions: sc.map(|s| {
+            let mut shiv = serde_json::Map::new();
+            shiv.insert(
+                "modId".to_owned(),
+                serde_json::Value::String(s.mod_id.clone()),
+            );
+            if let Some(version) = &s.version {
+                shiv.insert(
+                    "version".to_owned(),
+                    serde_json::Value::String(version.clone()),
+                );
+            }
+            if let Some(label) = &s.version_label {
+                shiv.insert(
+                    "versionLabel".to_owned(),
+                    serde_json::Value::String(label.clone()),
+                );
+            }
+            let mut root = serde_json::Map::new();
+            root.insert("shiv".to_owned(), serde_json::Value::Object(shiv));
+            serde_json::Value::Object(root)
+        }),
     }
 }
 
@@ -727,31 +818,65 @@ pub fn import(
     game_running: impl Fn() -> bool,
     known: &dyn Fn(&str) -> Option<String>,
 ) -> Result<ImportReport, InterchangeError> {
+    import_into(path, &paths.addons, paths, game_running, known)
+}
+
+/// Like [`import`], targeting a specific addons/profile directory `addons`
+/// instead of `paths.addons`.
+///
+/// # Errors
+///
+/// Same errors as [`import`].
+pub fn import_into(
+    path: &Path,
+    addons: &Path,
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+    known: &dyn Fn(&str) -> Option<String>,
+) -> Result<ImportReport, InterchangeError> {
     let (dir, doc) = read_manifest(path)?;
     if game_running() {
         return Err(InterchangeError::Install(
             install::InstallError::GameRunning,
         ));
     }
-    let addons = paths.addons.as_path();
+    let guard = install::InstallGuard::acquire(addons)?;
+    let overridden_paths;
+    let target_paths = if addons == paths.addons {
+        paths
+    } else {
+        overridden_paths = GamePaths {
+            addons: addons.to_path_buf(),
+            ..paths.clone()
+        };
+        &overridden_paths
+    };
     let mut report = ImportReport::default();
     let mut ledger = read_ledger(addons);
 
     let mut mods: Vec<&InterchangeMod> = doc.mods.iter().collect();
     mods.sort_by_key(|m| m.order);
 
-    // Snapshot unmanaged VPKs once before the loop; newly installed mods carry
-    // sidecars, so the unmanaged set only shrinks as mods are adopted.
+    // Snapshot unmanaged VPKs (and their sibling chunks) once before the loop;
+    // newly installed mods carry sidecars, so the unmanaged set only shrinks.
     let unmanaged: Vec<addons::InstalledVpk> = sidecar::group(addons)
         .into_iter()
         .filter(|installed| installed.sidecar.is_none())
         .flat_map(|installed| installed.vpks)
         .collect();
-    let mut adopted_flags = vec![false; unmanaged.len()];
-    let mut cached_hashes = vec![None; unmanaged.len()];
+    let pool_files: Vec<(usize, &Path)> = unmanaged
+        .iter()
+        .enumerate()
+        .flat_map(|(vpk_idx, vpk)| {
+            std::iter::once((vpk_idx, vpk.file.as_path()))
+                .chain(vpk.chunks.iter().map(move |c| (vpk_idx, c.as_path())))
+        })
+        .collect();
+    let mut adopted_flags = vec![false; pool_files.len()];
+    let mut cached_hashes = vec![None; pool_files.len()];
     let mut by_size: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-    for (idx, vpk) in unmanaged.iter().enumerate() {
-        let Ok(meta) = fs::metadata(&vpk.file) else {
+    for (idx, &(_, file_path)) in pool_files.iter().enumerate() {
+        let Ok(meta) = fs::metadata(file_path) else {
             continue;
         };
         by_size.entry(meta.len()).or_default().push(idx);
@@ -759,6 +884,7 @@ pub fn import(
 
     let mut pool = UnmanagedPool {
         vpks: &unmanaged,
+        files: &pool_files,
         by_size: &by_size,
         used: &mut adopted_flags,
         hashes: &mut cached_hashes,
@@ -766,14 +892,15 @@ pub fn import(
     for m in &mods {
         import_entry(
             &dir,
-            paths,
+            target_paths,
             m,
             &mut pool,
             &game_running,
             known,
+            guard.permit(),
             &mut ledger,
             &mut report,
-        )?;
+        );
     }
     write_ledger(addons, &ledger)?;
     Ok(report)
@@ -790,9 +917,10 @@ fn import_entry(
     pool: &mut UnmanagedPool<'_>,
     game_running: &impl Fn() -> bool,
     known: &dyn Fn(&str) -> Option<String>,
+    permit: install::InstallPermit<'_>,
     ledger: &mut BTreeMap<String, String>,
     report: &mut ImportReport,
-) -> Result<(), InterchangeError> {
+) {
     let addons = paths.addons.as_path();
     let name = if m.name.trim().is_empty() {
         "Unnamed mod".to_owned()
@@ -804,21 +932,19 @@ fn import_entry(
         report
             .skipped
             .push((name, "no selected VPK files in the bundle".into()));
-        return Ok(());
+        return;
     }
     let files = match validate_bundle_files(dir, &selected) {
         Ok(files) => files,
         Err(why) => {
             report.skipped.push((name, why));
-            return Ok(());
+            return;
         }
     };
     // Local ids are only unique per folder (`local-<seconds>-<n>`), so a
     // re-imported Shiv extension matches only when the sidecar name also matches.
-    let mine = m
-        .extensions
-        .as_ref()
-        .and_then(|e| e.get("shiv"))
+    let shiv_ext = m.extensions.as_ref().and_then(|e| e.get("shiv"));
+    let mine = shiv_ext
         .and_then(|s| s.get("modId"))
         .and_then(|v| v.as_str())
         .map(str::to_owned)
@@ -826,15 +952,31 @@ fn import_entry(
             !sidecar::is_local(id)
                 || sidecar::read(addons, id).is_ok_and(|s| s.is_some_and(|s| s.name == name))
         });
-    let existing = known(&m.key)
-        .or_else(|| ledger.get(&m.key).cloned())
-        .or(mine);
-    if existing.is_some_and(|id| sidecar::read(addons, &id).is_ok_and(|s| s.is_some())) {
+    let known_id = known(&m.key);
+    let existing = known_id
+        .as_deref()
+        .or_else(|| ledger.get(&m.key).map(String::as_str))
+        .or(mine.as_deref());
+    if existing.is_some_and(|id| sidecar::read(addons, id).is_ok_and(|s| s.is_some())) {
         report.skipped.push((name, "already installed".into()));
-        return Ok(());
+        return;
     }
-    let guard = install::InstallGuard::acquire(addons)?;
-    match adopt_or_install(paths, m, &name, &files, pool, game_running, guard.permit()) {
+    let preferred_id = known_id.or(mine).filter(|id| {
+        !sidecar::is_local(id)
+            && !id.is_empty()
+            && !id.starts_with('.')
+            && crate::fs_util::is_plain_filename(id)
+    });
+    match adopt_or_install(
+        paths,
+        m,
+        &name,
+        preferred_id,
+        &files,
+        pool,
+        game_running,
+        permit,
+    ) {
         Ok((true, id)) => {
             report.adopted.push(name);
             ledger.insert(m.key.clone(), id);
@@ -845,7 +987,6 @@ fn import_entry(
         }
         Err(text) => report.skipped.push((name, text)),
     }
-    Ok(())
 }
 
 fn validate_bundle_files(
@@ -886,26 +1027,46 @@ fn validate_bundle_files(
 
 struct UnmanagedPool<'a> {
     vpks: &'a [addons::InstalledVpk],
+    files: &'a [(usize, &'a Path)],
     by_size: &'a BTreeMap<u64, Vec<usize>>,
     used: &'a mut [bool],
     hashes: &'a mut [Option<String>],
 }
 
-/// Adopt the mod in place when all its selected VPKs already sit unmanaged in
-/// the addons folder byte for byte; otherwise install the files as a new local
-/// mod. `Ok(true, id)` means adopted. Errors are per-entry strings, so one
-/// bad mod never stops the import.
+/// Adopt the mod in place when all its selected VPKs (including full chunk sets)
+/// already sit unmanaged in the addons folder byte for byte; otherwise install
+/// the files as a new mod. `Ok(true, id)` means adopted. Errors are per-entry
+/// strings, so one bad mod never stops the import.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "adoption/install fallback carries paths, entry metadata, pool, and permit"
+)]
 fn adopt_or_install(
     paths: &GamePaths,
     m: &InterchangeMod,
     name: &str,
+    preferred_id: Option<String>,
     files: &[(PathBuf, Option<String>)],
     pool: &mut UnmanagedPool<'_>,
     game_running: &dyn Fn() -> bool,
     permit: install::InstallPermit<'_>,
 ) -> Result<(bool, String), String> {
     let addons = paths.addons.as_path();
-    let mut matched_indices: Vec<usize> = Vec::with_capacity(files.len());
+    let install_fallback = || {
+        let paths_only: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+        install_from_bundle(
+            paths,
+            m,
+            name,
+            preferred_id,
+            &paths_only,
+            game_running,
+            permit,
+        )
+        .map(|sc| (false, sc.mod_id))
+        .map_err(|e| e.to_string())
+    };
+    let mut matched_pool_indices: Vec<usize> = Vec::with_capacity(files.len());
     for (file, known_hash) in files {
         let want = match fs::metadata(file) {
             Ok(meta) => meta.len(),
@@ -919,12 +1080,12 @@ fn adopt_or_install(
             };
             if let Ok(a) = file_hash {
                 for &idx in indices {
-                    if pool.used[idx] || matched_indices.contains(&idx) {
+                    if pool.used[idx] || matched_pool_indices.contains(&idx) {
                         continue;
                     }
                     let cached = match &pool.hashes[idx] {
                         Some(h) => Ok(h.as_str()),
-                        None => match sha256_of(&pool.vpks[idx].file) {
+                        None => match sha256_of(pool.files[idx].1) {
                             Ok(h) => {
                                 pool.hashes[idx] = Some(h);
                                 Ok(pool.hashes[idx].as_deref().unwrap_or_default())
@@ -942,14 +1103,32 @@ fn adopt_or_install(
             }
         }
         let Some(idx) = found else {
-            let paths_only: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
-            return install_from_bundle(paths, m, name, &paths_only, game_running, permit)
-                .map(|sc| (false, sc.mod_id))
-                .map_err(|e| e.to_string());
+            return install_fallback();
         };
-        matched_indices.push(idx);
+        matched_pool_indices.push(idx);
     }
-    let adoptable: Vec<addons::InstalledVpk> = matched_indices
+
+    // Never half-adopt a multi-chunk VPK: every VPK touched must have its dir
+    // file and all sibling chunks matched in this entry.
+    let mut matched_vpks: Vec<usize> = Vec::new();
+    for &pool_idx in &matched_pool_indices {
+        let vpk_idx = pool.files[pool_idx].0;
+        if !matched_vpks.contains(&vpk_idx) {
+            matched_vpks.push(vpk_idx);
+        }
+    }
+    for &vpk_idx in &matched_vpks {
+        let expected_files = 1 + pool.vpks[vpk_idx].chunks.len();
+        let matched_count = matched_pool_indices
+            .iter()
+            .filter(|&&p_idx| pool.files[p_idx].0 == vpk_idx)
+            .count();
+        if matched_count != expected_files {
+            return install_fallback();
+        }
+    }
+
+    let adoptable: Vec<addons::InstalledVpk> = matched_vpks
         .iter()
         .map(|&idx| pool.vpks[idx].clone())
         .collect();
@@ -959,7 +1138,7 @@ fn adopt_or_install(
     };
     let sc =
         sidecar::adopt(addons, &group, name, m.description.clone()).map_err(|e| e.to_string())?;
-    for idx in matched_indices {
+    for idx in matched_pool_indices {
         pool.used[idx] = true;
     }
     for vpk in &group.vpks {
@@ -974,15 +1153,25 @@ fn install_from_bundle(
     paths: &GamePaths,
     m: &InterchangeMod,
     name: &str,
+    preferred_id: Option<String>,
     files: &[PathBuf],
     game_running: &dyn Fn() -> bool,
     permit: install::InstallPermit<'_>,
 ) -> Result<Sidecar, install::InstallError> {
+    let shiv_ext = m.extensions.as_ref().and_then(|e| e.get("shiv"));
+    let ext_str = |key: &str| {
+        shiv_ext
+            .and_then(|s| s.get(key))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
     let meta = install::ModMeta {
-        mod_id: sidecar::new_local_id(&paths.addons),
+        mod_id: preferred_id.unwrap_or_else(|| sidecar::new_local_id(&paths.addons)),
         name: name.to_owned(),
-        version: None,
-        version_label: None,
+        version: ext_str("version"),
+        version_label: ext_str("versionLabel"),
         thumbnail_url: m.thumbnail_url.clone().filter(|u| !u.is_empty()),
         nsfw: m.nsfw.unwrap_or(false),
         hero: m.hero.clone(),

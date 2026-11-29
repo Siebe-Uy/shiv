@@ -742,3 +742,121 @@ fn bundle_file_refuses_symlinks_escaping_bundle() {
     std::os::unix::fs::symlink(&outside, bundle.join("files/link.vpk")).unwrap();
     assert_eq!(interchange::bundle_file(&bundle, "files/link.vpk"), None);
 }
+
+#[test]
+fn export_with_profile_and_inspect_round_trip() {
+    let e = env();
+    install_mod(&e, "One", &["a/1.vmat_c"], "1");
+    install_mod(&e, "Two", &["b/2.vmat_c"], "2");
+    fs::rename(
+        e.paths.addons.join("pak02_dir.vpk"),
+        e.paths.addons.join("pak02_dir.vpk.disabled"),
+    )
+    .unwrap();
+    let dest = e.work.join("exports");
+    fs::create_dir_all(&dest).unwrap();
+    let report =
+        interchange::export_with_profile(&e.paths.addons, &dest, Some("Comp Setup"), &|_| None)
+            .unwrap();
+    let preview = interchange::inspect(&report.root).unwrap();
+    assert_eq!(preview.manager, "shiv");
+    assert_eq!(preview.profile_name.as_deref(), Some("Comp Setup"));
+    assert_eq!(preview.mod_count, 2);
+    assert_eq!(preview.enabled_count, 1);
+    assert!(preview.warnings.is_empty());
+}
+
+#[test]
+fn import_into_separate_folder_preserves_catalog_id_and_version() {
+    let source = env();
+    vpk(
+        &source.paths.addons.join("pak01_dir.vpk"),
+        &["a/x.vmat_c"],
+        "cat",
+    );
+    sidecar::write(
+        &source.paths.addons,
+        &sidecar::Sidecar {
+            mod_id: "12345".into(),
+            name: "QOL Lock".into(),
+            version: Some("1730000000".into()),
+            version_label: Some("v2.4".into()),
+            thumbnail_url: None,
+            vpks: vec!["pak01_dir.vpk".into()],
+            nsfw: Some(false),
+            hero: None,
+            category: None,
+            notes: None,
+            source: None,
+            stamps: None,
+            unverified: None,
+        },
+    )
+    .unwrap();
+    let dest = source.work.join("exports");
+    fs::create_dir_all(&dest).unwrap();
+    let report =
+        interchange::export_with_profile(&source.paths.addons, &dest, Some("Main"), &|id| {
+            (id == "12345").then(|| RemoteRef {
+                submission_id: "650634".into(),
+                is_audio: false,
+            })
+        })
+        .unwrap();
+
+    let target = env();
+    let staged = target.work.join("staged-profile");
+    fs::create_dir_all(&staged).unwrap();
+    let imported =
+        interchange::import_into(&report.root, &staged, &target.paths, || false, &|_| None)
+            .unwrap();
+    assert_eq!(imported.installed, ["QOL Lock"]);
+    assert!(
+        sidecar::group(&target.paths.addons).is_empty(),
+        "default addons untouched"
+    );
+    let mods = sidecar::group(&staged);
+    assert_eq!(mods.len(), 1);
+    let sc = mods[0].sidecar.as_ref().unwrap();
+    assert_eq!(sc.mod_id, "12345");
+    assert_eq!(sc.version.as_deref(), Some("1730000000"));
+    assert_eq!(sc.version_label.as_deref(), Some("v2.4"));
+}
+
+#[test]
+fn multi_chunk_vpk_disabled_round_trip_and_unmanaged_adoption() {
+    let source = env();
+    fs::write(
+        source.paths.addons.join("pak01_dir.vpk.disabled"),
+        b"dir-bytes",
+    )
+    .unwrap();
+    fs::write(
+        source.paths.addons.join("pak01_000.vpk.disabled"),
+        b"chunk-bytes",
+    )
+    .unwrap();
+
+    let dest = source.work.join("exports");
+    fs::create_dir_all(&dest).unwrap();
+    let report = interchange::export(&source.paths.addons, &dest, &|_| None).unwrap();
+
+    // Importing disabled multi-chunk VPK disables both dir and chunk.
+    let target = env();
+    let imported = interchange::import(&report.root, &target.paths, || false, &|_| None).unwrap();
+    assert_eq!(imported.installed.len(), 1);
+    assert!(target.paths.addons.join("pak01_dir.vpk.disabled").is_file());
+    assert!(target.paths.addons.join("pak01_000.vpk.disabled").is_file());
+    assert!(!target.paths.addons.join("pak01_dir.vpk").exists());
+    assert!(!target.paths.addons.join("pak01_000.vpk").exists());
+
+    // Placing the exact unmanaged dir+chunk in another library adopts both in place.
+    let adopt = env();
+    fs::write(adopt.paths.addons.join("pak05_dir.vpk"), b"dir-bytes").unwrap();
+    fs::write(adopt.paths.addons.join("pak05_000.vpk"), b"chunk-bytes").unwrap();
+    let adopted = interchange::import(&report.root, &adopt.paths, || false, &|_| None).unwrap();
+    assert_eq!(adopted.adopted.len(), 1);
+    assert!(adopted.installed.is_empty());
+    assert!(adopt.paths.addons.join("pak05_dir.vpk.disabled").is_file());
+    assert!(adopt.paths.addons.join("pak05_000.vpk.disabled").is_file());
+}

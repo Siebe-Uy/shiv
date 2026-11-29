@@ -4944,56 +4944,6 @@ mod tests {
             assert!(run_until(&app, Duration::from_secs(20), rows_are(left)));
         }
 
-        // Interchange: export the two installed mods, wipe the folder,
-        // and bring the bundle back in; a second import skips both.
-        let outline_id = (0..state.get_rows().row_count())
-            .find_map(|i| {
-                state
-                    .get_rows()
-                    .row_data(i)
-                    .filter(|r| r.name == "Outlines")
-                    .map(|r| r.id.clone())
-            })
-            .expect("Outlines still installed");
-        let exports = root.path().join("exports");
-        std::fs::create_dir_all(&exports).expect("exports dir");
-        installed::export_bundle_to(exports.clone());
-        assert!(run_until(&app, Duration::from_secs(20), |a| {
-            let s = a.global::<InstalledState>();
-            !s.get_busy() && s.get_banner_text().starts_with("Exported 2")
-        }));
-        let bundle: std::path::PathBuf = std::fs::read_dir(&exports)
-            .expect("bundle folder")
-            .flatten()
-            .map(|e| e.path())
-            .next()
-            .expect("one bundle");
-        assert!(bundle.join("mod-interchange.json").is_file());
-        // Wipe the library and import the bundle back. Each uninstall must
-        // finish (its refresh) before the next row is read.
-        state.invoke_uninstall(outline_id);
-        assert!(run_until(&app, Duration::from_secs(20), rows_are(1)));
-        let hit = state.get_rows().row_data(0).expect("row").id;
-        state.invoke_uninstall(hit);
-        assert!(run_until(&app, Duration::from_secs(20), rows_are(0)));
-        installed::import_bundle_from(bundle.clone());
-        assert!(run_until(&app, Duration::from_secs(20), |a| {
-            let s = a.global::<InstalledState>();
-            !s.get_busy() && s.get_banner_text().starts_with("Imported 2 mods")
-        }));
-        let rows = state.get_rows().row_count();
-        let names: Vec<_> = (0..rows)
-            .filter_map(|i| state.get_rows().row_data(i).map(|r| r.name.to_string()))
-            .collect();
-        assert_eq!(names, ["Outlines", "Hitsound"], "back in load order");
-        // A second import of the same bundle is recognised and skipped.
-        installed::import_bundle_from(bundle);
-        assert!(run_until(&app, Duration::from_secs(20), |a| {
-            let s = a.global::<InstalledState>();
-            !s.get_busy() && s.get_banner_text().contains("already installed")
-        }));
-        assert_eq!(state.get_rows().row_count(), 2);
-
         // Cancelling while the install phase is stuck on the install lock,
         // then retrying: the retry waits for the cancelled worker's answer,
         // so one link can never install twice.
@@ -6048,6 +5998,7 @@ mod tests {
     #[cfg(unix)]
     fn profiles_flow() {
         use shiv_core::game::GamePaths;
+        use shiv_core::interchange;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -6058,7 +6009,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = GamePaths::from_root(dir.path().to_path_buf());
         std::fs::create_dir_all(&paths.addons).expect("addons");
-        std::fs::write(paths.addons.join("pak01_dir.vpk"), "x").expect("vpk");
+        let src_vpk = dir.path().join("source.vpk");
+        {
+            let content = tempfile::tempdir().expect("vpk content");
+            std::fs::create_dir_all(content.path().join("materials")).expect("materials");
+            std::fs::write(content.path().join("materials/x.vmat_c"), "x").expect("payload");
+            vpkmanager::pack_directory(content.path(), &src_vpk).expect("pack vpk");
+        }
+        std::fs::copy(&src_vpk, paths.addons.join("pak01_dir.vpk")).expect("copy vpk");
+
         let (located, running) = (paths.clone(), Arc::new(AtomicBool::new(false)));
         let flag = running.clone();
         let app = App::new().expect("app");
@@ -6075,6 +6034,28 @@ mod tests {
         assert!(!state.get_set_up());
         assert!(paths.addons.join("pak01_dir.vpk").is_file());
 
+        // Non-profile fallback export works before profiles are turned on.
+        let pre_exports = dir.path().join("pre-exports");
+        std::fs::create_dir_all(&pre_exports).expect("pre_exports");
+        profiles::export_profile_to("", pre_exports.clone());
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            let s = a.global::<ProfilesState>();
+            !s.get_busy() && s.get_banner_text().starts_with("Exported 1")
+        }));
+        let pre_bundle = std::fs::read_dir(&pre_exports)
+            .expect("pre_exports")
+            .flatten()
+            .map(|e| e.path())
+            .next()
+            .expect("pre bundle");
+        profiles::open_import_bundle(pre_bundle);
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            a.global::<ProfilesState>().get_import_open()
+        }));
+        assert!(state.get_import_summary().starts_with("1 mod"));
+        state.invoke_cancel_import();
+        assert!(!state.get_import_open());
+
         state.invoke_setup();
         assert!(run_until(&app, Duration::from_secs(5), |a| {
             ready(a) && a.global::<ProfilesState>().get_set_up()
@@ -6085,15 +6066,115 @@ mod tests {
             "1 mod"
         );
 
+        // Duplicate name fails without wiping the create input; valid create clears it.
+        state.set_create_name("default".into());
+        state.invoke_create("default".into());
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ready(a) && a.global::<ProfilesState>().get_banner_text() != ""
+        }));
+        assert_eq!(state.get_create_name(), "default");
+
+        state.set_create_name("Alt".into());
         state.invoke_create("Alt".into());
         assert!(run_until(&app, Duration::from_secs(5), |a| {
             ready(a) && a.global::<ProfilesState>().get_rows().row_count() == 2
         }));
+        assert_eq!(state.get_create_name(), "");
+
+        // Rename updates the row and clears rename state.
+        let alt_id = state.get_rows().row_data(1).unwrap().id;
+        state.set_rename_id(alt_id.clone());
+        state.set_rename_draft("Alt Renamed".into());
+        state.invoke_rename(alt_id, "Alt Renamed".into());
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ready(a)
+                && a.global::<ProfilesState>()
+                    .get_rows()
+                    .row_data(1)
+                    .is_some_and(|r| r.name == "Alt Renamed")
+        }));
+        assert_eq!(state.get_rename_id(), "");
+
         state.invoke_switch_index(1);
         assert!(run_until(&app, Duration::from_secs(5), |a| {
             ready(a) && a.global::<ProfilesState>().get_active_index() == 1
         }));
         assert!(!paths.addons.join("pak01_dir.vpk").exists());
+
+        // Export an inactive profile ("default") and verify profileName in manifest.
+        let exports = dir.path().join("exports");
+        std::fs::create_dir_all(&exports).expect("exports");
+        profiles::export_profile_to("default", exports.clone());
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ready(a)
+                && a.global::<ProfilesState>()
+                    .get_banner_text()
+                    .starts_with("Exported 1")
+        }));
+        let bundle = std::fs::read_dir(&exports)
+            .expect("exports")
+            .flatten()
+            .map(|e| e.path())
+            .next()
+            .expect("bundle");
+        let (_, doc) = interchange::read_manifest(&bundle).expect("manifest");
+        assert_eq!(
+            doc.source.and_then(|s| s.profile_name).as_deref(),
+            Some("Default")
+        );
+
+        // Import bundle as a new profile without switching away from active row 1.
+        profiles::open_import_bundle(bundle.clone());
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ready(a) && a.global::<ProfilesState>().get_import_open()
+        }));
+        assert_eq!(state.get_import_new_name(), "Default");
+        state.set_import_new_name("Imported Copy".into());
+        state.set_import_as_new(true);
+        state.set_import_switch_after(false);
+        state.invoke_confirm_import();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ready(a)
+                && !a.global::<ProfilesState>().get_import_open()
+                && a.global::<ProfilesState>().get_rows().row_count() == 3
+        }));
+        assert_eq!(state.get_active_index(), 1);
+        assert_eq!(
+            state.get_rows().row_data(2).unwrap().detail.as_str(),
+            "1 mod"
+        );
+
+        // Import into existing profile (active row 1 "Alt Renamed"), then re-import skips it.
+        profiles::open_import_bundle(bundle.clone());
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ready(a) && a.global::<ProfilesState>().get_import_open()
+        }));
+        state.set_import_as_new(false);
+        state.set_import_target_index(1);
+        state.invoke_confirm_import();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ready(a)
+                && !a.global::<ProfilesState>().get_import_open()
+                && a.global::<ProfilesState>()
+                    .get_banner_text()
+                    .starts_with("Imported 1 mods")
+        }));
+        assert!(paths.addons.join("pak01_dir.vpk").is_file());
+
+        profiles::open_import_bundle(bundle);
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ready(a) && a.global::<ProfilesState>().get_import_open()
+        }));
+        state.set_import_as_new(false);
+        state.set_import_target_index(1);
+        state.invoke_confirm_import();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ready(a)
+                && !a.global::<ProfilesState>().get_import_open()
+                && a.global::<ProfilesState>()
+                    .get_banner_text()
+                    .contains("already installed")
+        }));
 
         running.store(true, Ordering::Relaxed);
         state.invoke_switch_index(0);

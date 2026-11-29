@@ -547,7 +547,41 @@ impl<'s> Walker<'s> {
                 }
             }
             "profiles" if colons => {
-                if self.source[end + 2..].starts_with("load(") {
+                let rest = &self.source[end + 2..];
+                if [
+                    "load(",
+                    "create(",
+                    "duplicate(",
+                    "rename(",
+                    "delete(",
+                    "switch(",
+                    "mod_count(",
+                    "is_set_up(",
+                    "check_new_name(",
+                    "staging_dir(",
+                    "commit_staged(",
+                ]
+                .iter()
+                .any(|prefix| rest.starts_with(prefix))
+                {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "interchange" if colons => {
+                let rest = &self.source[end + 2..];
+                if [
+                    "export(",
+                    "export_into(",
+                    "export_with_profile(",
+                    "export_into_with_profile(",
+                    "import(",
+                    "import_into(",
+                    "inspect(",
+                    "read_manifest(",
+                ]
+                .iter()
+                .any(|prefix| rest.starts_with(prefix))
+                {
                     self.blocker(start, FILE_RULE);
                 }
             }
@@ -1226,6 +1260,8 @@ fn guards_catch_blocking_wrappers_and_worker_body_calls_on_event_loop() {
             let _ = addons::list(&addons);
             let _ = health::check(&paths);
             let _ = profiles::load(&paths);
+            let _ = profiles::switch(&paths, "default");
+            let _ = interchange::import_into(&b, &a, &paths, || false, &|_| None);
             let _ = source_filter::load();
             let _ = File::options().read(true).open("x");
             let _ = OpenOptions::new().write(true).open("x");
@@ -1233,7 +1269,7 @@ fn guards_catch_blocking_wrappers_and_worker_body_calls_on_event_loop() {
         }
     "#;
     let blockers = event_loop_blockers(bad);
-    assert_eq!(blockers.len(), 13, "{blockers:?}");
+    assert_eq!(blockers.len(), 15, "{blockers:?}");
     assert!(
         blockers
             .iter()

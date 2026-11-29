@@ -376,6 +376,7 @@ impl Settings {
                 crate::installed::reload();
                 crate::repair::reload();
                 crate::crosshair::reload();
+                crate::profiles::reload();
                 self.with_ui(|ui| {
                     ui.set_game_path_error("".into());
                     ui.set_game_path_input(normalized.into());
@@ -400,6 +401,7 @@ impl Settings {
         crate::installed::reload();
         crate::repair::reload();
         crate::crosshair::reload();
+        crate::profiles::reload();
         self.with_ui(|ui| {
             ui.set_game_path_error("".into());
             ui.set_game_path_input("".into());

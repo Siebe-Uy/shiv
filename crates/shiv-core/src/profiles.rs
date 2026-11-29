@@ -38,6 +38,8 @@ pub enum ProfileError {
     Unknown,
     #[error("the active profile cannot be deleted; switch to another first")]
     DeleteActive,
+    #[error(transparent)]
+    Install(#[from] crate::install::InstallError),
     #[error("file error: {0}")]
     Io(#[from] io::Error),
 }
@@ -71,7 +73,7 @@ fn root(paths: &GamePaths) -> PathBuf {
 }
 
 fn is_safe_id(id: &str) -> bool {
-    crate::fs_util::is_plain_filename(id) && id != INDEX
+    !id.starts_with('.') && crate::fs_util::is_plain_filename(id) && id != INDEX
 }
 
 fn folder(paths: &GamePaths, id: &str) -> PathBuf {
@@ -80,6 +82,90 @@ fn folder(paths: &GamePaths, id: &str) -> PathBuf {
 
 fn safe_folder(paths: &GamePaths, id: &str) -> Option<PathBuf> {
     is_safe_id(id).then(|| root(paths).join(id))
+}
+
+/// Validated folder for profile `id`, or `None` when `id` is not a safe profile id.
+#[must_use]
+pub fn folder_of(paths: &GamePaths, id: &str) -> Option<PathBuf> {
+    safe_folder(paths, id)
+}
+
+/// Validate that `name` can be used for a new profile (not blank/overlong/taken).
+///
+/// # Errors
+///
+/// [`ProfileError::BadName`] or [`ProfileError::NameTaken`], or the [`load`] errors.
+pub fn check_new_name(paths: &GamePaths, name: &str) -> Result<String, ProfileError> {
+    let name = clean_name(name)?;
+    let profiles = load(paths)?;
+    check_free(&profiles, &name, None)?;
+    Ok(name)
+}
+
+/// Create a hidden temporary staging folder under `shiv_profiles/` for
+/// transactional profile imports (ignored by [`load`]).
+///
+/// # Errors
+///
+/// [`ProfileError::Unsupported`] on platforms without usable symlinks;
+/// [`ProfileError::Io`] when creating the folder fails.
+pub fn staging_dir(paths: &GamePaths) -> Result<PathBuf, ProfileError> {
+    if !supported() {
+        return Err(ProfileError::Unsupported);
+    }
+    let parent = root(paths);
+    fs::create_dir_all(&parent)?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut n = 0usize;
+    loop {
+        let candidate = parent.join(format!(".import-{secs}-{n}"));
+        if !candidate.exists() {
+            fs::create_dir_all(&candidate)?;
+            return Ok(candidate);
+        }
+        n += 1;
+    }
+}
+
+/// Promote a staged `.import-*` folder under `shiv_profiles/` into a real
+/// named profile without deleting `staged` on validation errors.
+///
+/// # Errors
+///
+/// [`ProfileError::BadName`], [`ProfileError::NameTaken`],
+/// [`ProfileError::Unknown`] if `staged` is not a direct staging folder inside
+/// `shiv_profiles/`, or [`ProfileError::Io`] on rename/index write failure.
+pub fn commit_staged(
+    paths: &GamePaths,
+    staged: &Path,
+    name: &str,
+) -> Result<Profile, ProfileError> {
+    let name = clean_name(name)?;
+    let profiles = load(paths)?;
+    check_free(&profiles, &name, None)?;
+    let parent = root(paths);
+    let valid_name = staged
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(".import-") && crate::fs_util::is_plain_filename(n));
+    let valid_dir = staged.parent() == Some(parent.as_path())
+        && valid_name
+        && fs::symlink_metadata(staged).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+    if !valid_dir {
+        return Err(ProfileError::Unknown);
+    }
+    let id = unique_id(paths, &name);
+    let dest = folder(paths, &id);
+    fs::rename(staged, &dest)?;
+    match add(paths, Profile { id, name }) {
+        Ok(profile) => Ok(profile),
+        Err(e) => {
+            let _ = fs::rename(&dest, staged);
+            Err(e)
+        }
+    }
 }
 
 fn read_index(paths: &GamePaths) -> Index {
@@ -108,10 +194,11 @@ fn link(_target: &Path, _at: &Path) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
-fn point_addons(paths: &GamePaths, target: &Path) -> io::Result<()> {
+fn point_addons(paths: &GamePaths, id: &str) -> io::Result<()> {
+    let target = Path::new(DIR).join(id);
     let tmp = paths.addons.with_file_name("addons.shiv-link");
     let _ = fs::remove_file(&tmp);
-    link(target, &tmp)?;
+    link(&target, &tmp)?;
     fs::rename(&tmp, &paths.addons).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
@@ -179,22 +266,13 @@ pub fn is_set_up(paths: &GamePaths) -> bool {
     supported() && active_id(paths).is_some()
 }
 
-/// How many mod packages (`*_dir.vpk`, enabled or not) a profile holds.
+/// How many mods a profile holds (grouped via sidecar or unmanaged VPK).
 #[must_use]
 pub fn mod_count(paths: &GamePaths, id: &str) -> usize {
     let Some(dir) = safe_folder(paths, id) else {
         return 0;
     };
-    fs::read_dir(dir).map_or(0, |entries| {
-        entries
-            .flatten()
-            .filter(|e| {
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                name.ends_with("_dir.vpk") || name.ends_with("_dir.vpk.disabled")
-            })
-            .count()
-    })
+    crate::sidecar::group(&dir).len()
 }
 
 /// The profiles, setting profiles up on first use: a real `addons` folder
@@ -239,6 +317,7 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
             }
         }
         Ok(m) if m.is_dir() => {
+            let _guard = crate::install::InstallGuard::acquire(&paths.addons)?;
             let (id, name) = if index.profiles.is_empty() && !folder(paths, DEFAULT_ID).exists() {
                 (DEFAULT_ID.to_owned(), "Default".to_owned())
             } else {
@@ -251,12 +330,18 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
                 name,
             });
             changed = true;
-            if index.profiles.len() == 1 {
-                point_addons(paths, &dest)?;
+            let keep_id = if index.profiles.len() == 1 {
+                id
             } else {
-                let previous = index.profiles.iter().find(|p| p.id != id).cloned();
-                let keep = previous.map_or(dest, |p| folder(paths, &p.id));
-                point_addons(paths, &keep)?;
+                index
+                    .profiles
+                    .iter()
+                    .find(|p| p.id != id)
+                    .map_or(id, |p| p.id.clone())
+            };
+            if let Err(e) = point_addons(paths, &keep_id) {
+                let _ = fs::rename(&dest, &paths.addons);
+                return Err(e.into());
             }
         }
         Ok(_) => return Err(ProfileError::ForeignLink(paths.addons.clone())),
@@ -270,12 +355,12 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
             fs::create_dir_all(&dir)?;
             if !index.profiles.iter().any(|p| p.id == id) {
                 index.profiles.push(Profile {
-                    id,
+                    id: id.clone(),
                     name: "Default".into(),
                 });
                 changed = true;
             }
-            point_addons(paths, &dir)?;
+            point_addons(paths, &id)?;
         }
         Err(e) => return Err(e.into()),
     }
@@ -357,8 +442,19 @@ pub fn duplicate(paths: &GamePaths, id: &str, name: &str) -> Result<Profile, Pro
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
+    let inside_shiv = from.file_name().is_some_and(|n| n == ".shiv");
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        if inside_shiv
+            && entry.file_name().to_str().is_some_and(|name| {
+                matches!(
+                    name,
+                    "lock" | "tmp" | "repair-backups" | "reset-backups" | "staging"
+                )
+            })
+        {
+            continue;
+        }
         let target = to.join(entry.file_name());
         let kind = entry.file_type()?;
         if kind.is_dir() {
@@ -421,8 +517,9 @@ pub fn switch(paths: &GamePaths, id: &str) -> Result<(), ProfileError> {
     if profiles.active == id {
         return Ok(());
     }
-    let dir = safe_folder(paths, id).ok_or(ProfileError::Unknown)?;
-    point_addons(paths, &dir)?;
+    safe_folder(paths, id).ok_or(ProfileError::Unknown)?;
+    let _guard = crate::install::InstallGuard::acquire(&paths.addons)?;
+    point_addons(paths, id)?;
     Ok(())
 }
 
@@ -583,5 +680,114 @@ mod tests {
         fs::create_dir(&elsewhere).unwrap();
         link(&elsewhere, &paths.addons).unwrap();
         assert!(matches!(load(&paths), Err(ProfileError::ForeignLink(_))));
+    }
+
+    #[test]
+    fn relative_symlink_and_hidden_dirs_ignored() {
+        let (_d, paths) = game();
+        fs::create_dir(&paths.addons).unwrap();
+        load(&paths).unwrap();
+        assert_eq!(
+            fs::read_link(&paths.addons).unwrap(),
+            Path::new("shiv_profiles/default")
+        );
+
+        let hidden = root(&paths).join(".import-temp");
+        fs::create_dir_all(&hidden).unwrap();
+        let loaded = load(&paths).unwrap();
+        assert_eq!(loaded.profiles.len(), 1);
+        assert!(folder_of(&paths, ".import-temp").is_none());
+        assert!(folder_of(&paths, "default").is_some());
+    }
+
+    #[test]
+    fn duplicate_skips_transient_shiv_entries() {
+        let (_d, paths) = game();
+        load(&paths).unwrap();
+        let shiv = paths.addons.join(".shiv");
+        fs::create_dir_all(shiv.join("tmp")).unwrap();
+        fs::create_dir_all(shiv.join("repair-backups")).unwrap();
+        touch(&shiv, "lock");
+        touch(&shiv, "m.json");
+        touch(&shiv, "interchange.json");
+        touch(&shiv.join("tmp"), "partial");
+        touch(&shiv.join("repair-backups"), "snap");
+
+        let copy = duplicate(&paths, "default", "Clean Copy").unwrap();
+        let copied_shiv = folder(&paths, &copy.id).join(".shiv");
+        assert!(copied_shiv.join("m.json").is_file());
+        assert!(copied_shiv.join("interchange.json").is_file());
+        assert!(!copied_shiv.join("lock").exists());
+        assert!(!copied_shiv.join("tmp").exists());
+        assert!(!copied_shiv.join("repair-backups").exists());
+    }
+
+    #[test]
+    fn mod_count_uses_sidecar_groups_and_custom_vpks() {
+        let (_d, paths) = game();
+        load(&paths).unwrap();
+        let dir = folder(&paths, "default");
+        touch(&dir, "pak01_dir.vpk");
+        touch(&dir, "pak02_dir.vpk");
+        touch(&dir, "custom_unmanaged.vpk");
+        crate::sidecar::write(
+            &dir,
+            &crate::sidecar::Sidecar {
+                mod_id: "bundled".into(),
+                name: "Multi VPK".into(),
+                version: None,
+                version_label: None,
+                thumbnail_url: None,
+                vpks: vec!["pak01_dir.vpk".into(), "pak02_dir.vpk".into()],
+                nsfw: None,
+                hero: None,
+                category: None,
+                notes: None,
+                source: None,
+                stamps: None,
+                unverified: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(mod_count(&paths, "default"), 2);
+    }
+
+    #[test]
+    fn staging_commit_and_validation() {
+        let (_d, paths) = game();
+        load(&paths).unwrap();
+        let staged = staging_dir(&paths).unwrap();
+        touch(&staged, "pak01_dir.vpk");
+        assert!(matches!(
+            commit_staged(&paths, &staged, "default"),
+            Err(ProfileError::NameTaken(_))
+        ));
+        assert!(staged.exists(), "failed commit keeps staged folder");
+        let created = commit_staged(&paths, &staged, "Imported").unwrap();
+        assert!(!staged.exists());
+        assert_eq!(mod_count(&paths, &created.id), 1);
+    }
+
+    #[test]
+    fn switch_refuses_when_install_lock_is_held_externally() {
+        let (_d, paths) = game();
+        load(&paths).unwrap();
+        let alt = create(&paths, "Alt").unwrap();
+        let shiv = paths.addons.join(".shiv");
+        fs::create_dir_all(&shiv).unwrap();
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(shiv.join("lock"))
+            .unwrap();
+        assert!(lock_file.try_lock().is_ok());
+        assert!(matches!(
+            switch(&paths, &alt.id),
+            Err(ProfileError::Install(
+                crate::install::InstallError::AlreadyInstalling
+            ))
+        ));
     }
 }
