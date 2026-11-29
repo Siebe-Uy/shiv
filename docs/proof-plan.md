@@ -47,8 +47,11 @@ in `docs/perf-results.md` before a release tag.
 ### UI thread (Slint)
 
 - **Nothing blocks the event loop.** Proof: `crates/shiv-ui/tests/guards.rs`
-  scans the controller sources and fails on `fs::`, `rfd::`, `ureq::`, and
-  `sleep(` outside `spawn_worker` and `/// Worker body` functions.
+  scans the controller sources and fails on raw I/O/dialog/network/sleep
+  calls, blocking `shiv_core` wrappers, and unqualified `/// Worker body` calls
+  outside `spawn_worker`/`spawn_save`/`spawn_open_link`/`spawn_conflict`
+  closures or `/// Worker body` functions, and bans `thread_local!` `.with(`
+  inside worker regions.
 - **Rows are O(1) to render.** Proof: models mutate via `set_row_data` rather
   than per-frame `Vec` rebuilds. (`SHIV_FRAME_PROBE` + `SHIV_SCROLL_SECS` records
   per-frame draw, UI-thread CPU, and event-loop turn times on `lea` in
@@ -63,8 +66,8 @@ in `docs/perf-results.md` before a release tag.
 - **One allocation profile per flow.** Proof:
   `crates/shiv-core/tests/alloc_ceilings.rs` runs core user flows (install,
   `set_pak`, interchange export/import) under `CountingAlloc` with explicit
-  ceilings; a regression above the ceiling fails `cargo test --workspace` and
-  `perf.yml`.
+  ceilings; a regression above the ceiling fails `cargo test --locked --workspace`
+  and `perf.yml`.
 - **Threads sleep on a `Condvar`, never poll.** Proof:
   `crates/shiv-ui/tests/guards.rs` fails on any loop that re-checks locked
   shared state on a `sleep` timer instead of parking on `Condvar::wait` /

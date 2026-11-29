@@ -113,6 +113,7 @@ pub(crate) fn attach_with(app: &App, deps: Deps) {
     with_profiles(|p| p.refresh());
 }
 
+/// Worker body: read the profile snapshot for `paths`.
 fn read(deps: &Deps, paths: &GamePaths) -> Result<Snapshot, String> {
     let running = (deps.running)();
     if !profiles::supported() {
@@ -311,7 +312,7 @@ impl Profiles {
     }
 }
 
-/// "Name copy", "Name copy 2", ... the first one no profile uses, within 40 chars.
+/// Worker body: "Name copy", "Name copy 2", ... the first one no profile uses, within 40 chars.
 fn copy_name(paths: &GamePaths, name: &str) -> Result<String, ProfileError> {
     const MAX_LEN: usize = 40;
     let existing = profiles::load(paths)?;

@@ -127,6 +127,7 @@ export struct PerfChange {
 }
 
 export global PerfState {
+    in-out property <string> search-query;
     in property <LoadState> load-state: LoadState.loading;
     in property <string> error-text;
     // Line under the title: catalog revision and the file's state.
@@ -1181,6 +1182,7 @@ component PerfShell inherits Rectangle {
                 SearchField {
                     clearable: true;
                     placeholder: "Search settings";
+                    text <=> PerfState.search-query;
                     edited(t) => { PerfState.search(t); }
                 }
                 Text {

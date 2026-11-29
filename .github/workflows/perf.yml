@@ -23,17 +23,16 @@ env:
 jobs:
   gates:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
       - name: Rust toolchain
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
       - name: Resolve the bench comparison base
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -41,6 +40,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
             base="$PR_BASE_SHA"
           elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
@@ -56,22 +56,24 @@ jobs:
         env:
           TMPDIR: /dev/shm
         run: |
+          set -euo pipefail
           git checkout --detach "$BENCH_BASE"
-          cargo bench -p shiv-core --bench reorder \
+          cargo bench --locked -p shiv-core --bench reorder \
             -- --warm-up-time 2 --measurement-time 2 --save-baseline push \
             | tee "$RUNNER_TEMP/reorder-base.log"
-          cargo bench -p shiv-api --bench catalog \
+          cargo bench --locked -p shiv-api --bench catalog \
             -- --warm-up-time 2 --measurement-time 2 --save-baseline push \
             | tee "$RUNNER_TEMP/catalog-base.log"
       - name: Bench the pushed tree against the saved baseline
         env:
           TMPDIR: /dev/shm
         run: |
+          set -euo pipefail
           git checkout --detach "$BENCH_HEAD"
-          cargo bench -p shiv-core --bench reorder \
+          cargo bench --locked -p shiv-core --bench reorder \
             -- --warm-up-time 2 --measurement-time 2 --baseline-lenient push \
             | tee "$RUNNER_TEMP/reorder-candidate.log"
-          cargo bench -p shiv-api --bench catalog \
+          cargo bench --locked -p shiv-api --bench catalog \
             -- --warm-up-time 2 --measurement-time 2 --baseline-lenient push \
             | tee "$RUNNER_TEMP/catalog-candidate.log"
       - name: Post the bench diff, failing regressed benches beyond +25%
@@ -81,4 +83,4 @@ jobs:
           --candidate "$RUNNER_TEMP/reorder-candidate.log" "$RUNNER_TEMP/catalog-candidate.log"
           --base-ref "$BENCH_BASE" --head-ref "$BENCH_HEAD"
       - name: Allocation gates
-        run: cargo test -p shiv-core --test alloc_ceilings --test interchange_import_peak
+        run: cargo test --locked -p shiv-core --test alloc_ceilings --test interchange_import_peak

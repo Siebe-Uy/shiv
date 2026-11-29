@@ -74,7 +74,7 @@ jobs:
           NEXT: ${{ steps.next.outputs.next }}
         run: |
           set -euo pipefail
-          summary=$(grep -m1 '^feat' "$RUNNER_TEMP/subjects" | cut -d: -f2- | sed 's/^ *//')
+          summary=$(grep -m1 '^feat' "$RUNNER_TEMP/subjects" | cut -d: -f2- | sed 's/^ *//' || true)
           if [ -z "$summary" ]; then
             summary="Fixes and performance work."
           fi

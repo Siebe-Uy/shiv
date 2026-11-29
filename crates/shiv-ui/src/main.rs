@@ -49,9 +49,9 @@ mod updater;
 /// The API serves its routes under `/api` (`/api/v2/mods`, ...).
 pub(crate) const DEFAULT_API_URL: &str = "https://api.deadlockmods.app/api";
 
-/// Where Deadlock lives. In debug builds only, `SHIV_GAME_ROOT` (the `Deadlock`
-/// folder) overrides the Steam lookup, for testing against a throwaway install;
-/// it redirects installs too. Release builds ignore it.
+/// Worker body: where Deadlock lives. In debug builds only, `SHIV_GAME_ROOT`
+/// (the `Deadlock` folder) overrides the Steam lookup, for testing against a
+/// throwaway install; it redirects installs too. Release builds ignore it.
 pub(crate) fn locate_game() -> Result<GamePaths, GameError> {
     #[cfg(debug_assertions)]
     if let Some(root) = std::env::var_os("SHIV_GAME_ROOT").filter(|v| !v.is_empty()) {
@@ -118,52 +118,131 @@ pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     )
 }
 
-/// Screen indices matching `App`'s sidebar and pages in `ui/app.slint`.
-pub(crate) mod screen {
-    pub(crate) const BROWSE: i32 = 0;
-    pub(crate) const INSTALLED: i32 = 1;
-    pub(crate) const CROSSHAIR: i32 = 2;
-    pub(crate) const COMPLOCK: i32 = 3;
-    pub(crate) const PERFORMANCE: i32 = 4;
-    pub(crate) const REPAIR: i32 = 5;
-    pub(crate) const PROFILES: i32 = 6;
-    pub(crate) const ACTIVITY: i32 = 7;
-    pub(crate) const SETTINGS: i32 = 8;
+/// Serializes background disk writes by generation so older queued writes
+/// skip cleanly and never overwrite a newer state snapshot.
+pub(crate) struct SerialWriter {
+    generation: std::cell::Cell<u64>,
+    latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    lock: std::sync::Arc<std::sync::Mutex<u64>>,
 }
 
-/// Switch to `target` from Rust and trigger its initial load/shown hook
-/// (setting `screen` from Rust does not fire Slint's `changed screen`).
-fn activate_screen(app: &App, target: i32) {
-    let clamped = target.clamp(screen::BROWSE, screen::SETTINGS);
-    app.set_screen(clamped);
-    match clamped {
-        screen::INSTALLED => app.global::<InstalledState>().invoke_refresh(),
-        screen::CROSSHAIR => app.global::<CrosshairState>().invoke_shown(),
-        screen::COMPLOCK | screen::PERFORMANCE => app.global::<PerfState>().invoke_shown(),
-        screen::REPAIR => app.global::<RepairState>().invoke_shown(),
-        screen::PROFILES => app.global::<ProfilesState>().invoke_shown(),
-        screen::SETTINGS => {
+impl SerialWriter {
+    pub(crate) fn new() -> Self {
+        Self {
+            generation: std::cell::Cell::new(0),
+            latest: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            lock: std::sync::Arc::new(std::sync::Mutex::new(0)),
+        }
+    }
+
+    pub(crate) fn spawn_save(
+        &self,
+        worker_name: &str,
+        work: impl FnOnce() -> Result<(), String> + Send + 'static,
+        on_err: impl FnOnce(String) + Send + 'static,
+    ) -> bool {
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        self.latest
+            .store(generation, std::sync::atomic::Ordering::Release);
+        let latest = std::sync::Arc::clone(&self.latest);
+        let lock = std::sync::Arc::clone(&self.lock);
+        spawn_worker(
+            worker_name,
+            move || {
+                if generation < latest.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(());
+                }
+                let mut done = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if generation < *done
+                    || generation < latest.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return Ok(());
+                }
+                let result = work();
+                *done = generation;
+                result
+            },
+            move |result| {
+                if let Err(err) = result.and_then(|r| r) {
+                    on_err(err);
+                }
+            },
+        )
+    }
+}
+
+/// Link-opening worker callback shared by UI controllers.
+pub(crate) type LinkOpener = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// Validate `url` as an `https://` web link and run `opener` on a worker thread.
+/// Non-https URLs are silently ignored (returning `true` so no thread-spawn error
+/// banner is shown).
+pub(crate) fn spawn_open_link(
+    worker_name: &str,
+    url: String,
+    opener: LinkOpener,
+    on_err: impl FnOnce(String) + Send + 'static,
+) -> bool {
+    if !shiv_core::link::is_web_link(&url) {
+        return true;
+    }
+    spawn_worker(
+        worker_name,
+        move || opener(&url),
+        move |result| {
+            if let Err(err) = result.and_then(|r| r) {
+                on_err(err);
+            }
+        },
+    )
+}
+
+/// Worker body: open a verified web URL in the OS browser.
+pub(crate) fn open_system_link(url: &str) -> Result<(), String> {
+    shiv_core::link::open_web_link(url).map_err(|e| e.to_string())
+}
+
+/// Trigger the initial load/refresh hook for the currently active `Screen`.
+pub(crate) fn refresh_screen(app: &App) {
+    match app.get_screen() {
+        Screen::Browse => app.global::<BrowseState>().invoke_shown(),
+        Screen::Installed => app.global::<InstalledState>().invoke_refresh(),
+        Screen::Crosshair => app.global::<CrosshairState>().invoke_shown(),
+        Screen::Complock | Screen::Performance => app.global::<PerfState>().invoke_shown(),
+        Screen::Repair => app.global::<RepairState>().invoke_shown(),
+        Screen::Profiles => app.global::<ProfilesState>().invoke_shown(),
+        Screen::Activity => {}
+        Screen::Settings => {
             app.global::<SettingsState>().invoke_shown();
             if app.global::<SettingsState>().get_tab() == 1 {
                 app.global::<SourcesState>().invoke_refresh();
             }
         }
-        _ => {}
     }
+}
+
+/// Switch to `target` from Rust and trigger its initial load/shown hook
+/// (setting `screen` from Rust does not fire Slint's `changed screen`).
+fn activate_screen(app: &App, target: Screen) {
+    app.set_screen(target);
+    refresh_screen(app);
 }
 
 /// Show the Repair screen (from a stale-package notice elsewhere).
 pub(crate) fn open_repair(app: &App) {
-    app.set_screen(screen::REPAIR);
+    app.set_screen(Screen::Repair);
     // `changed screen` also asks for a check; a second request while the
     // first runs is dropped, so this costs nothing when both fire.
     app.global::<RepairState>().invoke_shown();
 }
 
-/// The game check of the screens without injected deps (Browse installs,
-/// conflict resolution). The unit tests run on machines where Deadlock may
-/// be open, so there it is pinned to "not running"; the screens with deps
-/// test the running case through their own `running`.
+/// Worker body: the game check of the screens without injected deps (Browse
+/// installs, conflict resolution). The unit tests run on machines where
+/// Deadlock may be open, so there it is pinned to "not running"; the screens
+/// with deps test the running case through their own `running`.
 pub(crate) fn game_running() -> bool {
     #[cfg(test)]
     {
@@ -204,6 +283,7 @@ fn run() -> Result<(), slint::PlatformError> {
         // Slint falls back to its default backend; only file drops are lost.
         log::line(format_args!("custom winit backend unavailable: {e}"));
     }
+    let app_settings = shiv_core::settings::load();
     let app = App::new()?;
     app.set_app_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
     // Override for testing (e.g. an unreachable URL to see the Retry state).
@@ -218,7 +298,7 @@ fn run() -> Result<(), slint::PlatformError> {
     performance::attach(&app, &api_url, pack.clone());
     profiles::attach(&app);
     sources::attach(&app);
-    let app_settings = settings::attach(&app);
+    settings::attach(&app, app_settings.clone());
     // Browse lists the added sources' mods from the start, not only once
     // the Sources screen has been opened (and a remembered source filter
     // has something to show).
@@ -229,16 +309,27 @@ fn run() -> Result<(), slint::PlatformError> {
     pack_store::PackStore::refresh(&app.as_weak(), &pack);
     #[cfg(all(unix, not(target_vendor = "apple")))]
     warm_fallback_fonts();
-    let mut start_screen = settings::screen_id(app_settings.effective_startup_screen());
+    let mut start_screen = settings::screen_for(app_settings.effective_startup_screen());
     // Debug builds only: `SHIV_SCREEN` overrides the remembered startup screen.
     #[cfg(debug_assertions)]
     if let Some(n) = std::env::var("SHIV_SCREEN")
         .ok()
-        .and_then(|v| v.parse::<i32>().ok())
+        .and_then(|v| v.parse::<usize>().ok())
     {
-        start_screen = n.clamp(screen::BROWSE, screen::SETTINGS);
+        const ALL: [Screen; 9] = [
+            Screen::Browse,
+            Screen::Installed,
+            Screen::Crosshair,
+            Screen::Complock,
+            Screen::Performance,
+            Screen::Repair,
+            Screen::Profiles,
+            Screen::Activity,
+            Screen::Settings,
+        ];
+        start_screen = ALL[n.min(ALL.len() - 1)];
     }
-    if start_screen != screen::BROWSE {
+    if start_screen != Screen::Browse {
         activate_screen(&app, start_screen);
     }
     let out = app.run();
@@ -448,15 +539,15 @@ mod tests {
             0
         );
         for (expected, label) in [
-            (screen::INSTALLED, "Installed"),
-            (screen::CROSSHAIR, "Crosshair"),
-            (screen::COMPLOCK, "CompLock"),
-            (screen::PERFORMANCE, "Performance"),
-            (screen::REPAIR, "Repair"),
-            (screen::PROFILES, "Profiles"),
-            (screen::ACTIVITY, "Activity"),
-            (screen::SETTINGS, "Settings"),
-            (screen::BROWSE, "Browse"),
+            (Screen::Installed, "Installed"),
+            (Screen::Crosshair, "Crosshair"),
+            (Screen::Complock, "CompLock"),
+            (Screen::Performance, "Performance"),
+            (Screen::Repair, "Repair"),
+            (Screen::Profiles, "Profiles"),
+            (Screen::Activity, "Activity"),
+            (Screen::Settings, "Settings"),
+            (Screen::Browse, "Browse"),
         ] {
             click(&app, label);
             assert_eq!(app.get_screen(), expected, "{label}");
@@ -558,7 +649,7 @@ mod tests {
             },
         );
         app.show().expect("show");
-        app.set_screen(1);
+        app.set_screen(Screen::Installed);
         let store_idle = store.clone();
         assert!(run_until(&app, Duration::from_secs(20), move |a| {
             let s = a.global::<InstalledState>();
@@ -616,7 +707,7 @@ mod tests {
             },
         );
         app2.show().expect("show2");
-        app2.set_screen(screen::COMPLOCK);
+        app2.set_screen(Screen::Complock);
         app2.global::<PerfState>().invoke_shown();
         pack_store::PackStore::refresh(&app2.as_weak(), &waiting_store);
         let waiting_check = waiting_store.clone();
@@ -748,7 +839,7 @@ mod tests {
             let s = a.global::<InstalledState>();
             s.get_load_state() == LoadState::Ready && !s.get_busy()
         };
-        app.set_screen(1);
+        app.set_screen(Screen::Installed);
         assert!(run_until(&app, Duration::from_secs(20), settled));
         let pristine = row(&app, id).expect("soundcap row");
         assert_eq!(pristine.drift.as_str(), "");
@@ -934,7 +1025,7 @@ mod tests {
             },
         );
         app.show().expect("show");
-        app.set_screen(1);
+        app.set_screen(Screen::Installed);
         assert!(run_until(&app, Duration::from_secs(60), |a| {
             let s = a.global::<InstalledState>();
             s.get_load_state() == LoadState::Ready && !s.get_busy()
@@ -1018,7 +1109,7 @@ mod tests {
         downloads::attach(&app);
         performance::attach_with(&app, deps);
         app.show().expect("show");
-        app.set_screen(screen::COMPLOCK);
+        app.set_screen(Screen::Complock);
         app.global::<PerfState>().invoke_shown();
         assert!(run_until(&app, Duration::from_secs(60), |a| {
             let s = a.global::<PerfState>();
@@ -1113,9 +1204,9 @@ mod tests {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         app.set_screen(if section == 1 {
-            screen::PERFORMANCE
+            Screen::Performance
         } else {
-            screen::COMPLOCK
+            Screen::Complock
         });
         app.global::<PerfState>().invoke_shown();
         assert!(run_until(&app, Duration::from_secs(60), |a| {
@@ -1213,7 +1304,7 @@ mod tests {
         };
 
         // Sources: the saved list loads, and our live descriptor is added.
-        app.set_screen(screen::SETTINGS);
+        app.set_screen(Screen::Settings);
         app.global::<SettingsState>().set_tab(1);
         app.global::<SourcesState>().invoke_refresh();
         let loaded = wait(
@@ -1266,7 +1357,7 @@ mod tests {
             .as_ref()
             .map(|s| s.mod_id_of("improved-quickbuy"))
             .unwrap_or_default();
-        app.set_screen(0);
+        app.set_screen(Screen::Browse);
         let wanted = iqb.clone();
         let listed = !iqb.is_empty()
             && wait(
@@ -1297,7 +1388,7 @@ mod tests {
         ));
 
         // CompLock: HUD++ and the two-part pak through CompLock.
-        app.set_screen(screen::COMPLOCK);
+        app.set_screen(Screen::Complock);
         app.global::<PerfState>().invoke_shown();
         let perf_ready = wait(
             60,
@@ -1448,7 +1539,7 @@ mod tests {
         ));
 
         // Installed: modify the registry mod, reset to release, restore.
-        app.set_screen(1);
+        app.set_screen(Screen::Installed);
         let file = shiv_core::sidecar::group(&paths.addons)
             .into_iter()
             .find(|m| m.sidecar.as_ref().is_some_and(|s| s.mod_id == iqb))
@@ -1686,7 +1777,7 @@ mod tests {
         // Nothing runs until the screen is shown; then the check is off-thread.
         assert_eq!(state.get_load_state(), LoadState::Loading);
         assert!(!state.get_scanning());
-        app.set_screen(5);
+        app.set_screen(Screen::Repair);
         assert!(run_until(&app, Duration::from_secs(60), idle));
         let r = state.get_rows().row_data(0).expect("row");
         assert_eq!(r.name.as_str(), "Data mod");
@@ -1852,13 +1943,13 @@ mod tests {
                 pack: Arc::new(pack_store::PackStore::baked()),
             },
         );
-        app.set_screen(1);
+        app.set_screen(Screen::Installed);
         assert!(run_until(&app, Duration::from_secs(20), |a| {
             let s = a.global::<InstalledState>();
             s.get_load_state() == LoadState::Ready && !s.get_busy() && s.get_repair_stale()
         }));
         click(&app, "Open Repair");
-        assert_eq!(app.get_screen(), 5);
+        assert_eq!(app.get_screen(), Screen::Repair);
         assert!(run_until(&app, Duration::from_secs(60), idle));
         let launch = app.global::<LaunchState>();
         assert!(run_until(&app, Duration::from_secs(20), |a| {
@@ -1874,7 +1965,7 @@ mod tests {
         assert_eq!(launches.load(Ordering::SeqCst), 0);
         launch.invoke_open_repair();
         assert!(!launch.get_dialog_open());
-        assert_eq!(app.get_screen(), 5);
+        assert_eq!(app.get_screen(), Screen::Repair);
         assert!(run_until(&app, Duration::from_secs(60), idle));
 
         // Remove repair package: asks, unmounts and deletes, independent of
@@ -1992,7 +2083,7 @@ mod tests {
             let s = a.global::<PerfState>();
             s.get_load_state() == LoadState::Ready && s.get_status().contains("settings set")
         };
-        app.set_screen(screen::COMPLOCK);
+        app.set_screen(Screen::Complock);
         assert!(run_until(&app, Duration::from_secs(20), ready));
         assert_eq!(
             state.get_status().as_str(),
@@ -2017,7 +2108,7 @@ mod tests {
         app.window()
             .set_size(slint::LogicalSize::new(1120.0, 760.0));
         run_until(&app, Duration::from_millis(50), |_| false);
-        assert_eq!(app.get_screen(), screen::COMPLOCK);
+        assert_eq!(app.get_screen(), Screen::Complock);
         let options = ElementHandle::find_by_element_id(&app, "PerfShell::complock-options")
             .next()
             .expect("the CompLock options list");
@@ -2031,7 +2122,7 @@ mod tests {
             "reaches the footer: {bottom}"
         );
         click(&app, "Performance");
-        assert_eq!(app.get_screen(), screen::PERFORMANCE);
+        assert_eq!(app.get_screen(), Screen::Performance);
         assert_eq!(
             ElementHandle::find_by_element_id(&app, "PerfShell::complock-options").count(),
             0
@@ -2052,8 +2143,15 @@ mod tests {
             original
         );
 
-        // The editor follows the convar's kind and range.
+        // The editor follows the convar's kind and range, and the search
+        // filter survives a CompLock round trip (#perf-search-state).
         state.invoke_search("fps".into());
+        assert_eq!(state.get_rows().row_count(), 1);
+        click(&app, "CompLock");
+        assert_eq!(app.get_screen(), Screen::Complock);
+        click(&app, "Performance");
+        assert_eq!(app.get_screen(), Screen::Performance);
+        assert_eq!(state.get_search_query().as_str(), "fps");
         assert_eq!(state.get_rows().row_count(), 1);
         click(&app, "fps_max");
         let e = state.get_editor();
@@ -2169,13 +2267,13 @@ mod tests {
         // pending edits; coming back reloads from the cache (a 304).
         click(&app, "Balanced preset");
         assert_eq!(state.get_changes().row_count(), 2);
-        app.set_screen(0);
+        app.set_screen(Screen::Browse);
         let dropped = |a: &App| a.global::<PerfState>().get_rows().row_count() == 0;
         assert!(run_until(&app, Duration::from_secs(20), dropped));
         assert_eq!(state.get_tiers().row_count(), 0);
         assert!(!state.get_editor().open);
         assert_eq!(state.get_changes().row_count(), 2, "pending edits are kept");
-        app.set_screen(4);
+        app.set_screen(Screen::Performance);
         let back = |a: &App| {
             let s = a.global::<PerfState>();
             s.get_load_state() == LoadState::Ready && s.get_rows().row_count() == 4
@@ -2239,7 +2337,7 @@ mod tests {
                 .is_some()
         );
         click(&app, "CompLock");
-        assert_eq!(app.get_screen(), screen::COMPLOCK);
+        assert_eq!(app.get_screen(), Screen::Complock);
         assert!(
             ElementHandle::find_by_accessible_label(&app, "CompLock (recommended) preset")
                 .next()
@@ -2375,7 +2473,7 @@ mod tests {
         app.window()
             .set_size(slint::LogicalSize::new(1120.0, 760.0));
         let state = app.global::<PerfState>();
-        app.set_screen(screen::COMPLOCK);
+        app.set_screen(Screen::Complock);
         let ready = |a: &App| {
             let s = a.global::<PerfState>();
             s.get_load_state() == LoadState::Ready && s.get_pack_rows().row_count() > 0
@@ -2550,10 +2648,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("nav {label}"))
         };
         pointer_click(&app, &nav("Installed"));
-        assert_eq!(app.get_screen(), 1);
+        assert_eq!(app.get_screen(), Screen::Installed);
         run_until(&app, Duration::from_millis(100), |_| false);
         pointer_click(&app, &nav("CompLock"));
-        assert_eq!(app.get_screen(), screen::COMPLOCK);
+        assert_eq!(app.get_screen(), Screen::Complock);
         assert!(
             run_until(&app, Duration::from_secs(20), ready),
             "the CompLock options are back after a nav round trip: {} rows",
@@ -2571,12 +2669,12 @@ mod tests {
         // Installing a CompLock option while a Performance preset is staged
         // auto-switches the config profile to CompLock and shows the compatibility notice.
         pointer_click(&app, &nav("Performance"));
-        assert_eq!(app.get_screen(), screen::PERFORMANCE);
+        assert_eq!(app.get_screen(), Screen::Performance);
         click(&app, "Balanced preset");
         assert_eq!(state.get_active_tier(), 1);
         assert!(!state.get_complock_staged());
         pointer_click(&app, &nav("CompLock"));
-        assert_eq!(app.get_screen(), screen::COMPLOCK);
+        assert_eq!(app.get_screen(), Screen::Complock);
         run_until(&app, Duration::from_millis(50), |_| false);
         let label = pack_row(&app, "soundcap").install_label.to_string();
         let install = ElementHandle::find_by_accessible_label(&app, &label)
@@ -2924,7 +3022,7 @@ mod tests {
         // Defaults until shown; showing reads the hero settings on a worker.
         assert_eq!(state.get_values().pip_gap, 0.0);
         // (`changed screen` runs on the event loop, not inside set_screen.)
-        app.set_screen(screen::CROSSHAIR);
+        app.set_screen(Screen::Crosshair);
         let loaded = |a: &App| {
             let s = a.global::<CrosshairState>();
             !s.get_loading() && s.get_values().pip_gap == 5.0
@@ -3241,7 +3339,7 @@ mod tests {
         // Fixing the files elsewhere: a screen change refreshes the count.
         std::fs::remove_file(&bad).expect("remove");
         std::fs::remove_file(&bad2).expect("remove");
-        app.set_screen(screen::CROSSHAIR);
+        app.set_screen(Screen::Crosshair);
         assert!(run_until(&app, Duration::from_secs(20), count(0)));
 
         // Clean: Launch goes straight through.
@@ -3719,7 +3817,7 @@ mod tests {
         // compares the sidecar with the catalog just fetched, not a copy
         // baked into this build.
         revision.store(2, std::sync::atomic::Ordering::SeqCst);
-        app.set_screen(1);
+        app.set_screen(Screen::Installed);
         app.global::<crate::SourcesState>().invoke_refresh();
         assert!(
             run_until(&app, Duration::from_secs(10), |a| {
@@ -3764,7 +3862,7 @@ mod tests {
         assert!(paths.addons.join("pak01_dir.vpk").is_file());
 
         // Built-in GameBanana toggle and docs links on Settings -> Sources (#68).
-        app.set_screen(screen::SETTINGS);
+        app.set_screen(Screen::Settings);
         app.global::<SettingsState>().set_tab(1);
         app.global::<SourcesState>().invoke_refresh();
         let docs_links = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -4031,7 +4129,7 @@ mod tests {
         };
 
         // Showing the screen loads the list.
-        app.set_screen(1);
+        app.set_screen(Screen::Installed);
         let ready = |a: &App| a.global::<InstalledState>().get_load_state() == LoadState::Ready;
         assert!(run_until(&app, Duration::from_secs(20), ready));
         let rows = state.get_rows();
@@ -4327,9 +4425,13 @@ mod tests {
         std::fs::create_dir_all(&newer_dir).expect("dir");
         let v3 = newer_dir.join("outline_v2.vpk");
         std::fs::write(&v3, b"\x34\x12\xaa\x55\x02\x00\x00\x00v3").expect("v3");
-        app.set_screen(0);
+        app.set_screen(Screen::Browse);
         installed::file_dropped(v3.clone());
-        assert_eq!(app.get_screen(), 1, "a drop shows the Installed screen");
+        assert_eq!(
+            app.get_screen(),
+            Screen::Installed,
+            "a drop shows the Installed screen"
+        );
         assert!(run_until(&app, Duration::from_secs(20), |a| {
             a.global::<crate::UpdateFileState>().get_open()
         }));
@@ -4721,7 +4823,7 @@ mod tests {
         app2.show().expect("show");
         let s2 = app2.global::<InstalledState>();
         let failed = |a: &App| a.global::<InstalledState>().get_load_state() == LoadState::Failed;
-        app2.set_screen(1);
+        app2.set_screen(Screen::Installed);
         assert!(run_until(&app2, Duration::from_secs(20), failed));
         assert!(
             s2.get_error_text().contains("not found"),
@@ -4945,29 +5047,37 @@ mod tests {
         assert_eq!(state.get_summary().as_str(), "32 mods");
 
         // Opened from another screen, Back returns there.
-        assert!(!browse::show_detail_from("missing", screen::CROSSHAIR));
-        assert!(browse::show_detail_from("f4", screen::CROSSHAIR));
-        assert_eq!(app.get_screen(), screen::BROWSE);
+        assert!(!browse::show_detail_from("missing", Screen::Crosshair));
+        assert!(browse::show_detail_from("f4", Screen::Crosshair));
+        assert_eq!(app.get_screen(), Screen::Browse);
         assert!(state.get_detail_open());
         click(&app, "Back");
         assert!(!state.get_detail_open());
-        assert_eq!(app.get_screen(), screen::CROSSHAIR);
-        assert_eq!(state.get_return_screen(), -1);
-        app.set_screen(0);
+        assert_eq!(app.get_screen(), Screen::Crosshair);
+        assert!(!state.get_has_return_screen());
+        app.set_screen(Screen::Browse);
 
         // A pasted mod page link resolves through the catalog: the
         // submission's page opens, and Back returns to the caller's screen.
         assert!(browse::catalog_loaded());
-        assert!(!browse::show_detail_for_submission("999", false, 1));
+        assert!(!browse::show_detail_for_submission(
+            "999",
+            false,
+            Screen::Installed
+        ));
         assert!(
-            !browse::show_detail_for_submission("5", true, 1),
+            !browse::show_detail_for_submission("5", true, Screen::Installed),
             "a mod's id must not match a sound's page"
         );
-        assert!(browse::show_detail_for_submission("5", false, 1));
+        assert!(browse::show_detail_for_submission(
+            "5",
+            false,
+            Screen::Installed
+        ));
         assert_eq!(state.get_detail().name.as_str(), "Gallery Mod");
         click(&app, "Back");
-        assert_eq!(app.get_screen(), 1);
-        app.set_screen(0);
+        assert_eq!(app.get_screen(), Screen::Installed);
+        app.set_screen(Screen::Browse);
 
         // The GameBanana tabs load on first use and reset when the page closes.
         let gb = tiny_http::Server::http("127.0.0.1:0").expect("gb stub");
@@ -4987,7 +5097,7 @@ mod tests {
             }
         });
         detail_tabs::attach_with(&app, shiv_api::GameBananaClient::new(&gb_url));
-        assert!(browse::show_detail_from("m5", 0));
+        assert!(browse::show_detail_from("m5", Screen::Browse));
         assert_eq!(state.get_detail_tab(), 0);
         assert_eq!(state.get_files_load(), TabLoad::Idle);
         state.invoke_detail_tab_selected(1);
@@ -5017,13 +5127,13 @@ mod tests {
         assert_eq!(state.get_detail_tab(), 0);
 
         // The author's page: Ada's mods only, then back to everything.
-        assert!(browse::show_detail_from("m5", 2));
+        assert!(browse::show_detail_from("m5", Screen::Crosshair));
         let d = state.get_detail();
         assert_eq!(d.author_id.as_str(), "auth1");
         assert_eq!(d.donation_label.as_str(), "Support on Ko-fi");
         state.invoke_author_selected();
         assert!(!state.get_detail_open());
-        assert_eq!(app.get_screen(), 0);
+        assert_eq!(app.get_screen(), Screen::Browse);
         assert_eq!(state.get_author_filter().as_str(), "Ada");
         assert_eq!(state.get_summary().as_str(), "1 of 32 mods");
         state.invoke_author_filter_cleared();
@@ -5329,7 +5439,7 @@ mod tests {
         let catalog_ready =
             |a: &App| a.global::<BrowseState>().get_load_state() == LoadState::Ready;
         assert!(run_until(&app, Duration::from_secs(20), catalog_ready));
-        app.set_screen(1);
+        app.set_screen(Screen::Installed);
         let shown = move |a: &App| {
             width(a, "Plain Mod") == full
                 && width(a, "Old Plain") == full
@@ -5357,7 +5467,7 @@ mod tests {
         assert!(run_until(&app2, Duration::from_secs(20), |a| {
             a.global::<BrowseState>().get_load_state() == LoadState::Failed
         }));
-        app2.set_screen(1);
+        app2.set_screen(Screen::Installed);
         assert!(run_until(&app2, Duration::from_secs(20), move |a| {
             width(a, "Flagged Spicy") == blurred
                 && width(a, "Old Spicy") == blurred
@@ -5753,7 +5863,7 @@ mod tests {
             .find(|e| e.accessible_role() == Some(AccessibleRole::Tab))
             .expect("Activity tab");
         tab.invoke_accessible_default_action();
-        assert_eq!(app.get_screen(), 7);
+        assert_eq!(app.get_screen(), Screen::Activity);
         run_until(&app, Duration::from_millis(100), |_| false);
         assert_eq!(app.global::<DownloadsState>().get_rows().row_count(), 0);
         assert!(
@@ -5948,7 +6058,7 @@ mod tests {
         tab_named(&app, "Settings")
             .expect("Settings tab")
             .invoke_accessible_default_action();
-        assert_eq!(app.get_screen(), screen::SETTINGS);
+        assert_eq!(app.get_screen(), Screen::Settings);
 
         // Sources tab inside Settings exposes Sources controls.
         tab_named(&app, "Sources")
@@ -6065,9 +6175,9 @@ mod tests {
         let app2 = App::new().expect("app2");
         activate_screen(
             &app2,
-            settings::screen_id(reloaded.effective_startup_screen()),
+            settings::screen_for(reloaded.effective_startup_screen()),
         );
-        assert_eq!(app2.get_screen(), screen::PERFORMANCE);
+        assert_eq!(app2.get_screen(), Screen::Performance);
 
         // Hiding the chosen startup section falls back to Browse.
         scroll_switch("Performance").invoke_accessible_default_action();
@@ -6076,5 +6186,78 @@ mod tests {
             let loaded = core_settings::load_from(&check_fallback);
             loaded.hidden.performance && loaded.startup_screen == StartupScreen::Browse
         }));
+    }
+
+    #[test]
+    fn serial_writer_keeps_latest_generation() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.txt");
+        let writer = SerialWriter::new();
+        let started = Arc::new(std::sync::Barrier::new(2));
+        let release_first = Arc::new(std::sync::Barrier::new(2));
+        let skipped_ran = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let p1 = path.clone();
+        let s1 = Arc::clone(&started);
+        let r1 = Arc::clone(&release_first);
+        assert!(writer.spawn_save(
+            "test-serial-1",
+            move || {
+                s1.wait();
+                r1.wait();
+                std::fs::write(&p1, "stale").map_err(|e| e.to_string())
+            },
+            |e| panic!("unexpected err: {e}"),
+        ));
+
+        started.wait();
+
+        // While gen 1 holds the lock, queue gen 2 (superseded) and gen 3 ("fresh").
+        let sr = Arc::clone(&skipped_ran);
+        assert!(writer.spawn_save(
+            "test-serial-2",
+            move || {
+                sr.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            |e| panic!("unexpected err: {e}"),
+        ));
+
+        let p3 = path.clone();
+        let tx3 = tx.clone();
+        assert!(writer.spawn_save(
+            "test-serial-3",
+            move || {
+                let res = std::fs::write(&p3, "fresh").map_err(|e| e.to_string());
+                let _ = tx3.send(());
+                res
+            },
+            |e| panic!("unexpected err: {e}"),
+        ));
+
+        release_first.wait();
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("gen 3 wrote");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        assert!(writer.spawn_save(
+            "test-serial-4",
+            move || {
+                let _ = done_tx.send(());
+                Ok(())
+            },
+            |e| panic!("unexpected err: {e}"),
+        ));
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("barrier flushed");
+        assert!(
+            !skipped_ran.load(Ordering::SeqCst),
+            "superseded write skipped"
+        );
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "fresh");
     }
 }

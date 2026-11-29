@@ -267,11 +267,11 @@ def _xml(text: str) -> str:
 
 
 def _write_if_changed(path: Path, text: str) -> None:
-    if path.is_file() and path.read_text() == text:
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
         return
     # newline="\n": Cargo.lock is LF on every platform; the default
     # translation would write CRLF on Windows and corrupt the lock.
-    path.write_text(text, newline="\n")
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -301,15 +301,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.cmd == "read-version":
-            print(package_version(Path(args.cargo).read_text()))
+            print(package_version(Path(args.cargo).read_text(encoding="utf-8")))
         elif args.cmd == "apply":
             cargo_path = Path(args.cargo)
             lock_path = Path(args.lock)
             meta_path = Path(args.metainfo)
             cargo, lock, meta = apply_tree(
-                cargo_path.read_text(),
-                lock_path.read_text(),
-                meta_path.read_text(),
+                cargo_path.read_text(encoding="utf-8"),
+                lock_path.read_text(encoding="utf-8"),
+                meta_path.read_text(encoding="utf-8"),
                 src=args.src,
                 dest=args.to,
                 date=args.date,
@@ -319,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
             _write_if_changed(lock_path, lock)
             _write_if_changed(meta_path, meta)
         elif args.cmd == "next-version":
-            subjects = Path(args.subjects_file).read_text().splitlines()
+            subjects = Path(args.subjects_file).read_text(encoding="utf-8").splitlines()
             print(next_version(current=args.current, subjects=subjects))
         elif args.cmd == "cmp-version":
             print(cmp_version(current=args.current, tag=args.tag))

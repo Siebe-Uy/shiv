@@ -828,6 +828,7 @@ fn convars_of(entries: Vec<ConfigEntry>) -> HashMap<String, (String, String)> {
         .collect()
 }
 
+/// Worker body: read the live game config and installed CompLock pack state.
 fn load_file(deps: &Deps) -> FileLoad {
     let running = (deps.running)();
     let located = (deps.locate)();
@@ -991,9 +992,7 @@ pub(crate) fn attach_with(app: &App, deps: Deps) {
         pack_jobs: RefCell::new(HashMap::new()),
         pack_generation: Cell::new(0),
         pack_timer: RefCell::new(None),
-        opener: RefCell::new(Arc::new(|url: &str| {
-            shiv_core::link::open_web_link(url).map_err(|e| e.to_string())
-        })),
+        opener: RefCell::new(Arc::new(crate::open_system_link)),
     });
     PERF.with(|p| *p.borrow_mut() = Some(controller.clone()));
     let state = app.global::<PerfState>();
@@ -1020,6 +1019,7 @@ fn wire_callbacks(state: &PerfState<'_>) {
     state.on_search(|q| {
         with_perf(|p| {
             *p.query.borrow_mut() = q.to_string();
+            p.with_state(|s| s.set_search_query(q.clone()));
             p.refresh_list();
         });
     });
@@ -1111,19 +1111,13 @@ impl Perf {
         };
         let opener = self.opener.borrow().clone();
         let weak = self.weak.clone();
-        let started = crate::spawn_worker(
-            "shiv-perf-link",
-            move || opener(&url),
-            move |result| {
-                if let Err(text) = result.and_then(|r| r) {
-                    let _ = weak.upgrade_in_event_loop(move |_| {
-                        with_perf(|p| {
-                            p.show_result("Could not open link", &text, true);
-                        });
-                    });
-                }
-            },
-        );
+        let started = crate::spawn_open_link("shiv-perf-link", url, opener, move |text| {
+            let _ = weak.upgrade_in_event_loop(move |_| {
+                with_perf(|p| {
+                    p.show_result("Could not open link", &text, true);
+                });
+            });
+        });
         if !started {
             self.show_result(
                 "Could not open link",

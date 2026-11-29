@@ -211,8 +211,21 @@ pub(crate) fn attach(app: &App, pack: Arc<PackStore>) {
             },
         );
     });
+    let release_weak = app.as_weak();
     state.on_open_release(move || {
-        let _ = open_web_link(RELEASES_URL);
+        let weak = release_weak.clone();
+        let started = crate::spawn_worker(
+            "shiv-open-release",
+            || open_web_link(RELEASES_URL).map_err(|e| e.to_string()),
+            move |result| {
+                if let Err(text) = result.and_then(|r| r) {
+                    set_status(&weak, &format!("Could not open release page: {text}"));
+                }
+            },
+        );
+        if !started {
+            set_status(&release_weak, "Could not start a background thread.");
+        }
     });
     clean_stale_asides();
     // The launch check is silent: a failed or up-to-date check leaves

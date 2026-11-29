@@ -11,7 +11,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use shiv_core::activity::{self, ActivityEntry, ActivityKind};
@@ -53,18 +52,6 @@ fn persistence_path(allow_default: bool) -> Option<PathBuf> {
 /// Worker body: load persisted Activity entries from disk.
 fn load_activity(path: &Path) -> Vec<ActivityEntry> {
     activity::load_from(path)
-}
-
-/// Worker body: save completed Activity entries atomically to disk.
-fn save_activity(path: &Path, entries: &[ActivityEntry], lock: &Mutex<u64>, generation: u64) {
-    let mut last = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if generation < *last {
-        return;
-    }
-    let _ = activity::save_to(path, entries);
-    *last = generation;
 }
 
 /// Where the Activity rows go. `replace_all` swaps the whole list — a model
@@ -122,8 +109,7 @@ struct Downloads {
     rows: Rc<dyn TransferRows>,
     items: RefCell<Vec<Item>>,
     persist_path: Option<PathBuf>,
-    save_gen: Cell<u64>,
-    save_lock: Arc<Mutex<u64>>,
+    writer: crate::SerialWriter,
     cleared: Cell<bool>,
 }
 
@@ -158,8 +144,7 @@ fn attach_with_path(app: &App, rows: &Rc<dyn TransferRows>, persist_path: Option
         rows: rows.clone(),
         items: RefCell::new(Vec::new()),
         persist_path: persist_path.clone(),
-        save_gen: Cell::new(0),
-        save_lock: Arc::new(Mutex::new(0)),
+        writer: crate::SerialWriter::new(),
         cleared: Cell::new(false),
     });
     let state = app.global::<DownloadsState>();
@@ -495,9 +480,6 @@ impl Downloads {
         let Some(path) = self.persist_path.clone() else {
             return;
         };
-        let generation = self.save_gen.get().wrapping_add(1);
-        self.save_gen.set(generation);
-        let lock = Arc::clone(&self.save_lock);
         let snapshot: Vec<ActivityEntry> = self
             .items
             .borrow()
@@ -515,9 +497,12 @@ impl Downloads {
                 source: i.source.clone(),
             })
             .collect();
-        let _ = crate::spawn_worker(
+        let _ = self.writer.spawn_save(
             "shiv-activity-save",
-            move || save_activity(&path, &snapshot, &lock, generation),
+            move || {
+                let _ = activity::save_to(&path, &snapshot);
+                Ok(())
+            },
             |_| {},
         );
     }

@@ -1,6 +1,6 @@
 // Application shell: sidebar navigation over the app screens.
 
-import { Theme } from "theme.slint";
+import { Screen, Theme } from "theme.slint";
 import { BrowsePage, BrowseState, ModRow, LoadState, InstallState, DownloadPicker, DownloadRow, ModDetail, GalleryThumb, HeroOption, ImageState, TabLoad, TextRow } from "browse.slint";
 import { InstalledPage, InstalledState, InstalledRow, SourceKind, ConflictDialog, ConflictState, SlotDialog, ModEditDialog, ModEditState, LocalInstallDialog, LocalInstallState, UpdateFileDialog, UpdateFileState, RestoreDialog, RestoreState, DropState, DropOverlay } from "installed.slint";
 import { SourcesState, SourceRow } from "sources.slint";
@@ -14,7 +14,7 @@ import { CompLockPage, PerformancePage, PerfState, PerfTier, PerfComplock, PerfP
 import { SettingsPage, SettingsState, TrackerLinksPanel } from "settings.slint";
 import { UpdateState } from "update.slint";
 
-export { BrowseState, ModRow, LoadState, InstallState, DownloadRow, ModDetail, GalleryThumb, HeroOption, ImageState, TabLoad, TextRow, InstalledState, InstalledRow, SourceKind, ConflictState, ModEditState, LocalInstallState, UpdateFileState, RestoreState, DropState, SourcesState, SourceRow, LaunchState, FindingRow, RepairState, RepairRow, RepairTone, CrosshairState, CrosshairValues, CrosshairField, PerfState, PerfTier, PerfComplock, PerfRow, PerfControl, PerfEditor, PerfChange, ProfilesState, ProfileRow, DownloadsState, DownloadPhase, TransferRow, SettingsState, UpdateState }
+export { Screen, BrowseState, ModRow, LoadState, InstallState, DownloadRow, ModDetail, GalleryThumb, HeroOption, ImageState, TabLoad, TextRow, InstalledState, InstalledRow, SourceKind, ConflictState, ModEditState, LocalInstallState, UpdateFileState, RestoreState, DropState, SourcesState, SourceRow, LaunchState, FindingRow, RepairState, RepairRow, RepairTone, CrosshairState, CrosshairValues, CrosshairField, PerfState, PerfTier, PerfComplock, PerfRow, PerfControl, PerfEditor, PerfChange, ProfilesState, ProfileRow, DownloadsState, DownloadPhase, TransferRow, SettingsState, UpdateState }
 
 component NavItem inherits Rectangle {
     in property <string> label;
@@ -160,32 +160,32 @@ export component App inherits Window {
     default-font-family: Theme.font;
     default-font-size: Theme.text-md;
 
-    in-out property <int> screen: 0;
+    in-out property <Screen> screen: Screen.browse;
     in property <string> app-version;
 
     // Re-read the addons folder whenever the Installed screen is shown.
     changed screen => {
-        if (root.screen == 0) {
+        if (root.screen == Screen.browse) {
             BrowseState.shown();
         }
-        if (root.screen == 1) {
+        if (root.screen == Screen.installed) {
             InstalledState.refresh();
         }
-        if (root.screen == 2) {
+        if (root.screen == Screen.crosshair) {
             CrosshairState.shown();
         }
-        if (root.screen == 3 || root.screen == 4) {
+        if (root.screen == Screen.complock || root.screen == Screen.performance) {
             PerfState.shown();
         } else {
             PerfState.hidden();
         }
-        if (root.screen == 5) {
+        if (root.screen == Screen.repair) {
             RepairState.shown();
         }
-        if (root.screen == 6) {
+        if (root.screen == Screen.profiles) {
             ProfilesState.shown();
         }
-        if (root.screen == 8) {
+        if (root.screen == Screen.settings) {
             SettingsState.shown();
             if (SettingsState.tab == 1) {
                 SourcesState.refresh();
@@ -225,68 +225,68 @@ export component App inherits Window {
 
                 NavItem {
                     label: "Browse";
-                    active: root.screen == 0;
+                    active: root.screen == Screen.browse;
                     clicked => {
-                        BrowseState.return-screen = -1;
-                        root.screen = 0;
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.browse;
                     }
                 }
                 NavItem {
                     label: "Installed";
-                    active: root.screen == 1;
+                    active: root.screen == Screen.installed;
                     clicked => {
-                        BrowseState.return-screen = -1;
-                        root.screen = 1;
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.installed;
                     }
                 }
                 if SettingsState.show-crosshair: NavItem {
                     label: "Crosshair";
-                    active: root.screen == 2;
+                    active: root.screen == Screen.crosshair;
                     clicked => {
-                        BrowseState.return-screen = -1;
-                        root.screen = 2;
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.crosshair;
                     }
                 }
                 if SettingsState.show-complock: NavItem {
                     label: "CompLock";
-                    active: root.screen == 3;
+                    active: root.screen == Screen.complock;
                     clicked => {
-                        BrowseState.return-screen = -1;
-                        root.screen = 3;
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.complock;
                     }
                 }
                 if SettingsState.show-performance: NavItem {
                     label: "Performance";
-                    active: root.screen == 4;
+                    active: root.screen == Screen.performance;
                     clicked => {
-                        BrowseState.return-screen = -1;
-                        root.screen = 4;
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.performance;
                     }
                 }
                 if SettingsState.show-repair: NavItem {
                     label: "Repair";
-                    active: root.screen == 5;
+                    active: root.screen == Screen.repair;
                     badge: RepairState.fixable-count > 0 ? RepairState.fixable-count : "";
                     clicked => {
-                        BrowseState.return-screen = -1;
-                        root.screen = 5;
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.repair;
                     }
                 }
                 if SettingsState.show-profiles: NavItem {
                     label: "Profiles";
-                    active: root.screen == 6;
+                    active: root.screen == Screen.profiles;
                     clicked => {
-                        BrowseState.return-screen = -1;
-                        root.screen = 6;
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.profiles;
                     }
                 }
                 if SettingsState.show-activity: NavItem {
                     label: "Activity";
-                    active: root.screen == 7;
+                    active: root.screen == Screen.activity;
                     badge: DownloadsState.active-count > 0 ? DownloadsState.active-count : "";
                     clicked => {
-                        BrowseState.return-screen = -1;
-                        root.screen = 7;
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.activity;
                     }
                 }
 
@@ -298,10 +298,10 @@ export component App inherits Window {
                 }
 
                 SettingsRow {
-                    active: root.screen == 8;
+                    active: root.screen == Screen.settings;
                     clicked => {
-                        BrowseState.return-screen = -1;
-                        root.screen = 8;
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.settings;
                     }
                 }
 
@@ -368,27 +368,27 @@ export component App inherits Window {
             BrowsePage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == 0;
+                visible: root.screen == Screen.browse;
             }
 
             InstalledPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == 1;
+                visible: root.screen == Screen.installed;
             }
 
             CrosshairPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == 2;
+                visible: root.screen == Screen.crosshair;
             }
 
-            if root.screen == 3: CompLockPage {
+            if root.screen == Screen.complock: CompLockPage {
                 width: parent.width;
                 height: parent.height;
             }
 
-            if root.screen == 4: PerformancePage {
+            if root.screen == Screen.performance: PerformancePage {
                 width: parent.width;
                 height: parent.height;
             }
@@ -396,22 +396,22 @@ export component App inherits Window {
             RepairPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == 5;
+                visible: root.screen == Screen.repair;
             }
 
             ProfilesPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == 6;
+                visible: root.screen == Screen.profiles;
             }
 
             DownloadsPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == 7;
+                visible: root.screen == Screen.activity;
             }
 
-            if root.screen == 8: SettingsPage {
+            if root.screen == Screen.settings: SettingsPage {
                 width: parent.width;
                 height: parent.height;
             }

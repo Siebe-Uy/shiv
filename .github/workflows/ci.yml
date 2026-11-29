@@ -27,6 +27,7 @@ env:
 jobs:
   check:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - name: Install build dependencies
@@ -44,17 +45,20 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p shiv-ui --features dev-probe --all-targets -- -D warnings
       - name: Script tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
   windows:
     # The updater's Windows shapes (portable swap, Inno install) must
     # compile and test where they run; the release workflow already
     # builds on this image.
     runs-on: windows-2022
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -66,6 +70,6 @@ jobs:
         with:
           cache-on-failure: true
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace

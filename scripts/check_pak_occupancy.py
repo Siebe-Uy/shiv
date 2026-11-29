@@ -24,7 +24,7 @@ def main() -> int:
 
     problems: list[str] = []
     for path in sorted(src.rglob("*.rs")):
-        for line_no, line in enumerate(path.read_text().splitlines(), 1):
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             where = f"{path.relative_to(root)}:{line_no}"
             if "used_pak_numbers(" in line:
                 problems.append(
@@ -38,7 +38,7 @@ def main() -> int:
                         "Call pak_slot::occupied, or pak_slot::free_slots to take a number."
                     )
 
-    install = (src / "install.rs").read_text()
+    install = (src / "install.rs").read_text(encoding="utf-8")
     if "pak_slot::free_slots(" not in install:
         problems.append(
             "crates/shiv-core/src/install.rs: new-mod slots come from "
@@ -51,7 +51,7 @@ def main() -> int:
             "taken. Call pak_slot::occupied (fdee4cb)."
         )
 
-    sidecar = (src / "sidecar.rs").read_text()
+    sidecar = (src / "sidecar.rs").read_text(encoding="utf-8")
     if "pak_slot::occupied(" not in sidecar:
         problems.append(
             "crates/shiv-core/src/sidecar.rs: set_pak must refuse a number "

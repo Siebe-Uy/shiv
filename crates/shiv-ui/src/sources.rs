@@ -97,6 +97,7 @@ struct Sources {
     pending: RefCell<Option<SourceDescriptor>>,
     generation: Cell<u64>,
     gamebanana_toggled: Cell<bool>,
+    gb_writer: crate::SerialWriter,
     opener: RefCell<Opener>,
 }
 
@@ -114,9 +115,8 @@ pub(crate) fn attach_with(app: &App, locate: Locate) {
         pending: RefCell::new(None),
         generation: Cell::new(0),
         gamebanana_toggled: Cell::new(false),
-        opener: RefCell::new(Arc::new(|url: &str| {
-            shiv_core::link::open_web_link(url).map_err(|e| e.to_string())
-        })),
+        gb_writer: crate::SerialWriter::new(),
+        opener: RefCell::new(Arc::new(crate::open_system_link)),
     });
     SOURCES.with(|c| *c.borrow_mut() = Some(controller));
     let state = app.global::<SourcesState>();
@@ -158,35 +158,29 @@ impl Sources {
         self.gamebanana_toggled.set(true);
         self.with_state(|s| s.set_gamebanana_enabled(enabled));
         browse::set_gamebanana_enabled(enabled);
-        crate::spawn_worker(
+        self.gb_writer.spawn_save(
             "shiv-save-gamebanana",
-            move || crate::source_filter::save_gamebanana_enabled(enabled),
+            move || {
+                crate::source_filter::save_gamebanana_enabled(enabled);
+                Ok(())
+            },
             |_| {},
         );
     }
 
     fn open_link(&self, url: &str) {
-        if !shiv_core::link::is_web_link(url) {
-            return;
-        }
         let opener = self.opener.borrow().clone();
-        let url = url.to_owned();
         let weak = self.weak.clone();
-        let started = crate::spawn_worker(
-            "shiv-sources-link",
-            move || opener(&url),
-            move |result| {
-                if let Err(text) = result.and_then(|r| r) {
-                    let _ = weak.upgrade_in_event_loop(move |_| {
-                        with_sources(|s| {
-                            s.with_state(|st| {
-                                st.set_banner_text(format!("Could not open link: {text}").into());
-                            });
+        let started =
+            crate::spawn_open_link("shiv-sources-link", url.to_owned(), opener, move |text| {
+                let _ = weak.upgrade_in_event_loop(move |_| {
+                    with_sources(|s| {
+                        s.with_state(|st| {
+                            st.set_banner_text(format!("Could not open link: {text}").into());
                         });
                     });
-                }
-            },
-        );
+                });
+            });
         if !started {
             self.with_state(|s| {
                 s.set_banner_text("Could not start a background thread.".into());

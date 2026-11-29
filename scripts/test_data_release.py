@@ -30,6 +30,24 @@ class NextVersion(unittest.TestCase):
     def test_only_fixes_bump_the_patch(self) -> None:
         self.assert_next("0.6.0", ["fix(ui): one", "perf(ui): two"], "0.6.1")
 
+    def test_apply_tree_updates_cargo_lock_and_metainfo(self) -> None:
+        cargo_in = '[package]\nname = "shiv-ui"\nversion = "0.9.0"\n'
+        lock_in = '[[package]]\nname = "shiv-ui"\nversion = "0.9.0"\n'
+        meta_in = "<component>\n  <releases>\n  </releases>\n</component>\n"
+        cargo, lock, meta = data_release.apply_tree(
+            cargo_in,
+            lock_in,
+            meta_in,
+            src="0.9.0",
+            dest="0.9.1",
+            date="2026-11-29",
+            summary="Fixes and performance work.",
+        )
+        self.assertIn('version = "0.9.1"', cargo)
+        self.assertIn('version = "0.9.1"', lock)
+        self.assertIn('<release version="0.9.1" date="2026-11-29">', meta)
+        self.assertIn("Fixes and performance work.", meta)
+
     def test_a_breaking_subject_bumps_the_major(self) -> None:
         self.assert_next("0.6.0", ["feat!: drop the old format"], "1.0.0")
         self.assert_next("0.6.0", ["fix(api)!: refuse the old url", "feat(ui): x"], "1.0.0")

@@ -1,7 +1,7 @@
 // Browse state shared by the list (browse.slint) and the mod detail page
 // (mod-detail.slint), and the install controls both show.
 
-import { Theme } from "theme.slint";
+import { Screen, Theme } from "theme.slint";
 import { Button, TextButton, ProgressBar } from "widgets.slint";
 
 export enum LoadState { loading, ready, failed }
@@ -116,8 +116,9 @@ export global BrowseState {
 
     // Mod detail page, shown over the list (which keeps its state).
     in property <bool> detail-open: false;
-    // Screen to return to when the detail page was opened from elsewhere, -1 for none.
-    in-out property <int> return-screen: -1;
+    // Screen to return to when the detail page was opened from elsewhere.
+    in-out property <bool> has-return-screen: false;
+    in-out property <Screen> return-screen: Screen.browse;
     in property <ModDetail> detail;
     // Detail tabs: 0 Description, 1 Files, 2 Changelog, 3 Comments. The last
     // three load from GameBanana when first opened.

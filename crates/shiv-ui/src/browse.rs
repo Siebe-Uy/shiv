@@ -23,7 +23,7 @@ use slint::{
 
 use crate::{
     App, BrowseState, DownloadRow, GalleryThumb, HeroOption, ImageState, InstallState, LoadState,
-    ModDetail, ModRow,
+    ModDetail, ModRow, Screen,
 };
 use crate::{source_filter, thumbs};
 
@@ -62,7 +62,7 @@ thread_local! {
 }
 
 /// Show a mod's detail page from another screen (`from` is where Back goes).
-pub(crate) fn show_detail_from(id: &str, from: i32) -> bool {
+pub(crate) fn show_detail_from(id: &str, from: Screen) -> bool {
     let mut shown = false;
     with_browse(|b| shown = b.show_detail_from(id, from));
     shown
@@ -972,6 +972,7 @@ enum Failure {
 /// Where the game is: injectable so tests never touch the real install.
 pub(crate) type Locate = Arc<dyn Fn() -> Result<GamePaths, GameError> + Send + Sync>;
 
+/// Worker body: download an archive/file and install it into `addons`.
 #[allow(
     clippy::cast_precision_loss,
     reason = "the percent step is at most 100, exact in f32, for Slint's progress"
@@ -1112,7 +1113,7 @@ fn install_downloaded_archive(
     })
 }
 
-/// Mod ids with a sidecar in `addons`; empty when the game is not found.
+/// Worker body: mod ids with a sidecar in `addons`; empty when the game is not found.
 fn installed_ids(locate: &Locate) -> HashSet<String> {
     let Ok(paths) = locate() else {
         return HashSet::new();
@@ -1353,7 +1354,7 @@ pub(crate) fn catalog_submission_map() -> HashMap<String, String> {
 /// Open the catalog page of the `GameBanana` submission `(remote_id, audio)`
 /// — what a pasted mod page link names — from screen `from`. False when the
 /// catalog carries no such mod (not loaded, or removed).
-pub(crate) fn show_detail_for_submission(remote_id: &str, audio: bool, from: i32) -> bool {
+pub(crate) fn show_detail_for_submission(remote_id: &str, audio: bool, from: Screen) -> bool {
     let mut shown = false;
     with_browse(|b| {
         let id = b
@@ -1450,6 +1451,7 @@ pub struct Browse {
     gamebanana_toggled: Cell<bool>,
     /// The source dropdown's keys, index-aligned with its labels.
     source_keys: RefCell<Vec<source_filter::SourceKey>>,
+    source_writer: crate::SerialWriter,
     /// Heroes in the catalog, in the order of `hero_model`.
     heroes: RefCell<Vec<String>>,
     hero_model: Rc<VecModel<HeroOption>>,
@@ -1558,6 +1560,7 @@ pub(crate) fn attach_with(app: &App, api_url: &str, locate: &Locate) -> Arc<thum
         gamebanana_enabled: Cell::new(true),
         gamebanana_toggled: Cell::new(false),
         source_keys: RefCell::new(Vec::new()),
+        source_writer: crate::SerialWriter::new(),
         load_generation: Cell::new(0),
         installed_generation: Cell::new(0),
         next_job: Cell::new(0),
@@ -1574,9 +1577,7 @@ pub(crate) fn attach_with(app: &App, api_url: &str, locate: &Locate) -> Arc<thum
             Browse::gallery_loaded,
         ),
         gallery_cache,
-        opener: RefCell::new(Arc::new(|url: &str| {
-            shiv_core::link::open_web_link(url).map_err(|e| e.to_string())
-        })),
+        opener: RefCell::new(Arc::new(crate::open_system_link)),
     });
     *browse.this.borrow_mut() = Rc::downgrade(&browse);
     BROWSE.with(|cell| *cell.borrow_mut() = Some(browse.clone()));
@@ -1986,9 +1987,12 @@ impl Browse {
             .and_then(|i| self.source_keys.borrow().get(i).cloned())
             .unwrap_or_default();
         let saved = key.clone();
-        crate::spawn_worker(
+        let _ = self.source_writer.spawn_save(
             "shiv-save-source",
-            move || source_filter::save(&saved),
+            move || {
+                source_filter::save(&saved);
+                Ok(())
+            },
             |_| {},
         );
         self.source_chosen.set(true);
@@ -2567,14 +2571,16 @@ impl Browse {
 
     /// Open a mod's page from another screen; Back returns to `from`.
     /// False when the catalog has no such mod (not loaded, or removed).
-    fn show_detail_from(&self, id: &str, from: i32) -> bool {
+    fn show_detail_from(&self, id: &str, from: Screen) -> bool {
         if self.entry_for(id).is_none() {
             return false;
         }
         self.open_detail(id);
         if let Some(app) = self.weak.upgrade() {
-            app.global::<BrowseState>().set_return_screen(from);
-            app.set_screen(crate::screen::BROWSE);
+            let state = app.global::<BrowseState>();
+            state.set_return_screen(from);
+            state.set_has_return_screen(true);
+            app.set_screen(Screen::Browse);
         }
         true
     }
@@ -2582,16 +2588,18 @@ impl Browse {
     /// Back to the list (or the screen that opened the page): the page and
     /// every image it decoded are dropped.
     fn close_detail(&self) {
-        let mut back = -1;
+        let mut back = None;
         self.with_state(|s| {
             s.set_detail_open(false);
-            back = s.get_return_screen();
-            s.set_return_screen(-1);
+            if s.get_has_return_screen() {
+                back = Some(s.get_return_screen());
+                s.set_has_return_screen(false);
+            }
         });
-        if back >= 0
+        if let Some(target) = back
             && let Some(app) = self.weak.upgrade()
         {
-            app.set_screen(back);
+            app.set_screen(target);
         }
         self.drop_gallery();
         crate::release_freed_memory();
@@ -2789,7 +2797,7 @@ impl Browse {
         self.query.borrow_mut().author_id = Some(id);
         self.with_state(|s| {
             s.set_author_filter(name.as_str().into());
-            s.set_return_screen(-1);
+            s.set_has_return_screen(false);
         });
         self.close_detail();
         self.refresh();
@@ -2822,17 +2830,11 @@ impl Browse {
         };
         let opener = self.opener.borrow().clone();
         let weak = self.weak.clone();
-        let started = crate::spawn_worker(
-            "shiv-open-link",
-            move || opener(&url),
-            move |result| {
-                if let Err(text) = result.and_then(|r| r) {
-                    let _ = weak.upgrade_in_event_loop(move |_| {
-                        with_browse(|b| b.set_banner(&format!("Could not open the link. {text}")));
-                    });
-                }
-            },
-        );
+        let started = crate::spawn_open_link("shiv-open-link", url, opener, move |text| {
+            let _ = weak.upgrade_in_event_loop(move |_| {
+                with_browse(|b| b.set_banner(&format!("Could not open the link. {text}")));
+            });
+        });
         if !started {
             self.set_banner("Could not open the link. Could not start a background thread.");
         }

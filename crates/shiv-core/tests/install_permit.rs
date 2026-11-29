@@ -1,10 +1,21 @@
 //! The calls that shipped without the install lock, against the current
 //! signatures. `6c5beb5` added the lock at the edit dialog's `set_pak`.
 //! `8b37a9b` added it at the interchange import's `install_files`. Both
-//! calls, as they were, must fail naming `InstallPermit`.
+//! calls, as they were, must fail naming `InstallPermit`, and every public
+//! pak-mutating entrypoint is type-pinned to take [`InstallPermit`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use shiv_core::addons::InstalledVpk;
+use shiv_core::complock;
+use shiv_core::game::GamePaths;
+use shiv_core::install::{
+    self, InstallError, InstallPermit, Limits, ModMeta, Replaced, SlotChoice, SlotPlaced,
+};
+use shiv_core::registry::{self, AddedSource, RegistryError};
+use shiv_core::reset::{self, Backup, ResetError};
+use shiv_core::sidecar::{self, InstalledMod, Move, Sidecar, SidecarError};
 
 const FORGOTTEN: &str = r#"
 fn interchange_import_before_8b37a9b(
@@ -38,19 +49,123 @@ fn claim_reusable_without_permit(
 "#;
 
 #[test]
+#[allow(
+    clippy::type_complexity,
+    reason = "explicit fn-pointer signature pins for every InstallPermit entrypoint"
+)]
+fn public_pak_entrypoints_require_install_permit() {
+    let _: fn(
+        &Path,
+        ModMeta,
+        &GamePaths,
+        fn() -> bool,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, InstallError> = install::install_with;
+    let _: fn(
+        &Path,
+        ModMeta,
+        &GamePaths,
+        fn() -> bool,
+        Limits,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, InstallError> = install::install_with_limits;
+    let _: fn(
+        &[PathBuf],
+        ModMeta,
+        &GamePaths,
+        fn() -> bool,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, InstallError> = install::install_files;
+    let _: fn(
+        &[PathBuf],
+        ModMeta,
+        &GamePaths,
+        fn() -> bool,
+        u32,
+        Option<SlotChoice>,
+        InstallPermit<'_>,
+    ) -> Result<SlotPlaced, InstallError> = install::install_files_in_slots;
+    let _: fn(
+        &Path,
+        &str,
+        &GamePaths,
+        fn() -> bool,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, InstallError> = install::install_local_with;
+    let _: fn(&InstalledMod, fn() -> bool, InstallPermit<'_>) -> Result<(), InstallError> =
+        install::uninstall_with;
+    let _: fn(
+        &Path,
+        &InstalledMod,
+        &GamePaths,
+        fn() -> bool,
+        InstallPermit<'_>,
+    ) -> Result<Replaced, InstallError> = install::replace_local_with;
+    let _: fn(&Path, &[InstalledMod], usize, Move, InstallPermit<'_>) -> Result<(), SidecarError> =
+        sidecar::move_mod;
+    let _: fn(&Path, &[InstalledMod], usize, u32, InstallPermit<'_>) -> Result<(), SidecarError> =
+        sidecar::set_pak;
+    let _: fn(
+        &Path,
+        &[InstalledMod],
+        &[(&InstalledVpk, u32)],
+        InstallPermit<'_>,
+    ) -> Result<(), SidecarError> = sidecar::renumber;
+    let _: fn(
+        &Path,
+        &complock::Part,
+        InstallPermit<'_>,
+    ) -> std::io::Result<Option<complock::ReusedPart>> = complock::claim_reusable;
+    let _: fn(
+        &GamePaths,
+        &AddedSource,
+        &str,
+        &str,
+        &str,
+        Option<&str>,
+        Option<&str>,
+        bool,
+        &str,
+        &Path,
+        bool,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, RegistryError> = registry::install_registry_mod;
+    let _: fn(
+        &GamePaths,
+        &str,
+        fn() -> bool,
+        fn() -> Result<(), String>,
+        InstallPermit<'_>,
+    ) -> Result<Backup, ResetError> = reset::reset_with;
+    let _: fn(&GamePaths, &str, fn() -> bool, InstallPermit<'_>) -> Result<Sidecar, ResetError> =
+        reset::restore_previous;
+}
+
+fn shared_target_dir(core: &Path) -> Option<std::path::PathBuf> {
+    let dir = core
+        .parent()?
+        .parent()?
+        .join("target")
+        .join("install-permit-check");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+#[test]
 fn forgotten_pak_change_does_not_compile() {
     let root = tempfile::tempdir().expect("tempdir");
     let manifest = root.path().join("Cargo.toml");
     let src = root.path().join("src");
     std::fs::create_dir_all(&src).expect("src");
     let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let target_dir = shared_target_dir(core).unwrap_or_else(|| root.path().join("target"));
     // Forward slashes: a Windows path in a TOML basic string is one
     // invalid escape after another, and cargo takes them either way.
     let core_path = core.display().to_string().replace('\\', "/");
     std::fs::write(
         &manifest,
         format!(
-            "[package]\nname = \"forgotten-lock\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nshiv-core = {{ path = \"{}\" }}\n",
+            "[package]\nname = \"forgotten-lock\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nshiv-core = {{ path = \"{}\" }}\n",
             core_path
         ),
     )
@@ -59,7 +174,7 @@ fn forgotten_pak_change_does_not_compile() {
     let output = Command::new("cargo")
         .args(["check", "--offline", "--manifest-path"])
         .arg(&manifest)
-        .env("CARGO_TARGET_DIR", root.path().join("target"))
+        .env("CARGO_TARGET_DIR", target_dir)
         .output()
         .expect("cargo check");
     let text = format!(

@@ -240,7 +240,7 @@ fn cancel(weak: &Weak<App>) {
 fn swap(weak: &Weak<App>) {
     let Some(offer) = claim_front() else { return };
     let ids: Vec<String> = offer.with.iter().map(|(id, _)| id.clone()).collect();
-    run(weak, "shiv-conflict-swap", move || {
+    spawn_conflict(weak, "shiv-conflict-swap", move || {
         disable(&ids, offer.enable.as_deref())
     });
 }
@@ -248,7 +248,7 @@ fn swap(weak: &Weak<App>) {
 /// Leave both mods on and put the new one first in the load order, so it wins.
 fn load_first(weak: &Weak<App>) {
     let Some(offer) = claim_front() else { return };
-    run(weak, "shiv-conflict-first", move || {
+    spawn_conflict(weak, "shiv-conflict-first", move || {
         enable_first(&offer.new_id, offer.enable.is_some())
     });
 }
@@ -273,7 +273,7 @@ fn claim_front() -> Option<Offer> {
     })
 }
 
-fn run(
+fn spawn_conflict(
     weak: &Weak<App>,
     name: &'static str,
     work: impl FnOnce() -> Result<(), String> + Send + 'static,
@@ -311,6 +311,7 @@ fn swapped(app: &App, result: Result<(), String>) {
     }
 }
 
+/// Worker body: disable conflicting mods, optionally enabling `enable`.
 fn disable(ids: &[String], enable: Option<&str>) -> Result<(), String> {
     if crate::game_running() {
         return Err("Deadlock is running. Close it to swap mods.".into());
@@ -343,7 +344,7 @@ fn disable(ids: &[String], enable: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// Switch the mod `id` on when `enable`, then move it to the first place.
+/// Worker body: switch the mod `id` on when `enable`, then move it to the first place.
 fn enable_first(id: &str, enable: bool) -> Result<(), String> {
     if crate::game_running() {
         return Err("Deadlock is running. Close it to change mods.".into());

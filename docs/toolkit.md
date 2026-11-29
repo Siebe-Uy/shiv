@@ -1,5 +1,7 @@
 # Toolkit decision (Task 0 spike)
 
+> Historical spike note from Task 0 documenting the selection of Slint 1.18.1 (`winit-software`); current UI architecture and baselines live in `AGENTS.md` and `docs/perf-results.md`.
+
 **Decision: Slint 1.18.1 with the software renderer (`winit-software`).**
 Select it with `SLINT_BACKEND=winit-software` or by building Slint with only
 `renderer-software` (plus `backend-winit`, `backend-winit-wayland`) so no GPU stack is linked.

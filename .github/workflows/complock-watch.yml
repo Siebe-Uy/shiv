@@ -41,6 +41,7 @@ env:
 jobs:
   watch:
     runs-on: ubuntu-22.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -129,13 +130,11 @@ jobs:
             echo "options=crates/shiv-core/assets/complock-options.json" >> "$GITHUB_OUTPUT"
             echo "prev_meta=" >> "$GITHUB_OUTPUT"
           fi
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
       - name: Rust toolchain
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
       - name: Check with Shiv's own model
         id: check
         env:
@@ -143,7 +142,7 @@ jobs:
         run: |
           t="$RUNNER_TEMP/complock"
           set +e
-          cargo run --release -p shiv-core --example complock_watch -- \
+          cargo run --release --locked -p shiv-core --example complock_watch -- \
             "$t/options.json" "$t/gameinfo.gi" "$BASELINE_OPTIONS" \
             "$t/parts" "$t/report.md"
           code=$?

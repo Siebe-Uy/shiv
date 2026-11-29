@@ -68,6 +68,20 @@ class BenchDiffSummaryTests(unittest.TestCase):
         self.assertEqual(bds.visible("progress\rmove_mod/25\r\n"), "move_mod/25")
         self.assertEqual(bds.visible("move_mod/25\r"), "move_mod/25")
 
+    def test_one_empty_log_among_several_fails_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            base_ok = self._write(Path(td), "base1.log", BASE_LOG)
+            base_empty = self._write(Path(td), "base2.log", "")
+            cand = self._write(Path(td), "cand.log", CANDIDATE_OK)
+            self.assertEqual(bds.main(["--base", base_ok, base_empty, "--candidate", cand]), 2)
+
+    def test_missing_base_benchmark_in_candidate_fails_closed(self):
+        extra_base = BASE_LOG + "other_bench             time:   [1.00 ms 1.10 ms 1.20 ms]\n"
+        with tempfile.TemporaryDirectory() as td:
+            base = self._write(Path(td), "base.log", extra_base)
+            cand = self._write(Path(td), "cand.log", CANDIDATE_OK)
+            self.assertEqual(bds.main(["--base", base, "--candidate", cand]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

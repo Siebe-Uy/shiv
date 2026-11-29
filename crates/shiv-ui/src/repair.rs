@@ -274,8 +274,8 @@ struct Scan {
     has_package: bool,
 }
 
-/// `addons::list` runs first: `analyze` yields no rows for an unreadable
-/// folder, which would read as "no mods" instead of an error.
+/// Worker body: `addons::list` runs first: `analyze` yields no rows for an
+/// unreadable folder, which would read as "no mods" instead of an error.
 fn scan(deps: &Deps) -> Result<Scan, String> {
     let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     addons::list(&paths.addons).map_err(|e| format!("The addons folder could not be read. {e}"))?;

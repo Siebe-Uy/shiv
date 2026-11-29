@@ -1,1 +1,1 @@
-doc-valid-idents = ["CompLock", "ConVars", "GameBanana", "QuickJS", ".."]
+doc-valid-idents = ["CompLock", "ConVars", "GameBanana", "OpenGL", "OpenVPN", "SoundStack", "SteamID", "Wayland", "Windows", ".."]

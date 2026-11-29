@@ -33,12 +33,17 @@ Windows.
 - **Mod pages** with an image gallery, description, files, changelog,
   comments, and the author's support links.
 - **CompLock built in** ([deadlockconfig.com](https://deadlockconfig.com/)):
-  stage their engine settings like a preset, build their HUD/FOV/convar
-  pack inside Shiv, CRC-checked. A pack update on the site reaches Shiv
-  on its own — no app update needed.
+  stage CompLock engine settings, install their published HUD++/pak packages
+  CRC-checked with live build links, and receive compatible pack updates
+  automatically without waiting on an app release.
 - **Crosshair editor** with a live preview, and **performance presets**
   (pretty, balanced, sweaty, potato) with per-setting tweaks, written to
   the game's config.
+- **Settings & tracker profile links**: choose your startup screen, hide
+  unused sidebar sections (CompLock, Performance, Crosshair, Profile links),
+  auto-detect local Steam accounts for one-click links to Deadlock Tracker
+  sites (Deadlock Labs, Deadchaps, Statlocker, Deadlock API), and manage custom
+  mod sources.
 - **Profiles** — separate mod sets with their own addons folders, switch
   any time.
 - **Health check and repair**: finds truncated or broken mods and fixes

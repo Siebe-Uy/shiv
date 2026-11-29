@@ -47,6 +47,10 @@ const SLEEP_RULE: &str = "a sleep on the event loop; a wait belongs in a spawn_w
                           closure or a Worker-body function";
 const POLL_RULE: &str = "a loop that re-checks locked state on a sleep timer; \
                          park on a Condvar instead";
+const WORKER_CALL_RULE: &str = "a Worker-body helper called on the event loop; move it \
+                                into a spawn_worker closure";
+const THREAD_LOCAL_RULE: &str = "a thread_local! accessed inside a worker region; read or \
+                                 mutate thread_local state only on the event loop";
 
 /// The doc-comment contract that a function only ever runs on a worker
 /// thread; its sleeps and file calls are as lawful as a spawn_worker
@@ -118,7 +122,21 @@ impl fmt::Display for Finding {
 /// The blocking calls a controller makes outside `spawn_worker` regions
 /// and outside declared worker bodies: each would run on the event loop.
 fn event_loop_blockers(source: &str) -> Vec<Finding> {
-    scan(source).blockers
+    let scan = scan(source);
+    let mut blockers = scan.blockers;
+    for (at, name, on_event_loop) in scan.fn_calls {
+        if on_event_loop && scan.worker_body_fns.contains(&name) {
+            blockers.push(finding_at(source, at, WORKER_CALL_RULE));
+        }
+    }
+    blockers.sort_by_key(|f| f.line);
+    blockers
+}
+
+/// Worker regions reading or writing `thread_local!` state directly instead of
+/// returning values to the event loop.
+fn worker_thread_locals(source: &str) -> Vec<Finding> {
+    scan(source).thread_local_in_workers
 }
 
 /// The polls: sleeps inside loops that re-check locked shared state on a
@@ -179,6 +197,9 @@ struct Scan {
     condvar_parks: Vec<usize>,
     groups: Vec<Group>,
     modules: Vec<String>,
+    worker_body_fns: BTreeSet<String>,
+    fn_calls: Vec<(usize, String, bool)>,
+    thread_local_in_workers: Vec<Finding>,
 }
 
 fn scan(source: &str) -> Scan {
@@ -206,6 +227,7 @@ struct Walker<'s> {
     scan: Scan,
     pending_fn_depth: Option<usize>,
     pending_fn_is_worker_body: bool,
+    ignore_fn_decl_name_at: Option<usize>,
     pending_loop_depth: Option<usize>,
     pending_spawn: bool,
     pending_event_loop: bool,
@@ -228,9 +250,13 @@ impl<'s> Walker<'s> {
                 condvar_parks: Vec::new(),
                 groups: Vec::new(),
                 modules: Vec::new(),
+                worker_body_fns: BTreeSet::new(),
+                fn_calls: Vec::new(),
+                thread_local_in_workers: Vec::new(),
             },
             pending_fn_depth: None,
             pending_fn_is_worker_body: false,
+            ignore_fn_decl_name_at: None,
             pending_loop_depth: None,
             pending_spawn: false,
             pending_event_loop: false,
@@ -428,15 +454,34 @@ impl<'s> Walker<'s> {
 
     fn classify_word(&mut self, start: usize, end: usize) {
         let word = &self.source[start..end];
+        let is_decl_name = self.ignore_fn_decl_name_at == Some(start);
+        if is_decl_name {
+            self.ignore_fn_decl_name_at = None;
+        }
         let colons = self.bytes.get(end) == Some(&b':') && self.bytes.get(end + 1) == Some(&b':');
         let call = self.byte_after_whitespace(end) == Some(b'(');
         let after_dot = start > 0 && self.bytes[start - 1] == b'.';
+        let preceded_by_colons =
+            start >= 2 && self.bytes[start - 1] == b':' && self.bytes[start - 2] == b':';
         match word {
             "fs" if colons => self.file_call(start, end + 2),
             "File" if colons => {
                 let rest = &self.source[end + 2..];
-                if rest.starts_with("open(") || rest.starts_with("create(") {
+                if rest.starts_with("open(")
+                    || rest.starts_with("create(")
+                    || rest.starts_with("options(")
+                {
                     self.blocker(start, FILE_RULE);
+                }
+            }
+            "OpenOptions" if colons => {
+                if self.source[end + 2..].starts_with("new(") {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "TcpStream" if colons => {
+                if self.source[end + 2..].starts_with("connect(") {
+                    self.blocker(start, NETWORK_RULE);
                 }
             }
             "Command" if colons => {
@@ -446,6 +491,73 @@ impl<'s> Walker<'s> {
             }
             "Registry" if colons => {
                 if self.source[end + 2..].starts_with("load(") {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "link" if colons => {
+                if self.source[end + 2..].starts_with("open_web_link(") {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "open_web_link" if call && !after_dot && !preceded_by_colons => {
+                self.blocker(start, FILE_RULE);
+            }
+            "locate_game" | "game_running" | "open_system_link"
+                if call && !after_dot && !is_decl_name =>
+            {
+                self.blocker(start, FILE_RULE);
+            }
+            "settings" if colons => {
+                let rest = &self.source[end + 2..];
+                if rest.starts_with("save(") || rest.starts_with("save_to(") {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "steam_user" if colons => {
+                let rest = &self.source[end + 2..];
+                if rest.starts_with("discover_accounts(")
+                    || rest.starts_with("discover_in_steam_dir(")
+                {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "game" if colons => {
+                let rest = &self.source[end + 2..];
+                if rest.starts_with("locate(")
+                    || rest.starts_with("running_here(")
+                    || rest.starts_with("running_at(")
+                {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "sidecar" if colons => {
+                let rest = &self.source[end + 2..];
+                if rest.starts_with("group(") || rest.starts_with("write(") {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "addons" if colons => {
+                if self.source[end + 2..].starts_with("list(") {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "health" if colons => {
+                if self.source[end + 2..].starts_with("check(") {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "profiles" if colons => {
+                if self.source[end + 2..].starts_with("load(") {
+                    self.blocker(start, FILE_RULE);
+                }
+            }
+            "source_filter" if colons => {
+                let rest = &self.source[end + 2..];
+                if rest.starts_with("load(")
+                    || rest.starts_with("save(")
+                    || rest.starts_with("load_gamebanana_enabled(")
+                    || rest.starts_with("save_gamebanana_enabled(")
+                {
                     self.blocker(start, FILE_RULE);
                 }
             }
@@ -459,17 +571,43 @@ impl<'s> Walker<'s> {
                 self.record_sleep(start);
                 self.blocker(start, SLEEP_RULE);
             }
-            "spawn_worker" if call => self.pending_spawn = true,
+            "spawn_worker" | "spawn_save" | "spawn_open_link" | "spawn_conflict" if call => {
+                self.pending_spawn = true;
+            }
             "upgrade_in_event_loop" | "invoke_from_event_loop" if call => {
                 self.pending_event_loop = true;
             }
             "loop" | "while" | "for" => self.pending_loop_depth = Some(self.stack.len()),
-            "fn" => self.declare_fn(),
+            "fn" => self.declare_fn(end),
             "mod" => self.record_module(end),
             "lock" | "try_lock" if after_dot && call => self.scan.lock_calls.push(start),
             "wait" | "wait_timeout" if after_dot && call => self.scan.condvar_parks.push(start),
             "pub" | "crate" | "unsafe" | "async" => {}
-            _ => self.doc = None,
+            _ => {
+                self.doc = None;
+                if !colons && !after_dot && !preceded_by_colons && call && !is_decl_name {
+                    self.scan
+                        .fn_calls
+                        .push((start, word.to_owned(), self.on_event_loop()));
+                } else if !colons
+                    && !after_dot
+                    && !preceded_by_colons
+                    && !call
+                    && word.len() >= 2
+                    && word
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
+                    && word.bytes().any(|b| b.is_ascii_uppercase())
+                    && self.source[end..].trim_start().starts_with(".with(")
+                    && !self.on_event_loop()
+                {
+                    self.scan.thread_local_in_workers.push(finding_at(
+                        self.source,
+                        start,
+                        THREAD_LOCAL_RULE,
+                    ));
+                }
+            }
         }
     }
 
@@ -502,11 +640,19 @@ impl<'s> Walker<'s> {
         }
     }
 
-    fn declare_fn(&mut self) {
+    fn declare_fn(&mut self, end: usize) {
         let worker_body = self.doc.as_ref().is_some_and(|block| block.worker_body);
         self.doc = None;
         self.pending_fn_depth = Some(self.stack.len());
         self.pending_fn_is_worker_body = worker_body;
+        if let Some((name_start, name_end)) = self.word_after_whitespace(end) {
+            self.ignore_fn_decl_name_at = Some(name_start);
+            if worker_body {
+                self.scan
+                    .worker_body_fns
+                    .insert(self.source[name_start..name_end].to_owned());
+            }
+        }
     }
 
     /// `mod name;` declarations, so the guards can be held to main.rs's own
@@ -1009,4 +1155,91 @@ fn guards_catch_blockers_inside_event_loop_callbacks_and_registry_io() {
     );
     assert!(blockers.iter().any(|f| f.excerpt.contains("File::open")));
     assert!(blockers.iter().any(|f| f.excerpt.contains("Command::new")));
+}
+
+/// Workers never access controller `thread_local!` handles directly.
+#[test]
+fn controller_workers_never_access_thread_locals() {
+    let mut violations = Vec::new();
+    for file in controller_files() {
+        let source = read_controller(&file);
+        for finding in worker_thread_locals(&source) {
+            violations.push(format!("{file}: {finding}"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "thread_local! accesses inside workers:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn guards_catch_blocking_wrappers_and_worker_body_calls_on_event_loop() {
+    let bad = r#"
+        /// Worker body: helper off the event loop.
+        fn helper_io() {}
+
+        fn ui_handler() {
+            helper_io();
+            let _ = link::open_web_link("https://example.com");
+            let _ = settings::save(&s);
+            let _ = steam_user::discover_accounts();
+            let _ = game::locate();
+            let _ = sidecar::group(&addons);
+            let _ = addons::list(&addons);
+            let _ = health::check(&paths);
+            let _ = profiles::load(&paths);
+            let _ = source_filter::load();
+            let _ = File::options().read(true).open("x");
+            let _ = OpenOptions::new().write(true).open("x");
+            let _ = TcpStream::connect("127.0.0.1:80");
+        }
+    "#;
+    let blockers = event_loop_blockers(bad);
+    assert_eq!(blockers.len(), 13, "{blockers:?}");
+    assert!(
+        blockers
+            .iter()
+            .any(|f| f.rule == WORKER_CALL_RULE && f.excerpt.contains("helper_io"))
+    );
+
+    let lawful = r#"
+        /// Worker body: helper off the event loop.
+        fn helper_io() {
+            let _ = settings::save(&s);
+            let _ = sidecar::group(&addons);
+        }
+
+        fn ui_handler(writer: &SerialWriter) {
+            writer.spawn_save("w", || {
+                helper_io();
+                Ok(())
+            }, |_| {});
+            spawn_open_link("l", "https://example.com".into(), opener, |_| {});
+        }
+    "#;
+    assert!(
+        event_loop_blockers(lawful).is_empty(),
+        "{:?}",
+        event_loop_blockers(lawful)
+    );
+}
+
+#[test]
+fn guards_catch_thread_local_access_in_workers() {
+    let bad = r#"
+        fn ui_handler() {
+            spawn_worker("w", || {
+                STATE.with(|s| *s.borrow_mut() = None);
+            }, |res| {
+                let _ = weak.upgrade_in_event_loop(move |_| {
+                    STATE.with(|s| { let _ = s.borrow(); });
+                });
+            });
+        }
+    "#;
+    let hits = worker_thread_locals(bad);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(hits[0].excerpt.contains("STATE.with"));
 }

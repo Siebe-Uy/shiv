@@ -84,9 +84,15 @@ every byte untouched. Pinned by
   reject HTTPS->HTTP downgrades, and verify allowed origins on **every redirect
   hop**. `origin_of` / `is_https_or_loopback` reject userinfo (`@`) tricks and
   handle IPv6 `[::1]` authorities properly.
-- **Streams & decoders:** Audio decode/resample enforces sample limits and
-  validates sample rates *before* allocating; downloads enforce a hard byte cap
-  and retry `EINTR`.
+- **Streams & bounds:** Downloads and release/CompLock metadata enforce hard byte
+  caps (`take(MAX + 1)`), retry `EINTR`, and bounded writers rather than reading
+  unbounded streams into memory.
+- **Settings & external user inputs:** `settings::load_from` reads with an explicit
+  byte cap, ignores malformed JSON cleanly without clobbering valid defaults,
+  validates tracker accounts (`steam_user::parse_account_id` / `VALID` accounts
+  only, `https://` URLs via `link::is_web_link`), and writes atomically via
+  `fs_util::write_atomic`. Self-update checksum/asset verification pins
+  GitHub release origins and verified SHA-256 digests (`updater.rs`).
 
 ## One lock for everything that touches pak numbers
 
@@ -94,7 +100,8 @@ Every function that allocates a pak number or renames a `pakNN` file takes
 `install::InstallPermit` (including `complock::claim_reusable`).
 `InstallGuard::acquire` holds the lock until drop, and `permit` is the only
 constructor, so the call does not compile without it.
-`forgotten_pak_change_does_not_compile` pins those calls and verifies that
+`forgotten_pak_change_does_not_compile` and `public_pak_entrypoints_require_install_permit`
+in `crates/shiv-core/tests/install_permit.rs` pin those calls and verify that
 `addons::next_pak` stays `pub(crate)`. The lock is not reentrant: a cancel
 check stays after `acquire`, and the function receives the permit.
 
@@ -118,11 +125,15 @@ values from invariants rather than hand-computed examples.
 
 Every Installed-screen action is asynchronous: in tests, `run_until` between
 actions (`rows_are`); in production, never chain a read off an in-flight
-action. Never read or mutate UI-thread `thread_local!` state from worker
+action, and serialize rapid overlapping persistence writes through
+`SerialWriter::spawn_save` so a slower older worker never overwrites a newer
+snapshot. Never read or mutate UI-thread `thread_local!` state from worker
 threads (`spawn_worker`'s `work` or `done` closures): snapshot needed data on
 the UI thread before spawning and perform all UI-state mutations inside
 `upgrade_in_event_loop`. `crates/shiv-ui/tests/guards.rs` enforces that
-blocking calls do not run on the event loop and that workers park on a
+blocking calls (both raw I/O and `shiv_core` disk/process wrappers) and
+`/// Worker body` helpers do not run on the event loop, that workers never
+access `UPPER_CASE.with(` `thread_local!` cells, and that workers park on a
 `Condvar` instead of polling under a lock.
 
 ## Pak numbers come from one occupied set

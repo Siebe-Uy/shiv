@@ -6,12 +6,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use shiv_core::link;
 use shiv_core::settings::{self, AppSettings, StartupScreen};
 use shiv_core::steam_user::{self, SteamAccount, TrackerSite};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
-use crate::{App, SettingsState};
+use crate::{App, Screen, SettingsState};
 
 pub(crate) type DiscoverAccounts = Arc<dyn Fn() -> Vec<SteamAccount> + Send + Sync>;
 pub(crate) type Opener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
@@ -28,7 +27,7 @@ impl Deps {
         Self {
             settings_path: settings::default_path(),
             discover_accounts: Arc::new(steam_user::discover_accounts),
-            opener: Arc::new(|url| link::open_web_link(url).map_err(|e| e.to_string())),
+            opener: Arc::new(crate::open_system_link),
         }
     }
 }
@@ -49,13 +48,12 @@ struct Settings {
     state: RefCell<AppSettings>,
     detected: RefCell<Vec<SteamAccount>>,
     discovering: Cell<bool>,
+    writer: crate::SerialWriter,
 }
 
-/// Attach the Settings controller to `app` and return the loaded startup settings.
-pub(crate) fn attach(app: &App) -> AppSettings {
-    let initial = settings::load();
-    attach_with(app, initial.clone(), Deps::system());
-    initial
+/// Attach the Settings controller to `app` using pre-loaded `initial` settings.
+pub(crate) fn attach(app: &App, initial: AppSettings) {
+    attach_with(app, initial, Deps::system());
 }
 
 pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
@@ -65,6 +63,7 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
         state: RefCell::new(initial),
         detected: RefCell::new(Vec::new()),
         discovering: Cell::new(false),
+        writer: crate::SerialWriter::new(),
     });
     SETTINGS.with(|c| *c.borrow_mut() = Some(ctrl.clone()));
     ctrl.sync_ui();
@@ -102,18 +101,18 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
     ctrl.refresh_accounts();
 }
 
-/// Map a `StartupScreen` enum variant to its `crate::screen` index.
+/// Map a `StartupScreen` enum variant to its Slint [`Screen`].
 #[must_use]
-pub(crate) const fn screen_id(screen: StartupScreen) -> i32 {
+pub(crate) const fn screen_for(screen: StartupScreen) -> Screen {
     match screen {
-        StartupScreen::Browse => crate::screen::BROWSE,
-        StartupScreen::Installed => crate::screen::INSTALLED,
-        StartupScreen::Crosshair => crate::screen::CROSSHAIR,
-        StartupScreen::Complock => crate::screen::COMPLOCK,
-        StartupScreen::Performance => crate::screen::PERFORMANCE,
-        StartupScreen::Repair => crate::screen::REPAIR,
-        StartupScreen::Profiles => crate::screen::PROFILES,
-        StartupScreen::Activity => crate::screen::ACTIVITY,
+        StartupScreen::Browse => Screen::Browse,
+        StartupScreen::Installed => Screen::Installed,
+        StartupScreen::Crosshair => Screen::Crosshair,
+        StartupScreen::Complock => Screen::Complock,
+        StartupScreen::Performance => Screen::Performance,
+        StartupScreen::Repair => Screen::Repair,
+        StartupScreen::Profiles => Screen::Profiles,
+        StartupScreen::Activity => Screen::Activity,
     }
 }
 
@@ -163,21 +162,17 @@ impl Settings {
             return;
         };
         let weak = self.weak.clone();
-        let started = crate::spawn_worker(
+        let started = self.writer.spawn_save(
             "shiv-save-settings",
             move || settings::save_to(&path, &snapshot).map_err(|e| e.to_string()),
-            move |result| {
-                if let Err(text) = result.and_then(|r| r) {
-                    let _ = weak.upgrade_in_event_loop(move |_| {
-                        with_settings(|s| {
-                            s.with_ui(|ui| {
-                                ui.set_banner_text(
-                                    format!("Could not save settings: {text}").into(),
-                                );
-                            });
+            move |text| {
+                let _ = weak.upgrade_in_event_loop(move |_| {
+                    with_settings(|s| {
+                        s.with_ui(|ui| {
+                            ui.set_banner_text(format!("Could not save settings: {text}").into());
                         });
                     });
-                }
+                });
             },
         );
         if !started {
@@ -324,26 +319,21 @@ impl Settings {
         let Some(url) = site.profile_url(account_id) else {
             return;
         };
-        if !link::is_web_link(&url) {
-            return;
-        }
-        let opener = self.deps.opener.clone();
         let weak = self.weak.clone();
-        let started = crate::spawn_worker(
+        let started = crate::spawn_open_link(
             "shiv-tracker-link",
-            move || opener(&url),
-            move |result| {
-                if let Err(text) = result.and_then(|r| r) {
-                    let _ = weak.upgrade_in_event_loop(move |_| {
-                        with_settings(|s| {
-                            s.with_ui(|ui| {
-                                ui.set_banner_text(
-                                    format!("Could not open tracker link: {text}").into(),
-                                );
-                            });
+            url,
+            self.deps.opener.clone(),
+            move |text| {
+                let _ = weak.upgrade_in_event_loop(move |_| {
+                    with_settings(|s| {
+                        s.with_ui(|ui| {
+                            ui.set_banner_text(
+                                format!("Could not open tracker link: {text}").into(),
+                            );
                         });
                     });
-                }
+                });
             },
         );
         if !started {

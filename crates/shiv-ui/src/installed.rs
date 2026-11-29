@@ -740,8 +740,8 @@ struct Loaded {
     facts: Vec<Facts>,
 }
 
-/// `addons::list` runs first: `sidecar::group` swallows an unreadable folder
-/// and would show an empty list instead of an error.
+/// Worker body: `addons::list` runs first: `sidecar::group` swallows an unreadable
+/// folder and would show an empty list instead of an error.
 fn load(deps: &Deps) -> Result<Loaded, String> {
     let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     addons::list(&paths.addons).map_err(|e| format!("The addons folder could not be read. {e}"))?;
@@ -1314,7 +1314,7 @@ fn wire_callbacks(app: &App, state: &InstalledState<'_>) {
     state.on_restore(|id| with_installed(|i| i.open_restore(id.as_str())));
     state.on_open_detail(|id| {
         with_installed(|i| {
-            if !crate::browse::show_detail_from(id.as_str(), 1) {
+            if !crate::browse::show_detail_from(id.as_str(), crate::Screen::Installed) {
                 i.with_state(|s| {
                     s.set_banner_text(
                         "This mod is not in the catalog, so it has no detail page.".into(),
@@ -2463,7 +2463,7 @@ impl Installed {
     /// Open the catalog page of the GameBanana submission `remote_id` from
     /// the Installed screen. The refusal names why nothing opened.
     fn try_open_submission(&self, remote_id: &str, audio: bool) -> Result<(), String> {
-        if crate::browse::show_detail_for_submission(remote_id, audio, 1) {
+        if crate::browse::show_detail_for_submission(remote_id, audio, crate::Screen::Installed) {
             self.with_app(|app| app.global::<LocalInstallState>().set_open(false));
             return Ok(());
         }
@@ -3010,8 +3010,8 @@ impl Installed {
             return;
         };
         app.global::<DropState>().set_hover(false);
-        if app.get_screen() != crate::screen::INSTALLED {
-            app.set_screen(crate::screen::INSTALLED);
+        if app.get_screen() != crate::Screen::Installed {
+            app.set_screen(crate::Screen::Installed);
         }
         let (files, skipped): (Vec<PathBuf>, Vec<PathBuf>) =
             paths.into_iter().partition(|p| p.is_file());

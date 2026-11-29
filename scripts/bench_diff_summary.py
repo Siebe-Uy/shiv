@@ -65,39 +65,48 @@ def parse_change_pct(point):
 
 def parse_bench_log(paths):
     benches = {}
+    for path in paths:
+        single = _parse_single_log(path)
+        if not single:
+            raise ValueError(f"bench_diff_summary: no bench records in {path}")
+        benches.update(single)
+    return benches
+
+
+def _parse_single_log(path):
+    benches = {}
     pending_name = None
     current = None
-    for path in paths:
-        with open(path, encoding="utf-8", errors="replace") as log:
-            for raw_line in log:
-                line = visible(raw_line)
-                absolute = ABSOLUTE_TIME_LINE.match(line)
-                if absolute and "%" not in absolute.group(2):
-                    name = absolute.group(1) or pending_name
-                    if name:
-                        benches.setdefault(
-                            name, {"time": None, "thrpt": None, "change": None, "verdict": None}
-                        )
-                        benches[name]["time"] = midpoint(absolute.group(2))
-                        current = name
-                    pending_name = None
-                    continue
-                change = CHANGE_LINE.match(line)
-                if change and current:
-                    point = midpoint(change.group(1))
-                    if point:
-                        benches[current]["change"] = parse_change_pct(point)
-                    continue
-                throughput = THROUGHPUT_LINE.match(line)
-                if throughput and current and "%" not in throughput.group(1):
-                    benches[current]["thrpt"] = midpoint(throughput.group(1))
-                    continue
-                verdict = VERDICT_LINE.match(line)
-                if verdict and current:
-                    benches[current]["verdict"] = verdict.group(1)
-                    continue
-                if STANDALONE_NAME_LINE.match(line):
-                    pending_name = line
+    with open(path, encoding="utf-8", errors="replace") as log:
+        for raw_line in log:
+            line = visible(raw_line)
+            absolute = ABSOLUTE_TIME_LINE.match(line)
+            if absolute and "%" not in absolute.group(2):
+                name = absolute.group(1) or pending_name
+                if name:
+                    benches.setdefault(
+                        name, {"time": None, "thrpt": None, "change": None, "verdict": None}
+                    )
+                    benches[name]["time"] = midpoint(absolute.group(2))
+                    current = name
+                pending_name = None
+                continue
+            change = CHANGE_LINE.match(line)
+            if change and current:
+                point = midpoint(change.group(1))
+                if point:
+                    benches[current]["change"] = parse_change_pct(point)
+                continue
+            throughput = THROUGHPUT_LINE.match(line)
+            if throughput and current and "%" not in throughput.group(1):
+                benches[current]["thrpt"] = midpoint(throughput.group(1))
+                continue
+            verdict = VERDICT_LINE.match(line)
+            if verdict and current:
+                benches[current]["verdict"] = verdict.group(1)
+                continue
+            if STANDALONE_NAME_LINE.match(line):
+                pending_name = line
     return benches
 
 
@@ -153,13 +162,18 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    base = parse_bench_log(args.base)
-    candidate = parse_bench_log(args.candidate)
-    if not base:
-        print("bench_diff_summary: no bench records in the base logs", file=sys.stderr)
+    try:
+        base = parse_bench_log(args.base)
+        candidate = parse_bench_log(args.candidate)
+    except ValueError as err:
+        print(err, file=sys.stderr)
         return 2
-    if not candidate:
-        print("bench_diff_summary: no bench records in the candidate logs", file=sys.stderr)
+    missing = sorted(set(base) - set(candidate))
+    if missing:
+        print(
+            f"bench_diff_summary: candidate logs missing base benches: {', '.join(missing)}",
+            file=sys.stderr,
+        )
         return 2
     report = render_table(base, candidate, args.base_ref, args.head_ref)
     print(report)
