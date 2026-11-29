@@ -28,6 +28,7 @@ class CheckDepBudgetTests(unittest.TestCase):
         lines = [
             "shiv-ui v0.9.0 (/repo/crates/shiv-ui)",
             "image v0.25.10 jpeg,png,webp (*)",
+            "image v0.25.10 jpeg,png,webp \x1b[33m\x1b[2m(*)\x1b[39m\x1b[22m",
         ]
         self.assertEqual(cdb.check_tree_lines(lines), [])
 

@@ -28,6 +28,7 @@ FORBIDDEN_CRATES = frozenset(
     }
 )
 ALLOWED_IMAGE_FEATURES = frozenset({"jpeg", "png", "webp"})
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 PACKAGE_LINE = re.compile(r"^([^\s]+)\s+v[^\s]+(?:\s+\([^)]+\))?(?:\s+(.*))?$")
 
 
@@ -35,7 +36,7 @@ def check_tree_lines(lines: list[str]) -> list[str]:
     seen_packages = 0
     problems: list[str] = []
     for raw in lines:
-        line = raw.strip()
+        line = ANSI_ESCAPE.sub("", raw).strip()
         if line.endswith(" (*)"):
             line = line[:-4].strip()
         if not line:
@@ -66,6 +67,8 @@ def run_cargo_tree(repo_root: Path) -> list[str]:
             "cargo",
             "tree",
             "--locked",
+            "--color",
+            "never",
             "-p",
             "shiv-ui",
             "--edges",
