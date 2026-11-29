@@ -91,6 +91,34 @@ impl Parser<'_> {
         Ok(token)
     }
 
+    fn skip_array(&mut self, depth: usize) -> Result<(), Invalid> {
+        if depth > 32 {
+            return Err(Invalid);
+        }
+        loop {
+            let mut tok = self.token()?;
+            match &self.source[tok.clone()] {
+                "]" => return Ok(()),
+                "," => {}
+                "{" => {
+                    self.object(depth + 1)?;
+                }
+                "[" => self.skip_array(depth + 1)?,
+                "}" | "=" => return Err(Invalid),
+                raw => {
+                    if raw.ends_with(':') {
+                        let next = self.token()?;
+                        if !self.source[next.clone()].starts_with('"') {
+                            return Err(Invalid);
+                        }
+                        tok.end = next.end;
+                        let _ = tok;
+                    }
+                }
+            }
+        }
+    }
+
     fn object(&mut self, depth: usize) -> Result<Vec<Field>, Invalid> {
         if depth > 32 {
             return Err(Invalid);
@@ -101,6 +129,9 @@ impl Parser<'_> {
             let raw_key = &self.source[key.clone()];
             if raw_key == "}" {
                 return Ok(fields);
+            }
+            if raw_key == "," {
+                continue;
             }
             let name = if raw_key.starts_with('"') {
                 serde_json::from_str::<String>(raw_key).map_err(|_| Invalid)?
@@ -123,8 +154,22 @@ impl Parser<'_> {
                     value.end = self.position;
                     Some(children)
                 }
-                "}" | "=" | "[" | "]" | "," => return Err(Invalid),
-                _ => None,
+                "[" => {
+                    self.skip_array(depth + 1)?;
+                    value.end = self.position;
+                    Some(Vec::new())
+                }
+                "}" | "=" | "]" | "," => return Err(Invalid),
+                raw => {
+                    if raw.ends_with(':') {
+                        let next = self.token()?;
+                        if !self.source[next.clone()].starts_with('"') {
+                            return Err(Invalid);
+                        }
+                        value.end = next.end;
+                    }
+                    None
+                }
             };
             fields.push(Field {
                 name,
@@ -266,5 +311,26 @@ mod tests {
         let nested = EMPTY_SETTINGS.replace("base = {}", "base = { crosshair_x = { a = 1 } }");
         let s = HeroSettings::parse(&nested).unwrap();
         assert!(s.get("crosshair_x").is_err());
+    }
+
+    #[test]
+    fn preserves_arrays_and_typed_values_on_update() {
+        let src = EMPTY_SETTINGS.replace(
+            "base = {}",
+            "base = {\n\t\texample_arr = [ 1, 2, \"a\", { x = 1 }, ]\n\t\tpreview_mat = resource:\"materials/hud/x.vmat\"\n\t\tcrosshair_pip_gap = \"1\"\n\t}",
+        );
+        let parsed = HeroSettings::parse(&src).unwrap();
+        assert_eq!(parsed.get("crosshair_pip_gap").unwrap(), Some("\"1\""));
+        assert_eq!(
+            parsed.get("preview_mat").unwrap(),
+            Some("resource:\"materials/hud/x.vmat\"")
+        );
+        assert!(parsed.get("example_arr").is_err());
+
+        let changes = BTreeMap::from([("crosshair_pip_gap".to_string(), "\"4\"".to_string())]);
+        let updated = parsed.update(&changes).unwrap();
+        assert!(updated.contains("example_arr = [ 1, 2, \"a\", { x = 1 }, ]"));
+        assert!(updated.contains("preview_mat = resource:\"materials/hud/x.vmat\""));
+        assert!(updated.contains("crosshair_pip_gap = \"4\""));
     }
 }

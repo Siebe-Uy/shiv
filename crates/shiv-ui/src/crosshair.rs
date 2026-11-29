@@ -34,12 +34,23 @@ pub(crate) struct Deps {
     pub user_dir: UserDir,
 }
 
+/// Worker body: resolve the active or overridden Steam user folder for Deadlock.
+fn resolve_user_dir() -> Result<PathBuf, CrosshairError> {
+    let steam = crosshair::locate_steam()?;
+    let override_id = shiv_core::settings::load()
+        .tracker
+        .player_id_override
+        .as_deref()
+        .and_then(shiv_core::steam_user::parse_account_id);
+    crosshair::user_dir_for(&steam, override_id)
+}
+
 impl Deps {
     fn system() -> Self {
         Deps {
             locate: Arc::new(crate::locate_game),
-            running: Arc::new(shiv_core::game::running_here),
-            user_dir: Arc::new(|| crosshair::user_dir(&crosshair::locate_steam()?)),
+            running: Arc::new(crate::game_running_here),
+            user_dir: Arc::new(resolve_user_dir),
         }
     }
 }
@@ -172,17 +183,41 @@ pub(crate) fn error_text(e: &CrosshairError) -> String {
     }
 }
 
-type Loaded = Result<(Option<CrosshairConfig>, bool), String>;
+struct LoadedState {
+    config: Option<CrosshairConfig>,
+    themed_enabled: bool,
+    account_label: String,
+    running: bool,
+}
 
+type Loaded = Result<LoadedState, String>;
+
+fn account_label_from(user_dir: &std::path::Path) -> String {
+    user_dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map_or_else(String::new, |id| format!("Steam account {id}"))
+}
+
+/// Worker body: read the Steam/game hero settings file and game-running status.
 fn load(deps: &Deps) -> Loaded {
     let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     let running = (deps.running)();
     let user_dir = (deps.user_dir)().map_err(|e| error_text(&e))?;
-    crosshair::load(&paths, &user_dir)
-        .map(|c| (c, running))
+    let account_label = account_label_from(&user_dir);
+    crosshair::load_state(&paths, &user_dir)
+        .map(|s| LoadedState {
+            config: s.config,
+            themed_enabled: s.themed_enabled,
+            account_label,
+            running,
+        })
         .map_err(|e| error_text(&e))
 }
 
+/// Worker body: verify game is closed and write crosshair to Steam & game settings.
 /// `Err((text, game_running))`.
 fn write(deps: &Deps, c: &CrosshairConfig) -> Result<(), (String, bool)> {
     let paths = (deps.locate)().map_err(|e| (game_error_text(&e), false))?;
@@ -197,9 +232,9 @@ struct Crosshair {
     weak: Weak<App>,
     deps: Deps,
     config: Cell<CrosshairConfig>,
+    saved: Cell<Option<CrosshairConfig>>,
     origin: Cell<Origin>,
-    /// Edited since the last load or apply.
-    dirty: Cell<bool>,
+    loaded_once: Cell<bool>,
     /// Bumped by every edit, so a load that finishes after one is ignored.
     edits: Cell<u64>,
 }
@@ -214,8 +249,9 @@ pub(crate) fn attach_with(app: &App, deps: Deps) {
         weak: app.as_weak(),
         deps,
         config: Cell::new(CrosshairConfig::default()),
+        saved: Cell::new(None),
         origin: Cell::new(Origin::Unknown),
-        dirty: Cell::new(false),
+        loaded_once: Cell::new(false),
         edits: Cell::new(0),
     });
     CROSSHAIR.with(|c| *c.borrow_mut() = Some(controller.clone()));
@@ -254,7 +290,21 @@ pub(crate) fn attach_with(app: &App, deps: Deps) {
     controller.publish();
 }
 
+/// Reload Crosshair settings when account override or game path changes in Settings,
+/// unless there are unapplied edits.
+pub(crate) fn reload() {
+    with_crosshair(|c| {
+        if c.loaded_once.get() && !c.is_dirty() {
+            c.load();
+        }
+    });
+}
+
 impl Crosshair {
+    fn is_dirty(&self) -> bool {
+        self.config.get() != self.saved.get().unwrap_or_default()
+    }
+
     fn with_state(&self, f: impl FnOnce(&CrosshairState<'_>)) {
         if let Some(app) = self.weak.upgrade() {
             f(&app.global::<CrosshairState>());
@@ -270,7 +320,7 @@ impl Crosshair {
     /// Push the config, its commands and the status line to the screen.
     fn publish(&self) {
         let c = self.config.get();
-        let status = status_text(self.origin.get(), self.dirty.get());
+        let status = status_text(self.origin.get(), self.is_dirty());
         self.with_state(|s| {
             s.set_values(view(&c));
             s.set_commands(crosshair::to_commands(&c).into());
@@ -285,11 +335,10 @@ impl Crosshair {
         }
         self.edits.set(self.edits.get() + 1);
         self.config.set(next);
-        self.dirty.set(true);
         self.publish();
     }
 
-    /// Read the settings, unless there are unapplied edits to keep.
+    /// Read the settings, keeping any unapplied edits when the read completes.
     fn load(&self) {
         let skip = self.weak.upgrade().is_none_or(|a| {
             let s = a.global::<CrosshairState>();
@@ -298,6 +347,7 @@ impl Crosshair {
         if skip {
             return;
         }
+        self.loaded_once.set(true);
         self.with_state(|s| s.set_loading(true));
         let edits = self.edits.get();
         let deps = self.deps.clone();
@@ -320,22 +370,32 @@ impl Crosshair {
     fn loaded(&self, edits: u64, result: Loaded) {
         self.with_state(|s| s.set_loading(false));
         match result {
-            Ok((saved, running)) => {
-                self.with_state(|s| s.set_game_running(running));
+            Ok(state) => {
+                self.with_state(|s| {
+                    s.set_game_running(state.running);
+                    s.set_themed_warning(state.themed_enabled);
+                    s.set_account_label(state.account_label.into());
+                });
                 // Keep what the user is editing: only an untouched screen
                 // takes the file's crosshair.
-                if !self.dirty.get() && edits == self.edits.get() {
-                    if let Some(c) = saved {
+                if !self.is_dirty() && edits == self.edits.get() {
+                    if let Some(c) = state.config {
                         self.config.set(c);
+                        self.saved.set(Some(c));
                         self.origin.set(Origin::Saved);
                     } else {
                         self.config.set(CrosshairConfig::default());
+                        self.saved.set(None);
                         self.origin.set(Origin::NoneSaved);
                     }
                 }
             }
             Err(text) => {
                 self.origin.set(Origin::Unknown);
+                self.with_state(|s| {
+                    s.set_themed_warning(false);
+                    s.set_account_label(slint::SharedString::new());
+                });
                 self.show_result("Couldn't read your crosshair settings", &text, true);
             }
         }
@@ -378,8 +438,11 @@ impl Crosshair {
         match result {
             Ok(()) => {
                 self.origin.set(Origin::Saved);
-                self.dirty.set(self.config.get() != written);
-                self.with_state(|s| s.set_game_running(false));
+                self.saved.set(Some(written));
+                self.with_state(|s| {
+                    s.set_game_running(false);
+                    s.set_themed_warning(false);
+                });
                 self.show_result(
                     "Crosshair applied",
                     "Saved to your Steam crosshair settings. Deadlock uses it the next time \

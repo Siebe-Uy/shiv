@@ -40,6 +40,12 @@ export global CrosshairState {
     in property <bool> game-running;
     // Line under the title: where the shown crosshair came from.
     in property <string> status;
+    // Resolved Steam account label when available.
+    in property <string> account-label;
+    // True when `crosshair_themed` is currently enabled in Steam settings.
+    in property <bool> themed-warning: false;
+    // Preview backdrop toggle, persisted across tab switches.
+    in-out property <bool> light-backdrop: false;
     // Outcome of the last apply; "" when none.
     in property <string> result-title;
     in property <string> result-detail;
@@ -199,16 +205,22 @@ component SwitchRow inherits HorizontalLayout {
 component Swatch inherits Rectangle {
     in property <color> tint;
     in property <bool> selected;
+    in property <bool> disabled: false;
     in property <string> label;
     callback clicked;
     accessible-role: button;
     accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
+    accessible-action-default => {
+        if (!root.disabled) {
+            root.clicked();
+        }
+    }
     width: 24px;
     height: 24px;
     border-radius: Theme.radius;
     border-width: root.selected ? 2px : 1px;
-    border-color: root.selected ? Theme.accent : (ta.has-hover ? Theme.border-strong : Theme.border);
+    border-color: root.selected ? Theme.accent : (ta.has-hover && !root.disabled ? Theme.border-strong : Theme.border);
+    opacity: root.disabled ? 0.5 : 1.0;
     Rectangle {
         x: 4px;
         y: 4px;
@@ -218,7 +230,8 @@ component Swatch inherits Rectangle {
         background: root.tint;
     }
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: !root.disabled;
+        mouse-cursor: root.disabled ? default : pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -227,7 +240,7 @@ export component CrosshairPage inherits Rectangle {
     background: Theme.bg;
     property <CrosshairValues> v: CrosshairState.values;
     property <bool> locked: CrosshairState.busy;
-    property <bool> light-backdrop: false;
+    property <string> copied-commands: "";
 
     VerticalLayout {
         padding: Theme.s3;
@@ -288,6 +301,24 @@ export component CrosshairPage inherits Rectangle {
             }
         }
 
+        if CrosshairState.themed-warning: Rectangle {
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.accent;
+            background: Theme.raised;
+            HorizontalLayout {
+                padding: Theme.s1;
+                padding-left: Theme.s2;
+                padding-right: Theme.s2;
+                Text {
+                    text: "Themed Crosshair is currently enabled in your Steam settings. Apply crosshair to turn it off so your custom crosshair shows in game.";
+                    color: Theme.text;
+                    font-size: Theme.text-md;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
         if CrosshairState.result-title != "": Rectangle {
             border-radius: Theme.radius;
             border-width: 1px;
@@ -337,7 +368,7 @@ export component CrosshairPage inherits Rectangle {
                     border-radius: Theme.radius-md;
                     border-width: 1px;
                     border-color: Theme.border;
-                    background: root.light-backdrop ? Theme.text : Theme.bg-sunken;
+                    background: CrosshairState.light-backdrop ? Theme.text : Theme.bg-sunken;
                     clip: true;
 
                     preview := CrosshairPreview {
@@ -354,7 +385,7 @@ export component CrosshairPage inherits Rectangle {
                         y: parent.height - self.height - Theme.s1;
                         width: parent.width - 2 * Theme.s2;
                         text: "Shown " + preview.zoom + " times larger than in game, default hero";
-                        color: root.light-backdrop ? Theme.bg : Theme.text-muted;
+                        color: CrosshairState.light-backdrop ? Theme.bg : Theme.text-muted;
                         font-size: Theme.text-sm;
                         overflow: elide;
                     }
@@ -362,18 +393,54 @@ export component CrosshairPage inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: Theme.s2;
-                    Rectangle { horizontal-stretch: 1; }
+                    if CrosshairState.account-label != "": Text {
+                        text: CrosshairState.account-label;
+                        color: Theme.text-faint;
+                        font-size: Theme.text-sm;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if CrosshairState.account-label == "": Rectangle { horizontal-stretch: 1; }
                     TextButton {
-                        text: root.light-backdrop ? "Dark backdrop" : "Light backdrop";
-                        clicked => { root.light-backdrop = !root.light-backdrop; }
+                        text: CrosshairState.light-backdrop ? "Dark backdrop" : "Light backdrop";
+                        clicked => { CrosshairState.light-backdrop = !CrosshairState.light-backdrop; }
                     }
                 }
 
-                Text {
-                    text: CrosshairState.commands;
-                    color: Theme.text-faint;
-                    font-size: Theme.text-sm;
-                    wrap: word-wrap;
+                Rectangle {
+                    height: Theme.control-h;
+                    border-radius: Theme.radius;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.raised;
+
+                    HorizontalLayout {
+                        padding-left: Theme.s2;
+                        padding-right: 4px;
+                        spacing: Theme.s1;
+                        commands-input := TextInput {
+                            read-only: true;
+                            single-line: true;
+                            text: CrosshairState.commands;
+                            color: Theme.text-muted;
+                            font-size: Theme.text-sm;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            selection-background-color: Theme.accent.with-alpha(0.35);
+                            selection-foreground-color: Theme.text;
+                            accessible-label: "Crosshair console commands";
+                        }
+                        TextButton {
+                            text: root.copied-commands == CrosshairState.commands && CrosshairState.commands != ""
+                                ? "Copied" : "Copy";
+                            clicked => {
+                                commands-input.select-all();
+                                commands-input.copy();
+                                root.copied-commands = CrosshairState.commands;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -410,6 +477,7 @@ export component CrosshairPage inherits Rectangle {
                                 tint: c;
                                 label: "Preset colour " + (i + 1);
                                 selected: c == root.v.color;
+                                disabled: root.locked;
                                 clicked => { CrosshairState.pick-preset(i); }
                             }
                         }

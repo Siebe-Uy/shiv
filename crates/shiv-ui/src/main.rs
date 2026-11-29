@@ -3160,7 +3160,7 @@ mod tests {
             &lst,
             core::EMPTY_SETTINGS.replace(
                 "base = {}",
-                "base = { mouse_sens = \"1.5\" crosshair_pip_gap = \"5\" }",
+                "base = { crosshair_themed = \"true\" mouse_sens = \"1.5\" crosshair_pip_gap = \"5\" }",
             ),
         )
         .expect("hero settings");
@@ -3223,6 +3223,8 @@ mod tests {
             state.get_status().as_str(),
             "Same as the crosshair in your Steam settings"
         );
+        assert_eq!(state.get_account_label().as_str(), "Steam account 42");
+        assert!(state.get_themed_warning());
 
         // A slider step (through its accessibility action, like a keyboard
         // or screen reader would) updates the preview's values at once.
@@ -3233,6 +3235,14 @@ mod tests {
             .find(slider)
             .expect("gap slider");
         assert_eq!(gap.accessible_value().as_deref(), Some("5"));
+        gap.invoke_accessible_increment_action();
+        assert_eq!(state.get_status().as_str(), "Changes not applied yet");
+        // Reverting back to the saved value clears the dirty status cleanly.
+        gap.invoke_accessible_decrement_action();
+        assert_eq!(
+            state.get_status().as_str(),
+            "Same as the crosshair in your Steam settings"
+        );
         gap.invoke_accessible_increment_action();
         let v = state.get_values();
         assert_eq!(v.pip_gap, 6.0);
@@ -3310,6 +3320,7 @@ mod tests {
             state.get_status().as_str(),
             "Same as the crosshair in your Steam settings"
         );
+        assert!(!state.get_themed_warning());
         let text = std::fs::read_to_string(&lst).expect("read");
         assert!(text.contains("mouse_sens = \"1.5\""), "{text}");
         assert!(text.contains("crosshair_pip_gap = \"6\""), "{text}");

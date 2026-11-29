@@ -15,16 +15,17 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
-
-use kv_parser::{KeyValuesValue, KvDocument};
 
 use crate::game::GamePaths;
 use crate::hero_settings::HeroSettings;
 
 pub use crate::hero_settings::EMPTY_SETTINGS;
+
+/// Maximum settings or `autoexec.cfg` size Shiv reads into memory (1 MiB).
+const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 
 /// Steam app id of Deadlock: its folder under `userdata/<account>`.
 const DEADLOCK_APP_ID: &str = "1422450";
@@ -231,10 +232,15 @@ fn set<T>(slot: &mut T, value: Option<T>) {
     }
 }
 
-/// The crosshair in a parsed settings file, starting from the defaults for
-/// keys it lacks. `None` when it has no crosshair key at all. Values may be
-/// quoted or bare; an unparsable number keeps the default.
-fn read_crosshair(s: &HeroSettings<'_>) -> Result<Option<CrosshairConfig>, ()> {
+fn set_clamped(slot: &mut f32, value: Option<f32>, (min, max): (f32, f32)) {
+    if let Some(v) = value {
+        *slot = v.clamp(min, max);
+    }
+}
+
+/// The crosshair and `crosshair_themed` flag in a parsed settings file,
+/// starting from the defaults for keys it lacks.
+fn read_crosshair_state(s: &HeroSettings<'_>) -> Result<LoadedCrosshair, ()> {
     let mut c = CrosshairConfig::default();
     let mut found = false;
     for key in settings(&c).keys() {
@@ -242,23 +248,51 @@ fn read_crosshair(s: &HeroSettings<'_>) -> Result<Option<CrosshairConfig>, ()> {
             continue;
         };
         let value = raw.trim_matches('"');
+        if key == "crosshair_themed" {
+            continue;
+        }
         match key.as_str() {
             "crosshair_color_r" => set(&mut c.color.r, channel(value)),
             "crosshair_color_g" => set(&mut c.color.g, channel(value)),
             "crosshair_color_b" => set(&mut c.color.b, channel(value)),
             "crosshair_pip_outline_border" => c.pip_border = truthy(value),
             "crosshair_pip_gap_static" => c.pip_gap_static = truthy(value),
-            "crosshair_pip_opacity" => set(&mut c.pip_opacity, number(value)),
-            "crosshair_pip_width" => set(&mut c.width, number(value)),
-            "crosshair_pip_height" => set(&mut c.height, number(value)),
-            "crosshair_pip_gap" => set(&mut c.gap, number(value)),
-            "crosshair_dot_opacity" => set(&mut c.dot_opacity, number(value)),
-            "crosshair_dot_outline_opacity" => set(&mut c.dot_outline_opacity, number(value)),
+            "crosshair_pip_opacity" => {
+                set_clamped(&mut c.pip_opacity, number(value), OPACITY_RANGE);
+            }
+            "crosshair_pip_width" => set_clamped(&mut c.width, number(value), SIZE_RANGE),
+            "crosshair_pip_height" => set_clamped(&mut c.height, number(value), SIZE_RANGE),
+            "crosshair_pip_gap" => set_clamped(&mut c.gap, number(value), GAP_RANGE),
+            "crosshair_dot_opacity" => {
+                set_clamped(&mut c.dot_opacity, number(value), OPACITY_RANGE);
+            }
+            "crosshair_dot_outline_opacity" => {
+                set_clamped(&mut c.dot_outline_opacity, number(value), OPACITY_RANGE);
+            }
             _ => continue,
         }
         found = true;
     }
-    Ok(found.then_some(c))
+    let themed_enabled = s
+        .get("crosshair_themed")
+        .map_err(|_| ())?
+        .is_some_and(|raw| truthy(raw.trim_matches('"')));
+    Ok(LoadedCrosshair {
+        config: found.then_some(c),
+        themed_enabled,
+    })
+}
+
+#[cfg(test)]
+fn read_crosshair(s: &HeroSettings<'_>) -> Result<Option<CrosshairConfig>, ()> {
+    read_crosshair_state(s).map(|state| state.config)
+}
+
+/// Crosshair state loaded from Steam/game `citadel_hero_settings.lst`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LoadedCrosshair {
+    pub config: Option<CrosshairConfig>,
+    pub themed_enabled: bool,
 }
 
 /// The Steam installation: steamlocate first, then the usual folders.
@@ -282,78 +316,25 @@ fn mtime_secs(path: &Path) -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
-fn kv_text(value: &KeyValuesValue) -> Option<String> {
-    match value {
-        KeyValuesValue::String(s) => Some(s.clone()),
-        KeyValuesValue::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-/// One remembered account from `config/loginusers.vdf`.
-struct Remembered {
-    account_id: u32,
-    most_recent: bool,
-    auto_login: bool,
-    timestamp: u64,
-}
-
-fn remembered_accounts(steam: &Path) -> Vec<Remembered> {
-    let Ok(text) = fs::read_to_string(steam.join("config").join("loginusers.vdf")) else {
-        return Vec::new();
-    };
-    let mut doc = KvDocument::new();
-    if doc.load_from_string(&text).is_err() {
-        return Vec::new();
-    }
-    let users = doc.get_data().iter().find_map(|(key, value)| match value {
-        KeyValuesValue::Object(users) if key.eq_ignore_ascii_case("users") => Some(users),
-        _ => None,
-    });
-    let Some(users) = users else {
-        return Vec::new();
-    };
-    users
-        .iter()
-        .filter_map(|(id, user)| {
-            let steam_id64: u64 = id.parse().ok()?;
-            let KeyValuesValue::Object(fields) = user else {
-                return None;
-            };
-            let field = |name: &str| {
-                fields
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                    .and_then(|(_, v)| kv_text(v))
-            };
-            Some(Remembered {
-                // The low 32 bits of a SteamID64 are the account id.
-                account_id: u32::try_from(steam_id64 & 0xFFFF_FFFF).ok()?,
-                most_recent: field("MostRecent").as_deref() == Some("1"),
-                auto_login: field("AutoLogin").as_deref() == Some("1"),
-                timestamp: field("Timestamp").and_then(|t| t.parse().ok()).unwrap_or(0),
-            })
-        })
-        .collect()
-}
-
-/// `userdata/<account>/1422450` for the account signed in to Steam, chosen
-/// like the old app's `steam_user::rank_accounts`: among the accounts in
-/// `loginusers.vdf`, the one Steam touched last (the newer of its
-/// `localconfig.vdf` mtime and its login timestamp), then the `MostRecent`
-/// and `AutoLogin` flags, then having Deadlock data, then the lowest id.
+/// `userdata/<account>/1422450` for the active or overridden account.
 ///
-/// When `loginusers.vdf` is missing or lists nobody, the account whose
-/// Deadlock settings file changed last is used.
+/// When `account_id_override` is `Some(id)` (non-zero), that account folder is
+/// selected directly; otherwise accounts in `loginusers.vdf` (and `userdata/`
+/// as fallback) are ranked by recency and flags.
 ///
 /// # Errors
 ///
-/// [`CrosshairError::NoSteamAccount`] when `userdata` holds no account with
-/// a Deadlock settings file.
-pub fn user_dir(steam: &Path) -> Result<PathBuf, CrosshairError> {
+/// [`CrosshairError::NoSteamAccount`] when no account can be resolved.
+pub fn user_dir_for(
+    steam: &Path,
+    account_id_override: Option<u32>,
+) -> Result<PathBuf, CrosshairError> {
     let userdata = steam.join("userdata");
     let app_dir = |id: u32| userdata.join(id.to_string()).join(DEADLOCK_APP_ID);
-    let ranked = remembered_accounts(steam)
+    if let Some(id) = account_id_override.filter(|&id| id > 0) {
+        return Ok(app_dir(id));
+    }
+    let ranked = crate::steam_user::read_loginusers_in(steam)
         .into_iter()
         .map(|a| {
             let session = mtime_secs(
@@ -392,6 +373,17 @@ pub fn user_dir(steam: &Path) -> Result<PathBuf, CrosshairError> {
         })
         .map(app_dir)
         .ok_or(CrosshairError::NoSteamAccount)
+}
+
+/// `userdata/<account>/1422450` for the account signed in to Steam, chosen
+/// like the old app's `steam_user::rank_accounts`.
+///
+/// # Errors
+///
+/// [`CrosshairError::NoSteamAccount`] when `userdata` holds no account with
+/// a Deadlock settings file.
+pub fn user_dir(steam: &Path) -> Result<PathBuf, CrosshairError> {
+    user_dir_for(steam, None)
 }
 
 /// The settings file in a `userdata/<account>/1422450` folder.
@@ -435,16 +427,24 @@ fn resolve(path: &Path) -> Result<PathBuf, CrosshairError> {
     }
 }
 
-/// Read `path`; a missing file is `None`. Non-UTF-8 content is refused so a
-/// rewrite can never mangle it.
+/// Read `path` (capped at 1 MiB); a missing file is `None`. Non-UTF-8 content
+/// is refused so a rewrite can never mangle it.
 fn read_text(path: &Path) -> Result<Option<String>, CrosshairError> {
-    match fs::read(path) {
-        Ok(bytes) => String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| CrosshairError::NotText(path.to_path_buf())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io_err("read", path)(e)),
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_err("read", path)(e)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_SETTINGS_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_err("read", path))?;
+    if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+        return Err(CrosshairError::InvalidSettings(path.to_path_buf()));
     }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| CrosshairError::NotText(path.to_path_buf()))
 }
 
 /// Write `contents` to `path` through a temp file in the same folder, so the
@@ -469,6 +469,24 @@ fn read_settings(path: &Path) -> Result<(Option<String>, String), CrosshairError
     Ok((original, text))
 }
 
+/// Load crosshair configuration and `crosshair_themed` flag from the
+/// signed-in account's settings (`user_dir`), or the game's copy as fallback.
+///
+/// # Errors
+///
+/// As [`load`].
+pub fn load_state(paths: &GamePaths, user_dir: &Path) -> Result<LoadedCrosshair, CrosshairError> {
+    let mut path = resolve(&user_settings_path(user_dir))?;
+    if !path.exists() {
+        path = resolve(&game_settings_path(paths))?;
+    }
+    let (_, text) = read_settings(&path)?;
+    HeroSettings::parse(&text)
+        .ok()
+        .and_then(|s| read_crosshair_state(&s).ok())
+        .ok_or(CrosshairError::InvalidSettings(path))
+}
+
 /// The crosshair in the signed-in account's settings (`user_dir` is its
 /// `userdata/<account>/1422450`), or in the game's copy when Steam has none.
 /// `None` when the file has no crosshair keys.
@@ -479,15 +497,7 @@ fn read_settings(path: &Path) -> Result<(Option<String>, String), CrosshairError
 /// the file exists but cannot be read as a crosshair settings file,
 /// [`CrosshairError::Io`] when it cannot be read at all.
 pub fn load(paths: &GamePaths, user_dir: &Path) -> Result<Option<CrosshairConfig>, CrosshairError> {
-    let mut path = resolve(&user_settings_path(user_dir))?;
-    if !path.exists() {
-        path = resolve(&game_settings_path(paths))?;
-    }
-    let (_, text) = read_settings(&path)?;
-    HeroSettings::parse(&text)
-        .ok()
-        .and_then(|s| read_crosshair(&s).ok())
-        .ok_or(CrosshairError::InvalidSettings(path))
+    load_state(paths, user_dir).map(|state| state.config)
 }
 
 /// One file `apply` rewrites.
@@ -703,5 +713,38 @@ mod tests {
             strip_autoexec_blocks(&bom).as_deref(),
             Some("\u{feff}mine\n")
         );
+    }
+
+    #[test]
+    fn clamps_out_of_range_floats_detects_themed_and_caps_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = GamePaths::from_root(dir.path().join("Deadlock"));
+        let steam = dir.path().join("Steam");
+        let user_dir = user_dir_for(&steam, Some(9876)).unwrap();
+        assert_eq!(user_dir, steam.join("userdata/9876/1422450"));
+
+        let lst = user_settings_path(&user_dir);
+        fs::create_dir_all(lst.parent().unwrap()).unwrap();
+        fs::write(
+            &lst,
+            EMPTY_SETTINGS.replace(
+                "base = {}",
+                "base = { crosshair_themed = \"true\" crosshair_pip_opacity = \"5.0\" crosshair_pip_gap = \"-99\" crosshair_pip_width = \"999\" }",
+            ),
+        )
+        .unwrap();
+
+        let state = load_state(&paths, &user_dir).unwrap();
+        assert!(state.themed_enabled);
+        let cfg = state.config.unwrap();
+        assert_eq!(cfg.pip_opacity, 1.0);
+        assert_eq!(cfg.gap, -20.0);
+        assert_eq!(cfg.width, 100.0);
+
+        fs::write(&lst, vec![b'a'; (MAX_SETTINGS_BYTES + 10) as usize]).unwrap();
+        assert!(matches!(
+            load(&paths, &user_dir),
+            Err(CrosshairError::InvalidSettings(_))
+        ));
     }
 }

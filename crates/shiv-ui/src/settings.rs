@@ -375,6 +375,7 @@ impl Settings {
                 crate::launch::refresh();
                 crate::installed::reload();
                 crate::repair::reload();
+                crate::crosshair::reload();
                 self.with_ui(|ui| {
                     ui.set_game_path_error("".into());
                     ui.set_game_path_input(normalized.into());
@@ -398,6 +399,7 @@ impl Settings {
         crate::launch::refresh();
         crate::installed::reload();
         crate::repair::reload();
+        crate::crosshair::reload();
         self.with_ui(|ui| {
             ui.set_game_path_error("".into());
             ui.set_game_path_input("".into());
@@ -455,6 +457,7 @@ impl Settings {
         });
         self.sync_ui();
         self.persist(snapshot);
+        crate::crosshair::reload();
     }
 
     fn save_player_id(&self, raw: &str) {
@@ -483,6 +486,7 @@ impl Settings {
         });
         self.sync_ui();
         self.persist(snapshot);
+        crate::crosshair::reload();
     }
 
     fn clear_player_id(&self) {
@@ -497,6 +501,7 @@ impl Settings {
         });
         self.sync_ui();
         self.persist(snapshot);
+        crate::crosshair::reload();
     }
 
     fn toggle_tracker(&self, site_id: &str, visible: bool) {

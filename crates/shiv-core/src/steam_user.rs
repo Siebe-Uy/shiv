@@ -239,21 +239,36 @@ fn find_u64_ci(obj: &KeyValuesObject, key: &str) -> Option<u64> {
     find_string_ci(obj, key).and_then(|v| v.trim().parse::<u64>().ok())
 }
 
+/// Read and parse `config/loginusers.vdf` under `steam_dir` (capped at 1 MiB).
+pub(crate) fn read_loginusers_in(steam_dir: &Path) -> Vec<SteamAccount> {
+    use std::io::Read as _;
+
+    let vdf_path = steam_dir.join("config").join("loginusers.vdf");
+    let Ok(file) = fs::File::open(&vdf_path) else {
+        return Vec::new();
+    };
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_LOGINUSERS_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() as u64 > MAX_LOGINUSERS_BYTES
+    {
+        return Vec::new();
+    }
+    String::from_utf8(buf)
+        .map(|text| parse_loginusers_vdf(&text))
+        .unwrap_or_default()
+}
+
 /// Discover Steam accounts inside a single Steam installation directory.
 /// Reads `config/loginusers.vdf` (size-capped) first, falling back to numeric
 /// `userdata/` subdirectories if `loginusers.vdf` yields no accounts.
 #[must_use]
 pub fn discover_in_steam_dir(steam_dir: &Path) -> Vec<SteamAccount> {
-    let vdf_path = steam_dir.join("config").join("loginusers.vdf");
-    if let Ok(meta) = fs::metadata(&vdf_path)
-        && meta.is_file()
-        && meta.len() <= MAX_LOGINUSERS_BYTES
-        && let Ok(text) = fs::read_to_string(&vdf_path)
-    {
-        let accounts = parse_loginusers_vdf(&text);
-        if !accounts.is_empty() {
-            return accounts;
-        }
+    let accounts = read_loginusers_in(steam_dir);
+    if !accounts.is_empty() {
+        return accounts;
     }
 
     discover_userdata(steam_dir)
