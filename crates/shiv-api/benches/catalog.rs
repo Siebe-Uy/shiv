@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::thread;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use shiv_api::{Client, ModQuery, SortKey, query_indices};
+use shiv_api::{CatalogIndex, Client, ModDto, ModQuery, SortKey, query_indices};
 use std::hint::black_box;
 use tempfile::TempDir;
 use tiny_http::{Header, Response, Server};
@@ -164,6 +164,30 @@ fn catalog_bench(c: &mut Criterion) {
     };
     qgroup.bench_function(BenchmarkId::new("query_indices_sort_name", rows), |b| {
         b.iter(|| black_box(query_indices(&mods, &name_q)));
+    });
+
+    let rich_mods: Vec<ModDto> = mods
+        .iter()
+        .cloned()
+        .map(|mut m| {
+            let padding =
+                "Includes custom sound replacements — shader tweaks ’n particles. ".repeat(24);
+            m.description = Some(format!("<p>{padding}</p>"));
+            m
+        })
+        .collect();
+    let rich_index = CatalogIndex::build(&rich_mods);
+    let rich_miss_q = ModQuery {
+        search: Some("hazeskinmod".into()),
+        sort: SortKey::Newest,
+        ..ModQuery::default()
+    };
+    qgroup.bench_function(
+        BenchmarkId::new("catalog_index_search_nonascii", rows),
+        |b| b.iter(|| black_box(rich_index.query(&rich_mods, &rich_miss_q))),
+    );
+    qgroup.bench_function(BenchmarkId::new("catalog_index_sort_name", rows), |b| {
+        b.iter(|| black_box(rich_index.query(&rich_mods, &name_q)));
     });
     qgroup.finish();
 }

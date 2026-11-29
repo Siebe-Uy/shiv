@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use shiv_api::{ApiError, Client, DownloadFile, ModDto, ModQuery, SortKey, query_indices};
+use shiv_api::{ApiError, CatalogIndex, Client, DownloadFile, ModDto, ModQuery, SortKey};
 use shiv_core::game::{GameError, GamePaths};
 use shiv_core::install::{self, InstallError, ModMeta};
 use shiv_core::sidecar;
@@ -368,13 +368,17 @@ pub(crate) fn game_error_text(e: &GameError) -> String {
 /// Distinct categories, most common first (ties alphabetical).
 /// Distinct heroes in the catalog, A to Z.
 fn heroes(mods: &[ModDto]) -> Vec<String> {
-    let mut list: Vec<String> = mods
-        .iter()
-        .filter_map(|m| m.hero.as_deref().map(str::trim).filter(|h| !h.is_empty()))
-        .map(str::to_owned)
-        .collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut list: Vec<String> = Vec::new();
+    for m in mods {
+        let Some(hero) = m.hero.as_deref().map(str::trim).filter(|h| !h.is_empty()) else {
+            continue;
+        };
+        if seen.insert(hero.to_lowercase()) {
+            list.push(hero.to_owned());
+        }
+    }
     list.sort_by_key(|h| h.to_lowercase());
-    list.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     list
 }
 
@@ -561,28 +565,38 @@ struct RegistryInstall {
     artifact: shiv_api::NativeArtifact,
 }
 
+fn format_byline(author: Option<&str>, category: Option<&str>) -> SharedString {
+    match (author, category) {
+        (Some(a), Some(c)) => format!("{a} \u{b7} {c}").into(),
+        (Some(a), None) => a.into(),
+        (None, Some(c)) => c.into(),
+        (None, None) => SharedString::default(),
+    }
+}
+
+fn format_stats(downloads: u64, likes: u64) -> SharedString {
+    format!(
+        "{} downloads \u{b7} {} likes",
+        fmt_count(downloads),
+        fmt_count(likes)
+    )
+    .into()
+}
+
+fn format_updated(last_updated: Option<&str>, now: i64) -> SharedString {
+    last_updated
+        .and_then(|u| relative_time(u, now))
+        .map(|d| format!("Updated {d}"))
+        .unwrap_or_default()
+        .into()
+}
+
 impl Entry {
     fn from_dto(m: &ModDto) -> Self {
         Self::from_dto_at(m, now_epoch())
     }
 
     fn from_dto_at(m: &ModDto, now: i64) -> Self {
-        let byline = match (m.author.as_deref(), m.category.as_deref()) {
-            (Some(a), Some(c)) => format!("{a} \u{b7} {c}"),
-            (Some(a), None) => a.to_owned(),
-            (None, Some(c)) => c.to_owned(),
-            (None, None) => String::new(),
-        };
-        let stats = format!(
-            "{} downloads \u{b7} {} likes",
-            fmt_count(m.download_count),
-            fmt_count(m.likes)
-        );
-        let updated = m
-            .last_updated()
-            .and_then(|u| relative_time(u, now))
-            .map(|d| format!("Updated {d}"))
-            .unwrap_or_default();
         Entry {
             thumb_url: thumb_url(m),
             version: m.version().map(str::to_owned),
@@ -599,9 +613,9 @@ impl Entry {
                 .as_deref()
                 .filter(|c| !c.trim().is_empty())
                 .map(str::to_owned),
-            byline: byline.into(),
-            stats: stats.into(),
-            updated: updated.into(),
+            byline: format_byline(m.author.as_deref(), m.category.as_deref()),
+            stats: format_stats(m.download_count, m.likes),
+            updated: format_updated(m.last_updated(), now),
             id: m.id.clone(),
             remote_id: m.remote_id.clone(),
             name: m.name.clone(),
@@ -624,9 +638,21 @@ struct Job {
     phase: Phase,
 }
 
+#[derive(Clone, Copy)]
+enum ListItem {
+    Catalog(u32),
+    Registry(u32),
+}
+
 struct ModList {
-    entries: RefCell<Vec<Entry>>,
-    by_id: RefCell<HashMap<String, usize>>,
+    catalog: RefCell<Arc<Vec<ModDto>>>,
+    catalog_ids: RefCell<Arc<HashMap<String, usize>>>,
+    catalog_row_of: RefCell<Vec<u32>>,
+    registry_entries: RefCell<Vec<Entry>>,
+    registry_by_id: RefCell<HashMap<String, usize>>,
+    rows: RefCell<Vec<ListItem>>,
+    now_epoch: Cell<i64>,
+    pending_thumbs: RefCell<HashMap<String, Vec<usize>>>,
     jobs: RefCell<HashMap<String, Job>>,
     /// Mod id -> generation of the download-list request running for it.
     /// Cancel removes the entry, so its late answer is ignored.
@@ -641,7 +667,7 @@ struct ModList {
     installed_since: RefCell<HashSet<String>>,
     cache: Arc<thumbs::Cache>,
     loader: ThumbLoader,
-    /// NSFW thumbnails are shown unblurred (off at every start).
+    /// NSFW thumbnails are shown unblurred (unless enabled in settings).
     show_nsfw: Cell<bool>,
     /// Blurred copies of NSFW thumbnails, by URL.
     obscured: RefCell<HashMap<String, slint::Image>>,
@@ -655,25 +681,79 @@ struct ModList {
 }
 
 impl ModList {
-    fn set_entries(&self, entries: Vec<Entry>) {
-        *self.by_id.borrow_mut() = entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.id.clone(), i))
-            .collect();
-        *self.entries.borrow_mut() = entries;
+    fn set_catalog(&self, catalog: Arc<Vec<ModDto>>, ids: Arc<HashMap<String, usize>>) {
+        let len = catalog.len();
+        *self.catalog.borrow_mut() = catalog;
+        *self.catalog_ids.borrow_mut() = ids;
+        let mut map = self.catalog_row_of.borrow_mut();
+        map.resize(len, u32::MAX);
+        map.fill(u32::MAX);
+    }
+
+    fn set_items(&self, catalog_indices: &[usize], registry_entries: Vec<Entry>, now: i64) {
+        self.now_epoch.set(now);
+        self.pending_thumbs.borrow_mut().clear();
+        let mut rows = Vec::with_capacity(catalog_indices.len() + registry_entries.len());
+        let mut row_of = self.catalog_row_of.borrow_mut();
+        row_of.fill(u32::MAX);
+        for &idx in catalog_indices {
+            if let (Ok(cidx), Ok(row_idx)) = (u32::try_from(idx), u32::try_from(rows.len()))
+                && let Some(slot) = row_of.get_mut(idx)
+            {
+                *slot = row_idx;
+                rows.push(ListItem::Catalog(cidx));
+            }
+        }
+        drop(row_of);
+        let mut reg_by_id = HashMap::with_capacity(registry_entries.len());
+        for (idx, entry) in registry_entries.iter().enumerate() {
+            if let Ok(ridx) = u32::try_from(idx) {
+                reg_by_id.insert(entry.id.clone(), rows.len());
+                rows.push(ListItem::Registry(ridx));
+            }
+        }
+        *self.registry_entries.borrow_mut() = registry_entries;
+        *self.registry_by_id.borrow_mut() = reg_by_id;
+        *self.rows.borrow_mut() = rows;
         self.notify.reset();
+    }
+
+    fn row_index_of(&self, id: &str) -> Option<usize> {
+        if let Some(&cidx) = self.catalog_ids.borrow().get(id)
+            && let Some(&ridx) = self.catalog_row_of.borrow().get(cidx)
+            && ridx != u32::MAX
+        {
+            return Some(ridx as usize);
+        }
+        self.registry_by_id.borrow().get(id).copied()
     }
 
     /// The list entry for `id`, else the open detail page's (installs keep
     /// working for a mod a new search filtered out).
     fn find(&self, id: &str) -> Option<Entry> {
-        let listed = self
-            .by_id
-            .borrow()
-            .get(id)
-            .copied()
-            .and_then(|idx| self.entries.borrow().get(idx).cloned());
+        let listed = if let Some(&cidx) = self.catalog_ids.borrow().get(id)
+            && self
+                .catalog_row_of
+                .borrow()
+                .get(cidx)
+                .is_some_and(|&r| r != u32::MAX)
+        {
+            self.catalog
+                .borrow()
+                .get(cidx)
+                .map(|m| Entry::from_dto_at(m, self.now_epoch.get()))
+        } else {
+            let ridx = self
+                .registry_by_id
+                .borrow()
+                .get(id)
+                .copied()
+                .and_then(|row| match self.rows.borrow().get(row).copied() {
+                    Some(ListItem::Registry(idx)) => Some(idx as usize),
+                    _ => None,
+                });
+            ridx.and_then(|idx| self.registry_entries.borrow().get(idx).cloned())
+        };
         listed.or_else(|| {
             self.detail
                 .borrow()
@@ -684,7 +764,7 @@ impl ModList {
     }
 
     fn changed(&self, id: &str) {
-        if let Some(i) = self.by_id.borrow().get(id).copied() {
+        if let Some(i) = self.row_index_of(id) {
             self.notify.row_changed(i);
         }
         if self.detail.borrow().as_ref().is_some_and(|e| e.id == id) {
@@ -724,66 +804,78 @@ impl ModList {
         if show {
             self.obscured.borrow_mut().clear();
         }
-        let rows: Vec<usize> = self
-            .entries
-            .borrow()
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.nsfw)
-            .map(|(i, _)| i)
-            .collect();
+        let rows: Vec<usize> = {
+            let catalog = self.catalog.borrow();
+            let reg = self.registry_entries.borrow();
+            self.rows
+                .borrow()
+                .iter()
+                .enumerate()
+                .filter(|&(_, item)| match item {
+                    ListItem::Catalog(idx) => catalog[*idx as usize].is_nsfw,
+                    ListItem::Registry(idx) => reg[*idx as usize].nsfw,
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
         for i in rows {
             self.notify.row_changed(i);
         }
     }
 
     fn thumb_ready(&self, url: &str) {
-        let rows: Vec<usize> = self
-            .entries
-            .borrow()
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.thumb_url.as_deref() == Some(url))
-            .map(|(i, _)| i)
-            .collect();
-        for i in rows {
-            self.notify.row_changed(i);
+        let Some(mut candidates) = self.pending_thumbs.borrow_mut().remove(url) else {
+            return;
+        };
+        candidates.sort_unstable();
+        candidates.dedup();
+        let len = self.rows.borrow().len();
+        for i in candidates {
+            if i < len {
+                self.notify.row_changed(i);
+            }
         }
     }
 }
 
 impl ModList {
-    /// A row as shown, with its install state. `with_thumb` also resolves
-    /// (or requests) the thumbnail.
-    fn row_for(&self, e: &Entry, with_thumb: bool) -> ModRow {
-        let mut out = ModRow {
-            id: e.id.as_str().into(),
-            name: e.name.as_str().into(),
-            byline: e.byline.clone(),
-            stats: e.stats.clone(),
-            updated: e.updated.clone(),
-            nsfw: e.nsfw,
-            ..ModRow::default()
-        };
-        if with_thumb && let Some(url) = &e.thumb_url {
+    fn finish_row(
+        &self,
+        mut out: ModRow,
+        row_idx: Option<usize>,
+        id: &str,
+        thumb: Option<&str>,
+        nsfw: bool,
+        downloadable: bool,
+    ) -> ModRow {
+        if let Some(url) = thumb {
             match self.cache.get(url) {
                 Some(img) => {
-                    if let Some(thumb) = self.display_thumb(url, &img, e.nsfw) {
-                        out.thumb = thumb;
+                    if let Some(img) = self.display_thumb(url, &img, nsfw) {
+                        out.thumb = img;
                         out.has_thumb = true;
                     }
                 }
-                None if !self.cache.has_failed(url) => self.loader.request(url),
+                None if !self.cache.has_failed(url) => {
+                    if let Some(row) = row_idx {
+                        self.pending_thumbs
+                            .borrow_mut()
+                            .entry(url.to_owned())
+                            .or_default()
+                            .push(row);
+                    }
+                    self.loader.request(url);
+                }
                 None => {}
             }
         }
-        if self.resolving.borrow().contains_key(&e.id) {
+        if self.resolving.borrow().contains_key(id) {
             out.state = InstallState::Downloading;
             out.progress = -1.0;
             out.progress_text = "Checking files".into();
             return out;
         }
-        out.state = match self.jobs.borrow().get(&e.id) {
+        out.state = match self.jobs.borrow().get(id) {
             Some(job) => match &job.phase {
                 Phase::Downloading { progress, text } => {
                     out.progress = *progress;
@@ -792,12 +884,55 @@ impl ModList {
                 }
                 Phase::Installing => InstallState::Installing,
             },
-            None if self.in_flight.borrow().contains_key(&e.id) => InstallState::Cancelling,
-            None if self.installed.borrow().contains(&e.id) => InstallState::Installed,
-            None if !e.downloadable => InstallState::Unavailable,
+            None if self.in_flight.borrow().contains_key(id) => InstallState::Cancelling,
+            None if self.installed.borrow().contains(id) => InstallState::Installed,
+            None if !downloadable => InstallState::Unavailable,
             None => InstallState::Idle,
         };
         out
+    }
+
+    /// A row as shown, with its install state. `with_thumb` also resolves
+    /// (or requests) the thumbnail.
+    fn row_for(&self, e: &Entry, row_idx: Option<usize>, with_thumb: bool) -> ModRow {
+        let out = ModRow {
+            id: e.id.as_str().into(),
+            name: e.name.as_str().into(),
+            byline: e.byline.clone(),
+            stats: e.stats.clone(),
+            updated: e.updated.clone(),
+            nsfw: e.nsfw,
+            ..ModRow::default()
+        };
+        self.finish_row(
+            out,
+            row_idx,
+            &e.id,
+            with_thumb.then_some(e.thumb_url.as_deref()).flatten(),
+            e.nsfw,
+            e.downloadable,
+        )
+    }
+
+    fn row_for_catalog(&self, row_idx: usize, m: &ModDto) -> ModRow {
+        let out = ModRow {
+            id: m.id.as_str().into(),
+            name: m.name.as_str().into(),
+            byline: format_byline(m.author.as_deref(), m.category.as_deref()),
+            stats: format_stats(m.download_count, m.likes),
+            updated: format_updated(m.last_updated(), self.now_epoch.get()),
+            nsfw: m.is_nsfw,
+            ..ModRow::default()
+        };
+        let url = thumb_url(m);
+        self.finish_row(
+            out,
+            Some(row_idx),
+            &m.id,
+            url.as_deref(),
+            m.is_nsfw,
+            m.downloadable,
+        )
     }
 }
 
@@ -805,12 +940,21 @@ impl Model for ModList {
     type Data = ModRow;
 
     fn row_count(&self) -> usize {
-        self.entries.borrow().len()
+        self.rows.borrow().len()
     }
 
     fn row_data(&self, row: usize) -> Option<ModRow> {
-        let entries = self.entries.borrow();
-        Some(self.row_for(entries.get(row)?, true))
+        let item = self.rows.borrow().get(row).copied()?;
+        match item {
+            ListItem::Catalog(idx) => {
+                let catalog = self.catalog.borrow();
+                Some(self.row_for_catalog(row, catalog.get(idx as usize)?))
+            }
+            ListItem::Registry(idx) => {
+                let entries = self.registry_entries.borrow();
+                Some(self.row_for(entries.get(idx as usize)?, Some(row), true))
+            }
+        }
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {
@@ -832,7 +976,7 @@ impl Model for DetailRow {
     fn row_data(&self, row: usize) -> Option<ModRow> {
         let detail = self.0.detail.borrow();
         let e = detail.as_ref().filter(|_| row == 0)?;
-        Some(self.0.row_for(e, false))
+        Some(self.0.row_for(e, None, false))
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {
@@ -1479,9 +1623,10 @@ pub struct Browse {
     locate: Locate,
     client: Arc<Client>,
     list: Rc<ModList>,
-    catalog: RefCell<Rc<Vec<ModDto>>>,
+    catalog: RefCell<Arc<Vec<ModDto>>>,
+    query_index: RefCell<Arc<CatalogIndex>>,
     /// `mod_id -> index in catalog` for O(1) lookups.
-    catalog_index: RefCell<HashMap<String, usize>>,
+    catalog_index: RefCell<Arc<HashMap<String, usize>>>,
     /// Ids the loaded catalog marks NSFW; `None` until it has loaded.
     nsfw_ids: RefCell<Option<HashSet<String>>>,
     categories: RefCell<Vec<String>>,
@@ -1552,8 +1697,14 @@ pub(crate) fn attach_with(app: &App, api_url: &str, locate: &Locate) -> Arc<thum
     let weak = app.as_weak();
     let cache = Arc::new(thumbs::Cache::new(THUMB_BUDGET));
     let list = Rc::new(ModList {
-        entries: RefCell::new(Vec::new()),
-        by_id: RefCell::new(HashMap::new()),
+        catalog: RefCell::new(Arc::new(Vec::new())),
+        catalog_ids: RefCell::new(Arc::new(HashMap::new())),
+        catalog_row_of: RefCell::new(Vec::new()),
+        registry_entries: RefCell::new(Vec::new()),
+        registry_by_id: RefCell::new(HashMap::new()),
+        rows: RefCell::new(Vec::new()),
+        now_epoch: Cell::new(0),
+        pending_thumbs: RefCell::new(HashMap::new()),
         jobs: RefCell::new(HashMap::new()),
         resolving: RefCell::new(HashMap::new()),
         in_flight: RefCell::new(HashMap::new()),
@@ -1592,8 +1743,9 @@ pub(crate) fn attach_with(app: &App, api_url: &str, locate: &Locate) -> Arc<thum
         client: Arc::new(Client::new(api_url)),
         list: list.clone(),
         nsfw_ids: RefCell::new(None),
-        catalog: RefCell::new(Rc::new(Vec::new())),
-        catalog_index: RefCell::new(HashMap::new()),
+        catalog: RefCell::new(Arc::new(Vec::new())),
+        query_index: RefCell::new(Arc::new(CatalogIndex::default())),
+        catalog_index: RefCell::new(Arc::new(HashMap::new())),
         categories: RefCell::new(Vec::new()),
         heroes: RefCell::new(Vec::new()),
         hero_model: Rc::new(VecModel::default()),
@@ -1709,6 +1861,42 @@ fn wire_callbacks(state: &BrowseState<'_>) {
     state.on_open_link(handle(|b| b.open_link()));
 }
 
+struct PreparedCatalog {
+    mods: Arc<Vec<ModDto>>,
+    query_index: Arc<CatalogIndex>,
+    categories: Vec<String>,
+    heroes: Vec<String>,
+    nsfw_ids: HashSet<String>,
+    id_map: Arc<HashMap<String, usize>>,
+}
+
+/// Worker body: precompute search corpus, sort orders, facets, and id maps off
+/// the Slint event loop.
+fn prepare_catalog(mods: Vec<ModDto>) -> PreparedCatalog {
+    let query_index = Arc::new(CatalogIndex::build(&mods));
+    let cats = categories(&mods);
+    let hero_list = heroes(&mods);
+    let nsfw_ids = mods
+        .iter()
+        .filter(|m| m.is_nsfw)
+        .map(|m| m.id.clone())
+        .collect();
+    let id_map = Arc::new(
+        mods.iter()
+            .enumerate()
+            .map(|(i, m)| (m.id.clone(), i))
+            .collect(),
+    );
+    PreparedCatalog {
+        mods: Arc::new(mods),
+        query_index,
+        categories: cats,
+        heroes: hero_list,
+        nsfw_ids,
+        id_map,
+    }
+}
+
 impl Browse {
     fn with_state(&self, f: impl FnOnce(&BrowseState<'_>)) {
         if let Some(app) = self.weak.upgrade() {
@@ -1735,7 +1923,10 @@ impl Browse {
         let started = crate::spawn_worker(
             "shiv-catalog",
             move || {
-                let result = client.list_mods().map_err(|e| catalog_error_text(&e));
+                let result = client
+                    .list_mods()
+                    .map(prepare_catalog)
+                    .map_err(|e| catalog_error_text(&e));
                 (result, installed_ids(&locate))
             },
             move |result| {
@@ -1781,12 +1972,20 @@ impl Browse {
         let old = std::mem::replace(&mut *self.list.installed.borrow_mut(), ids);
         let changed: Vec<usize> = {
             let now = self.list.installed.borrow();
+            let catalog = self.list.catalog.borrow();
+            let reg = self.list.registry_entries.borrow();
             self.list
-                .entries
+                .rows
                 .borrow()
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| old.contains(&e.id) != now.contains(&e.id))
+                .filter(|&(_, item)| {
+                    let id = match item {
+                        ListItem::Catalog(idx) => catalog[*idx as usize].id.as_str(),
+                        ListItem::Registry(idx) => reg[*idx as usize].id.as_str(),
+                    };
+                    old.contains(id) != now.contains(id)
+                })
                 .map(|(i, _)| i)
                 .collect()
         };
@@ -1814,22 +2013,22 @@ impl Browse {
     fn loaded(
         &self,
         generation: u64,
-        result: Result<Vec<ModDto>, String>,
+        result: Result<PreparedCatalog, String>,
         installed: HashSet<String>,
     ) {
         if generation != self.load_generation.get() || !self.gamebanana_enabled.get() {
             return;
         }
-        let mods = match result {
-            Ok(mods) => mods,
+        let prepared = match result {
+            Ok(prepared) => prepared,
             Err(text) => return self.fail_load(text),
         };
-        if mods.is_empty() {
+        if prepared.mods.is_empty() {
             return self.fail_load(
                 "The mod service returned an empty catalog. Try again in a moment.".into(),
             );
         }
-        let cats = categories(&mods);
+        let cats = prepared.categories;
         let previous = self.query.borrow().category.clone();
         let index = previous
             .as_ref()
@@ -1841,26 +2040,18 @@ impl Browse {
         let mut labels: Vec<SharedString> = vec![ALL_CATEGORIES.into()];
         labels.extend(cats.iter().map(|c| SharedString::from(c.as_str())));
         *self.categories.borrow_mut() = cats;
-        let hero_list = heroes(&mods);
+        let hero_list = prepared.heroes;
         self.query
             .borrow_mut()
             .heroes
             .retain(|s| hero_list.iter().any(|h| h.eq_ignore_ascii_case(s)));
         *self.heroes.borrow_mut() = hero_list;
         self.sync_heroes();
-        *self.nsfw_ids.borrow_mut() = Some(
-            mods.iter()
-                .filter(|m| m.is_nsfw)
-                .map(|m| m.id.clone())
-                .collect(),
-        );
-        let index_map: HashMap<String, usize> = mods
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.id.clone(), i))
-            .collect();
-        *self.catalog_index.borrow_mut() = index_map;
-        *self.catalog.borrow_mut() = Rc::new(mods);
+        *self.nsfw_ids.borrow_mut() = Some(prepared.nsfw_ids);
+        *self.catalog_index.borrow_mut() = prepared.id_map.clone();
+        *self.query_index.borrow_mut() = prepared.query_index;
+        *self.catalog.borrow_mut() = prepared.mods.clone();
+        self.list.set_catalog(prepared.mods, prepared.id_map);
         let mut merged_installed = installed;
         merged_installed.extend(self.list.installed_since.borrow().iter().cloned());
         *self.list.installed.borrow_mut() = merged_installed;
@@ -1907,20 +2098,20 @@ impl Browse {
         );
         let now = now_epoch();
         let mut total = if gb_enabled { catalog.len() } else { 0 };
-        let mut entries: Vec<Entry> = if gb_enabled && key.shows_catalog() {
-            let indices = query_indices(&catalog, &self.query.borrow());
-            indices
-                .into_iter()
-                .map(|idx| Entry::from_dto_at(&catalog[idx], now))
-                .collect()
+        let catalog_indices = if gb_enabled && key.shows_catalog() {
+            self.query_index
+                .borrow()
+                .query(&catalog, &self.query.borrow())
         } else {
             Vec::new()
         };
+        drop(catalog);
+        let mut reg_entries = Vec::new();
         let search = self.query.borrow().search.as_deref().map(str::to_lowercase);
         for (source, mods) in registry {
             total += mods.len();
             if key.shows_source(&source) {
-                entries.extend(mods.into_iter().filter(|e| {
+                reg_entries.extend(mods.into_iter().filter(|e| {
                     search.as_deref().is_none_or(|q| {
                         e.name.to_lowercase().contains(q.trim())
                             || e.byline.to_lowercase().contains(q.trim())
@@ -1928,8 +2119,8 @@ impl Browse {
                 }));
             }
         }
-        let shown = entries.len();
-        self.list.set_entries(entries);
+        let shown = catalog_indices.len() + reg_entries.len();
+        self.list.set_items(&catalog_indices, reg_entries, now);
         let index = options.index_of(&key);
         let labels: Vec<SharedString> = options.labels.iter().map(|l| l.as_str().into()).collect();
         *self.source_keys.borrow_mut() = options.keys;
@@ -2060,8 +2251,12 @@ impl Browse {
             return;
         }
         self.load_generation.set(self.load_generation.get() + 1);
-        *self.catalog.borrow_mut() = Rc::new(Vec::new());
-        self.catalog_index.borrow_mut().clear();
+        let empty_catalog = Arc::new(Vec::new());
+        let empty_ids = Arc::new(HashMap::new());
+        *self.catalog.borrow_mut() = empty_catalog.clone();
+        *self.query_index.borrow_mut() = Arc::new(CatalogIndex::default());
+        *self.catalog_index.borrow_mut() = empty_ids.clone();
+        self.list.set_catalog(empty_catalog, empty_ids);
         self.categories.borrow_mut().clear();
         self.heroes.borrow_mut().clear();
         self.sync_heroes();
