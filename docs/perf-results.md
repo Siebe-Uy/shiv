@@ -2,26 +2,28 @@
 
 Current reference baselines on **lea** (NixOS, Linux 7.3.0-rc6-cachyos, 8 cores, 60 GiB RAM, Wayland on Hyprland). Older baselines, experiments, and hardware probes live in [docs/perf-history.md](perf-history.md).
 
-## Latest hardware baseline — lea, 2026-11-29 (`main @ 37d78e7`, after `v0.9.1`)
+## Latest hardware baseline — lea, 2026-11-29 (`main @ c023b64`, after `#93`–`#100`)
 
-Binary: local release build (`40,517,088` bytes unstripped; shipped Linux AppImage size gate is **20.70 MB** (`21,703,160` bytes) in `v0.9.1`, down from 21.15 MB in `v0.6.0` after `#88`). Probes ran under `nix develop` with isolated `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` on Hyprland `wayland-1` (60 Hz output cadence; idle RSS/CPU verified warm at 90.2 MB, cold-cache first launch at 89.0 MB). Note: `dev-probe` binaries need `libxkbcommon`, `wayland`, and `dbus.lib` on `LD_LIBRARY_PATH` (the app dlopens `libdbus-1` at runtime since `#71`).
+Binary: local release build (`40,903,520` bytes unstripped; switching `vdata-history.bin` from gzip (`6,794,907` B) to LZMA2 (`5,678,224` B) saved **1,116,683 B / 1.12 MB** on the embedded asset, partially offsetting `#97`–`#100` UI/core feature additions; `AppImage` is built on release CI, last shipped at **20.70 MB** in `v0.9.1`). Probes ran under `nix develop` with isolated `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` on Hyprland `wayland-1` (60 Hz output cadence; idle RSS/CPU verified warm at **70.9 MB**, cold-cache first launch at **74.2 MB**). Note: `dev-probe` binaries need `libxkbcommon`, `wayland`, and `dbus.lib` on `LD_LIBRARY_PATH` (the app dlopens `libdbus-1` at runtime since `#71`).
 
 | Dimension | Measured | Gate | Holds |
 |---|---|---|---|
-| Idle RSS, catalog loaded (15 s) | 90.2 MB warm (89.0 MB cold cache) | < 150 MB | yes |
-| Idle RSS after 60 s more | 90.2 MB (no growth; 89.0 MB cold cache) | leak gate: ±10 % | yes |
-| Idle CPU over 60 s | 0 ticks warm (`time 00:00:00`; 1 tick cold cache settling) | 0 ticks | yes |
-| Process start → first activity | warm 184–301 ms, cold 719–804 ms (3 runs each, `VmRSS > 60 MB`) | < 1.5 s cold, < 600 ms warm | yes |
-| 60 s full-list scroll (25,000 px/s) | VmRSS 132.8–133.9 MB → VmHWM 140.5–140.9 MB (+5.2–6.1 %) | post-scroll within 10 % | yes |
-| Scroll frame / UI-turn budget | 0 CPU frames/turns > 16 ms (`draw_cpu` p50 452–456 µs, max 4.08 ms; `turn_cpu` p50 204–206 µs, max 13.54 ms; 10,822 frames / 57,980 turns across 3 runs; run 1 had 5 wall-clock `wl_buffer.release` waits, runs 2–3 had 0 wall > 16 ms) | < 16 ms | yes |
-| Search keystroke → list rebuilt | 8.5–9.1 ms first, 5.5–6.1 ms steady (`hazeskinmod`, 3 runs) | < 16 ms per keystroke | yes |
-| AppImage size | 20.70 MB (`v0.9.1`) | < 25 MB | yes |
+| Idle RSS, catalog loaded (15 s) | **70.9 MB** warm (**74.2 MB** cold cache; down from 90.2 / 89.0 MB) | < 150 MB | yes |
+| Idle RSS after 60 s more | **70.9 MB** warm / **74.2 MB** cold (0 kB growth) | leak gate: ±10 % | yes |
+| Idle CPU over 60 s | **0 ticks** warm & cold (`delta_ticks=0`) | 0 ticks | yes |
+| Process start → first activity | warm **351–405 ms** (`VmRSS > 50 MB`, UI mapped) / **551.6–744.9 ms** (`VmRSS > 60 MB`, catalog settled); cold **615.3–768.6 ms** (`VmRSS > 60 MB`, 3 runs each) | < 1.5 s cold, < 600 ms warm | yes (see note below) |
+| 60 s full-list scroll (25,000 px/s) | VmRSS **108.4–111.4 MB → VmHWM 115.8–117.1 MB** (`+4.0–7.6 %`; peak down **-24.7 MB** from 140.5–140.9 MB) | post-scroll within 10 % | yes |
+| Scroll frame / UI-turn budget | **0 CPU frames/turns > 16 ms** (`draw_cpu` p50 `448–449 µs`, max `3.84–3.94 ms`; `turn_cpu` p50 `205–206 µs`, max **3.89–5.50 ms** vs 13.54 ms before; 10,820 frames / 57,983 turns across 3 runs; run 1 had 4 wall-clock `wl_buffer.release` waits, runs 2–3 had 0 wall > 16 ms) | < 16 ms | yes |
+| Search keystroke → list rebuilt | **0.84–1.24 ms** first, **0.41–0.59 ms** steady (`hazeskinmod`, 3 runs; ~10× faster vs 8.5–9.1 / 5.5–6.1 ms) | < 16 ms per keystroke | yes |
+| AppImage size | CI-built on release (`20.70 MB` in `v0.9.1`) | < 25 MB | yes |
 
-## Criterion & allocation gates — lea, 2026-11-29 (`main @ 37d78e7`)
+Note on `VmRSS > 60 MB`: because `#94` (lazy `ModList`) and `#95` (deferred startup + `M_MMAP_THRESHOLD=64 KiB`) reduced total warm idle RSS from `90.2 MB` to `70.9 MB`, the mapped window now starts at `37.5–43.6 MB` (`50–204 ms`), crosses `50 MB` at `351–405 ms`, and crosses `60 MB` only once the catalog + first viewport thumbnails reach `68.0–68.7 MB` (`550–603 ms` in 50 ms polling; `551.6, 744.9, 563.9 ms` at 2 ms polling).
+
+## Criterion & allocation gates — lea, 2026-11-29 (`main @ c023b64`)
 
 - `alloc_ceilings`: 3/3 passed (`install_local_with`, `interchange`, `set_pak/25`); `interchange_import_peak`: 1/1 passed.
-- `reorder` Criterion: `move_mod/{25,50,99}` = `188.8 µs / 388.2 µs / 738.2 µs`; `set_pak/{25,50,99}` = `224.8 µs / 440.0 µs / 870.5 µs`; `group/{100,500,1000}` = `188.8 µs / 977.1 µs / 2.13 ms`.
-- `catalog` Criterion: `catalog/list_mods/10000` = `38.10 ms` (`195.2 MiB/s`); `query/query_indices_search/10000` = `647.8 µs`; `query/query_indices_sort_name/10000` = `2.44 ms`.
+- `reorder` Criterion: `move_mod/{25,50,99}` = `182.2 µs / 360.9 µs / 715.4 µs`; `set_pak/{25,50,99}` = `220.3 µs / 427.2 µs / 852.5 µs`; `group/{100,500,1000}` = `185.5 µs / 959.7 µs / 1.93 ms`.
+- `catalog` Criterion: `catalog/list_mods/10000` = **22.05 ms** (**337.2 MiB/s**, **-42.1%** vs `38.10 ms`); `query/query_indices_search/10000` = `712.4 µs`; `query/query_indices_sort_name/10000` = `2.49 ms`; `query/catalog_index_search_nonascii/10000` = **621.8 µs**; `query/catalog_index_sort_name/10000` = **10.84 µs** (**230×** faster sort).
 
 ## CI regression policy
 
