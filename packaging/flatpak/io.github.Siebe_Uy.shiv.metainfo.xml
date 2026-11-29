@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.9.1" date="2026-11-29">
+      <description>
+        <p>Fixes and performance work.</p>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-11-29">
       <description>
         <p>add tracker profile links, Settings screen, and separate CompLock/Performance tabs</p>
