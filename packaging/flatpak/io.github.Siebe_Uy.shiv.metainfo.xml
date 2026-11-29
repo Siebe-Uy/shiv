@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.10.0" date="2026-11-29">
+      <description>
+        <p>Sidebar redesign, Settings &amp; NSFW/update controls, Pak contents tab, Profiles Export/Import integration, Repair/Crosshair hardening, and major Browse/RSS/startup performance gains.</p>
+      </description>
+    </release>
     <release version="0.9.1" date="2026-11-29">
       <description>
         <p>Fixes and performance work.</p>
