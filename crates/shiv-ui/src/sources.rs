@@ -8,6 +8,7 @@
 //! catalog date.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use shiv_api::{
 };
 use shiv_core::game::{GameError, GamePaths};
 use shiv_core::registry::{self, AddedSource, RegistryError};
-use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, Model as _, ModelRc, VecModel, Weak};
 
 use crate::browse;
 use crate::{App, SourceRow, SourcesState};
@@ -41,7 +42,9 @@ fn with_sources(f: impl FnOnce(&Rc<Sources>)) {
 /// source saved from an outdated descriptor is visible as such.
 pub(crate) fn source_detail(source: &AddedSource, listings: Option<&[NativeListing]>) -> String {
     let mut parts = Vec::new();
-    if let Some(listings) = listings {
+    if !source.enabled {
+        parts.push("Disabled".to_owned());
+    } else if let Some(listings) = listings {
         let shown: Vec<&NativeListing> = listings.iter().filter(|l| !l.removed).collect();
         let blocked = shown.iter().filter(|l| !l.installable()).count();
         parts.push(match shown.len() {
@@ -92,12 +95,15 @@ struct Sources {
     weak: Weak<App>,
     locate: Locate,
     rows: Rc<VecModel<SourceRow>>,
+    saved: RefCell<Vec<AddedSource>>,
     catalogs: RefCell<Vec<Catalog>>,
     /// A descriptor the user reviewed, waiting for the Add button.
     pending: RefCell<Option<SourceDescriptor>>,
     generation: Cell<u64>,
     gamebanana_toggled: Cell<bool>,
+    overrides: RefCell<HashMap<(String, String), bool>>,
     gb_writer: crate::SerialWriter,
+    registry_writer: crate::SerialWriter,
     opener: RefCell<Opener>,
 }
 
@@ -111,11 +117,14 @@ pub(crate) fn attach_with(app: &App, locate: Locate) {
         weak: app.as_weak(),
         locate,
         rows: rows.clone(),
+        saved: RefCell::new(Vec::new()),
         catalogs: RefCell::new(Vec::new()),
         pending: RefCell::new(None),
         generation: Cell::new(0),
         gamebanana_toggled: Cell::new(false),
+        overrides: RefCell::new(HashMap::new()),
         gb_writer: crate::SerialWriter::new(),
+        registry_writer: crate::SerialWriter::new(),
         opener: RefCell::new(Arc::new(crate::open_system_link)),
     });
     SOURCES.with(|c| *c.borrow_mut() = Some(controller));
@@ -129,6 +138,9 @@ pub(crate) fn attach_with(app: &App, locate: Locate) {
         with_sources(|s| s.remove(origin.as_str(), id.as_str()));
     });
     state.on_toggle_gamebanana(|enabled| with_sources(|s| s.toggle_gamebanana(enabled)));
+    state.on_toggle_source(|origin, id, enabled| {
+        with_sources(|s| s.toggle_source(origin.as_str(), id.as_str(), enabled));
+    });
     state.on_open_link(|url| with_sources(|s| s.open_link(url.as_str())));
     state.on_dismiss_banner(|| {
         with_sources(|s| {
@@ -166,6 +178,107 @@ impl Sources {
             },
             |_| {},
         );
+    }
+
+    fn toggle_source(&self, origin: &str, source_id: &str, enabled: bool) {
+        let mut changed = false;
+        {
+            let mut saved = self.saved.borrow_mut();
+            if let Some(source) = saved
+                .iter_mut()
+                .find(|s| s.origin == origin && s.source_id == source_id)
+            {
+                if source.enabled == enabled {
+                    return;
+                }
+                source.enabled = enabled;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        self.overrides
+            .borrow_mut()
+            .insert((origin.to_owned(), source_id.to_owned()), enabled);
+        let needs_fetch = {
+            let saved = self.saved.borrow();
+            let catalogs = self.catalogs.borrow();
+            saved.iter().any(|s| {
+                s.enabled
+                    && !catalogs
+                        .iter()
+                        .any(|c| c.source.origin == s.origin && c.source.source_id == s.source_id)
+            })
+        };
+        let states: Vec<(String, String, bool)> = self
+            .saved
+            .borrow()
+            .iter()
+            .map(|s| (s.origin.clone(), s.source_id.clone(), s.enabled))
+            .collect();
+        self.sync_rows();
+        browse::refresh_sources();
+        crate::installed::catalogs_ready();
+
+        let locate = self.locate.clone();
+        let weak_ok = self.weak.clone();
+        let weak_err = self.weak.clone();
+        let started = self.registry_writer.spawn_save(
+            "shiv-save-sources",
+            move || {
+                load_registry(&locate)
+                    .and_then(|mut r| r.apply_enabled(&states))
+                    .map_err(|e| e.to_string())?;
+                if needs_fetch {
+                    let _ = weak_ok.upgrade_in_event_loop(|_| with_sources(|s| s.refresh()));
+                }
+                Ok(())
+            },
+            move |err| {
+                let _ = weak_err.upgrade_in_event_loop(move |_| {
+                    with_sources(|s| s.with_state(|st| st.set_banner_text(err.into())));
+                });
+            },
+        );
+        if !started {
+            self.with_state(|s| {
+                s.set_banner_text("Could not start a background thread.".into());
+            });
+        }
+    }
+
+    fn sync_rows(&self) {
+        let saved = self.saved.borrow();
+        let catalogs = self.catalogs.borrow();
+        let rows: Vec<SourceRow> = saved
+            .iter()
+            .map(|s| {
+                let loaded = s.enabled.then(|| {
+                    catalogs
+                        .iter()
+                        .find(|c| c.source.origin == s.origin && c.source.source_id == s.source_id)
+                });
+                let listings = loaded.flatten().map(|c| c.listings.as_slice());
+                SourceRow {
+                    origin: s.origin.as_str().into(),
+                    id: s.source_id.as_str().into(),
+                    name: s.name.as_str().into(),
+                    descriptor: s.descriptor_url.as_str().into(),
+                    detail: source_detail(s, listings).into(),
+                    enabled: s.enabled,
+                }
+            })
+            .collect();
+        if self.rows.row_count() == rows.len() {
+            for (idx, row) in rows.into_iter().enumerate() {
+                if self.rows.row_data(idx).as_ref() != Some(&row) {
+                    self.rows.set_row_data(idx, row);
+                }
+            }
+        } else {
+            self.rows.set_vec(rows);
+        }
     }
 
     fn open_link(&self, url: &str) {
@@ -230,12 +343,25 @@ impl Sources {
         let mut catalogs = Vec::new();
         let mut saved = Vec::new();
         match result {
-            Ok((sources, loaded, gb_enabled)) => {
+            Ok((mut sources, loaded, gb_enabled)) => {
                 if !self.gamebanana_toggled.get() {
                     self.with_state(|s| s.set_gamebanana_enabled(gb_enabled));
                 }
+                let overrides = self.overrides.borrow();
+                for source in &mut sources {
+                    if let Some(&enabled) =
+                        overrides.get(&(source.origin.clone(), source.source_id.clone()))
+                    {
+                        source.enabled = enabled;
+                    }
+                }
                 saved = sources;
                 for (source, outcome) in loaded {
+                    if !saved.iter().any(|s| {
+                        s.origin == source.origin && s.source_id == source.source_id && s.enabled
+                    }) {
+                        continue;
+                    }
                     match outcome {
                         Ok(listings) => catalogs.push(Catalog { source, listings }),
                         Err(e) => banners.push(format!(
@@ -252,23 +378,9 @@ impl Sources {
             banners.extend(refused_text(&catalog.source, &catalog.listings));
         }
         self.with_state(|s| s.set_banner_text(banners.join("\n").into()));
-        let rows: Vec<SourceRow> = saved
-            .iter()
-            .map(|s| {
-                let loaded = catalogs
-                    .iter()
-                    .find(|c| c.source.origin == s.origin && c.source.source_id == s.source_id);
-                SourceRow {
-                    origin: s.origin.as_str().into(),
-                    id: s.source_id.as_str().into(),
-                    name: s.name.as_str().into(),
-                    descriptor: s.descriptor_url.as_str().into(),
-                    detail: source_detail(s, loaded.map(|c| c.listings.as_slice())).into(),
-                }
-            })
-            .collect();
-        self.rows.set_vec(rows);
+        *self.saved.borrow_mut() = saved;
         *self.catalogs.borrow_mut() = catalogs;
+        self.sync_rows();
         browse::refresh_sources();
         crate::installed::catalogs_ready();
     }
@@ -364,6 +476,9 @@ impl Sources {
             return;
         };
         let origin = origin_of(&descriptor.descriptor_url).unwrap_or_default();
+        self.overrides
+            .borrow_mut()
+            .remove(&(origin.clone(), descriptor.source_id.clone()));
         let source = AddedSource {
             descriptor_url: descriptor.descriptor_url,
             origin,
@@ -371,6 +486,7 @@ impl Sources {
             name: descriptor.name,
             api_origins: descriptor.api_origins,
             download_origins: descriptor.download_origins,
+            enabled: true,
         };
         state.set_add_busy(true);
         let locate = self.locate.clone();
@@ -418,6 +534,9 @@ impl Sources {
     }
 
     fn remove(&self, origin: &str, source_id: &str) {
+        self.overrides
+            .borrow_mut()
+            .remove(&(origin.to_owned(), source_id.to_owned()));
         let origin = origin.to_owned();
         let source_id = source_id.to_owned();
         let locate = self.locate.clone();
@@ -456,12 +575,13 @@ fn load_registry(locate: &Locate) -> Result<registry::Registry, RegistryError> {
 /// One registry's catalog, as Browse shows it — or why it did not load.
 type CatalogOutcome = (AddedSource, Result<Vec<NativeListing>, ApiError>);
 
-/// Every added registry's catalog. A failed registry never takes the others
-/// down: its slot says why.
+/// Every enabled added registry's catalog. A failed registry never takes the
+/// others down: its slot says why.
 pub(crate) fn fetch_catalogs(saved: &[AddedSource]) -> Vec<CatalogOutcome> {
     let client = NativeSourceClient::new();
     saved
         .iter()
+        .filter(|source| source.enabled)
         .map(|source| {
             let outcome = client
                 .fetch_descriptor(&source.descriptor_url)
@@ -471,18 +591,73 @@ pub(crate) fn fetch_catalogs(saved: &[AddedSource]) -> Vec<CatalogOutcome> {
         .collect()
 }
 
-/// The catalogs Browse merges into its list: `(source, listings)` pairs.
+/// The enabled catalogs Browse merges into its list: `(source, listings)` pairs.
 pub(crate) fn catalogs() -> Vec<(AddedSource, Vec<NativeListing>)> {
     SOURCES.with(|cell| {
         cell.borrow()
             .as_ref()
             .map(|s| {
+                let saved = s.saved.borrow();
                 s.catalogs
                     .borrow()
                     .iter()
+                    .filter(|c| {
+                        saved.iter().any(|src| {
+                            src.origin == c.source.origin
+                                && src.source_id == c.source.source_id
+                                && src.enabled
+                        })
+                    })
                     .map(|c| (c.source.clone(), c.listings.clone()))
                     .collect()
             })
             .unwrap_or_default()
     })
+}
+
+/// Whether `(origin, source_id)` is currently saved and toggled off.
+pub(crate) fn is_source_disabled(origin: &str, source_id: &str) -> bool {
+    SOURCES.with(|cell| {
+        cell.borrow().as_ref().is_some_and(|s| {
+            s.saved
+                .borrow()
+                .iter()
+                .any(|src| src.origin == origin && src.source_id == source_id && !src.enabled)
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_source(enabled: bool, api_origins: Vec<String>) -> AddedSource {
+        AddedSource {
+            descriptor_url: "http://127.0.0.1:9/d.json".into(),
+            origin: "http://127.0.0.1:9".into(),
+            source_id: "sample".into(),
+            name: "Sample".into(),
+            api_origins,
+            download_origins: Vec::new(),
+            enabled,
+        }
+    }
+
+    #[test]
+    fn source_detail_reports_disabled_without_listing_count() {
+        let disabled = sample_source(false, vec!["http://127.0.0.1:9".into()]);
+        assert_eq!(source_detail(&disabled, None), "Disabled");
+
+        let legacy_disabled = sample_source(false, Vec::new());
+        assert_eq!(
+            source_detail(&legacy_disabled, None),
+            "Disabled · saved by an older Shiv: add its descriptor again to review it"
+        );
+    }
+
+    #[test]
+    fn fetch_catalogs_skips_disabled_sources() {
+        let disabled = sample_source(false, vec!["http://127.0.0.1:9".into()]);
+        assert!(fetch_catalogs(&[disabled]).is_empty());
+    }
 }

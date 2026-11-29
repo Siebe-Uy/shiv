@@ -3646,6 +3646,7 @@ mod tests {
             name: "Reg".into(),
             api_origins: Vec::new(),
             download_origins: Vec::new(),
+            enabled: true,
         };
         let row = |listing: &str| {
             let m = InstalledMod {

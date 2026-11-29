@@ -22,6 +22,7 @@ fn source(origin: &str, id: &str) -> AddedSource {
         name: format!("Source {id}"),
         api_origins: vec![format!("https://{origin}")],
         download_origins: vec![format!("https://{origin}")],
+        enabled: true,
     }
 }
 
@@ -65,6 +66,7 @@ fn a_source_list_from_before_origins_loads_and_a_review_replaces_it() {
     let mut registries = registry::Registry::load(&paths).expect("a 0.2.0 list loads");
     assert_eq!(registries.sources().len(), 1);
     assert!(registries.sources()[0].api_origins.is_empty());
+    assert!(registries.sources()[0].enabled);
 
     let live: serde_json::Value =
         serde_json::from_str(include_str!("data/luxus-dmm-source.json")).unwrap();
@@ -82,6 +84,7 @@ fn a_source_list_from_before_origins_loads_and_a_review_replaces_it() {
         name: live["name"].as_str().unwrap().into(),
         api_origins: strings(&live["networkOrigins"]["api"]),
         download_origins: strings(&live["networkOrigins"]["downloads"]),
+        enabled: true,
     };
     registries
         .add(reviewed.clone())
@@ -245,4 +248,28 @@ fn the_store_survives_a_halfwritten_save() {
         .collect();
     assert!(!entries.iter().any(|n| n.ends_with(".tmp")), "{entries:?}");
     let _ = Path::new(&paths.addons);
+}
+
+#[test]
+fn set_enabled_and_apply_enabled_persist_across_reloads() {
+    let paths = env();
+    let mut registries = registry::Registry::load(&paths).unwrap();
+    registries.add(source("a.test", "one")).unwrap();
+    registries.add(source("b.test", "two")).unwrap();
+
+    registries.set_enabled("a.test", "one", false).unwrap();
+    let reloaded = registry::Registry::load(&paths).unwrap();
+    assert!(!reloaded.find("a.test", "one").unwrap().enabled);
+    assert!(reloaded.find("b.test", "two").unwrap().enabled);
+
+    let mut next = reloaded;
+    next.apply_enabled(&[
+        ("a.test".into(), "one".into(), true),
+        ("b.test".into(), "two".into(), false),
+        ("missing.test".into(), "three".into(), false),
+    ])
+    .unwrap();
+    let final_state = registry::Registry::load(&paths).unwrap();
+    assert!(final_state.find("a.test", "one").unwrap().enabled);
+    assert!(!final_state.find("b.test", "two").unwrap().enabled);
 }

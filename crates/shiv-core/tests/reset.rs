@@ -340,6 +340,7 @@ fn a_real_registry_release_resets_and_restores() {
         name: "luxus Deadlock Mods".into(),
         api_origins: vec!["https://luxus.github.io".into()],
         download_origins: vec!["https://github.com".into()],
+        enabled: true,
     };
     let install = |paths: &GamePaths, permit: install::InstallPermit<'_>| {
         let copy = root.path().join("download.vpk");

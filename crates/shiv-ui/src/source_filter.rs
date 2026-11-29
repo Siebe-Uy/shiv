@@ -232,6 +232,7 @@ mod tests {
             name: name.into(),
             api_origins: Vec::new(),
             download_origins: Vec::new(),
+            enabled: true,
         }
     }
 

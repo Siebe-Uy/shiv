@@ -4066,6 +4066,70 @@ mod tests {
         assert!(run_until(&app, Duration::from_secs(10), move |a| {
             ids(a).len() == 2
         }));
+
+        let custom_switch = ElementHandle::find_by_accessible_label(&app, "Example Community")
+            .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Switch))
+            .expect("Example Community switch");
+        custom_switch.invoke_accessible_default_action();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            a.global::<SourcesState>()
+                .get_rows()
+                .row_data(0)
+                .is_some_and(|row| !row.enabled && row.detail.as_str() == "Disabled")
+        }));
+        let check_off = paths.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            Registry::load(&check_off)
+                .ok()
+                .and_then(|r| r.sources().first().map(|s| !s.enabled))
+                == Some(true)
+        }));
+        assert!(
+            run_until(&app, Duration::from_secs(5), move |a| ids(a) == ["catalog"]),
+            "{:?}",
+            ids(&app)
+        );
+        let custom_disabled_sources: Vec<String> = app
+            .global::<BrowseState>()
+            .get_sources()
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(
+            custom_disabled_sources,
+            ["All sources (1)", "GameBanana (1)"]
+        );
+
+        let custom_switch = ElementHandle::find_by_accessible_label(&app, "Example Community")
+            .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Switch))
+            .expect("Example Community switch");
+        custom_switch.invoke_accessible_default_action();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            a.global::<SourcesState>()
+                .get_rows()
+                .row_data(0)
+                .is_some_and(|row| row.enabled && row.detail.as_str() != "Disabled")
+        }));
+        let check_on = paths.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            Registry::load(&check_on)
+                .ok()
+                .and_then(|r| r.sources().first().map(|s| s.enabled))
+                == Some(true)
+        }));
+        assert!(run_until(&app, Duration::from_secs(10), move |a| {
+            ids(a).len() == 2
+        }));
+        let custom_reenabled_sources: Vec<String> = app
+            .global::<BrowseState>()
+            .get_sources()
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(
+            custom_reenabled_sources,
+            ["All sources (2)", "GameBanana (1)", "Example Community (1)"]
+        );
         source_filter::set_dir_for_test(None);
     }
 

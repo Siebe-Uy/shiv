@@ -89,6 +89,10 @@ pub enum RegistryError {
     Sidecar(#[from] sidecar::SidecarError),
 }
 
+const fn default_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddedSource {
     pub descriptor_url: String,
@@ -104,6 +108,10 @@ pub struct AddedSource {
     pub api_origins: Vec<String>,
     #[serde(default)]
     pub download_origins: Vec<String>,
+    /// Whether Shiv fetches and lists mods from this registry. Defaults to `true`
+    /// for entries saved before toggles existed.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
 }
 
 impl AddedSource {
@@ -216,6 +224,59 @@ impl Registry {
         self.sources
             .retain(|s| !(s.origin == origin && s.source_id == source_id));
         if self.sources.len() == before {
+            return Ok(());
+        }
+        self.save()
+    }
+
+    /// Enable or disable a saved source without removing it.
+    ///
+    /// # Errors
+    ///
+    /// [`RegistryError::Io`] or [`RegistryError::Parse`] when saving fails.
+    pub fn set_enabled(
+        &mut self,
+        origin: &str,
+        source_id: &str,
+        enabled: bool,
+    ) -> Result<(), RegistryError> {
+        let Some(source) = self
+            .sources
+            .iter_mut()
+            .find(|s| s.origin == origin && s.source_id == source_id)
+        else {
+            return Ok(());
+        };
+        if source.enabled == enabled {
+            return Ok(());
+        }
+        source.enabled = enabled;
+        self.save()
+    }
+
+    /// Apply a batch of `(origin, source_id, enabled)` states to matching saved
+    /// sources, saving once when any state changed.
+    ///
+    /// # Errors
+    ///
+    /// [`RegistryError::Io`] or [`RegistryError::Parse`] when saving fails.
+    pub fn apply_enabled(
+        &mut self,
+        states: &[(String, String, bool)],
+    ) -> Result<(), RegistryError> {
+        let mut changed = false;
+        for (origin, source_id, enabled) in states {
+            if let Some(source) = self
+                .sources
+                .iter_mut()
+                .find(|s| s.origin == *origin && s.source_id == *source_id)
+                && source.enabled != *enabled
+            {
+                source.enabled = *enabled;
+                changed = true;
+            }
+        }
+        if !changed {
             return Ok(());
         }
         self.save()

@@ -387,10 +387,10 @@ export component BrowsePage inherits Rectangle {
 
                 if (BrowseState.load-state == LoadState.ready || !BrowseState.catalog-shown) && BrowseState.mods.length == 0: CenteredMessage {
                     title: !BrowseState.gamebanana-enabled && BrowseState.sources.length <= 1
-                        ? "GameBanana is disabled"
+                        ? "No mod sources enabled"
                         : "No mods match";
                     detail: !BrowseState.gamebanana-enabled && BrowseState.sources.length <= 1
-                        ? "Enable GameBanana or add a custom source in Settings \u{2192} Sources."
+                        ? "Enable a source or add a custom source in Settings \u{2192} Sources."
                         : "Try a different search or category.";
                 }
 

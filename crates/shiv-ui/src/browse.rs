@@ -1889,6 +1889,12 @@ impl Browse {
         if !gb_enabled && key == source_filter::SourceKey::Catalog {
             key = source_filter::SourceKey::All;
         }
+        if let source_filter::SourceKey::Added { origin, source_id } = &key
+            && crate::sources::is_source_disabled(origin, source_id)
+        {
+            *self.source.borrow_mut() = source_filter::SourceKey::All;
+            key = source_filter::SourceKey::All;
+        }
         let registry = registry_entries();
         let options = source_filter::Options::new(
             catalog.len(),

@@ -9,8 +9,9 @@ export struct SourceRow {
     id: string,
     name: string,
     descriptor: string,
-    /// Mod count, blocked mods, or why the entry needs adding again.
+    /// Mod count, blocked mods, Disabled, or why the entry needs adding again.
     detail: string,
+    enabled: bool,
 }
 
 export global SourcesState {
@@ -32,6 +33,7 @@ export global SourcesState {
     callback cancel-add();
     callback remove(string, string);
     callback toggle-gamebanana(bool);
+    callback toggle-source(string, string, bool);
     callback open-link(string);
     callback dismiss-banner();
 }
@@ -39,6 +41,7 @@ export global SourcesState {
 component SourceCard inherits Rectangle {
     in property <SourceRow> item;
     callback removed();
+    callback toggled(bool);
 
     height: (root.item.detail != "" ? 104px : 84px) + 2 * Theme.s1;
     background: Theme.raised;
@@ -81,11 +84,23 @@ component SourceCard inherits Rectangle {
             }
         }
 
-        VerticalLayout {
+        HorizontalLayout {
             alignment: center;
-            TextButton {
-                text: "Remove";
-                clicked => { root.removed(); }
+            spacing: Theme.s2;
+            VerticalLayout {
+                alignment: center;
+                TextButton {
+                    text: "Remove";
+                    clicked => { root.removed(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Switch {
+                    label: root.item.name;
+                    checked: root.item.enabled;
+                    toggled => { root.toggled(!root.item.enabled); }
+                }
             }
         }
     }
@@ -279,6 +294,7 @@ export component SourcesPage inherits Rectangle {
                 for row in SourcesState.rows: SourceCard {
                     item: row;
                     removed => { SourcesState.remove(row.origin, row.id); }
+                    toggled(enabled) => { SourcesState.toggle-source(row.origin, row.id, enabled); }
                 }
             }
         }
