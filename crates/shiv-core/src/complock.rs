@@ -532,6 +532,8 @@ pub struct GameinfoCard {
     pub link: Option<String>,
     pub link_text: Option<String>,
     pub text: Option<String>,
+    pub avg: Option<String>,
+    pub low: Option<String>,
     pub updated: Option<String>,
     pub convars: Vec<ConfigEntry>,
     pub fov: Option<Fov>,
@@ -674,6 +676,8 @@ fn parse_gameinfo(b: &RawBase) -> GameinfoCard {
         link: b.link.clone(),
         link_text: b.link_text.clone(),
         text: b.text.clone(),
+        avg: b.avg.clone(),
+        low: b.low.clone(),
         updated: b.updated.clone(),
         convars: b.gameinfo.clone(),
         fov: b.fov.as_ref().map(|f| Fov {

@@ -721,6 +721,12 @@ fn complock_card(
         .unwrap_or("By HoppCX and jcStani");
     let link_url = complock::SITE;
     let link_text = "deadlockconfig.com";
+    let (avg, low) = pack.gameinfo_card().map_or(("", ""), |c| {
+        (
+            c.avg.as_deref().unwrap_or(""),
+            c.low.as_deref().unwrap_or(""),
+        )
+    });
     let unavailable = |subtitle: &str| PerfComplock {
         title: COMPLOCK_TITLE.into(),
         subtitle: subtitle.into(),
@@ -728,6 +734,8 @@ fn complock_card(
         by: by.into(),
         link_url: link_url.into(),
         link_text: link_text.into(),
+        avg: SharedString::new(),
+        low: SharedString::new(),
         available: false,
     };
     if pack_needs_update(pack, latest_release) {
@@ -758,6 +766,8 @@ fn complock_card(
         by: by.into(),
         link_url: link_url.into(),
         link_text: link_text.into(),
+        avg: avg.into(),
+        low: low.into(),
         available: true,
     }
 }
@@ -1527,7 +1537,12 @@ impl Perf {
             .get(&option.id)
             .copied()
             .and_then(|i| option.choices.get(i));
-        let (avg, low) = choice.map_or((&option.avg, &option.low), |c| (&c.avg, &c.low));
+        let avg = choice
+            .and_then(|c| c.avg.as_deref())
+            .or(option.avg.as_deref());
+        let low = choice
+            .and_then(|c| c.low.as_deref())
+            .or(option.low.as_deref());
         self.pack_row(PackRowInfo {
             kind: PerfPackKind::Option,
             id: &option.id,
@@ -1536,8 +1551,8 @@ impl Perf {
             by: option.by.as_deref(),
             link: option.link.as_deref(),
             link_text: option.link_text.as_deref(),
-            avg: avg.as_deref(),
-            low: low.as_deref(),
+            avg,
+            low,
             text: choice
                 .and_then(|c| c.text.as_deref())
                 .or(option.text.as_deref()),
@@ -1580,11 +1595,29 @@ impl Perf {
                     .position(|c| c.default)
                     .unwrap_or_default()
             });
+        let detail = hud
+            .choices
+            .get(picked)
+            .map(|c| {
+                let mut parts = Vec::new();
+                if let Some(a) = c.avg.as_deref() {
+                    parts.push(format!("{a} avg"));
+                }
+                if let Some(l) = c.low.as_deref().filter(|l| *l != "\u{2014}") {
+                    parts.push(format!("{l} 1% low"));
+                }
+                if parts.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}: {}", c.title, parts.join(" \u{b7} "))
+                }
+            })
+            .unwrap_or_default();
         self.pack_row(PackRowInfo {
             kind: PerfPackKind::Hud,
             id: PACK_HUD_ID,
             title: &hud.title,
-            detail: String::new(),
+            detail,
             by: hud.by.as_deref(),
             link: hud.link.as_deref(),
             link_text: hud.link_text.as_deref(),
@@ -3245,5 +3278,23 @@ mod tests {
         assert_eq!(rank("r_ssao", Some(&m), "ssao"), Some(2));
         assert_eq!(rank("r_ssao", Some(&m), "occlusion"), Some(4));
         assert_eq!(rank("r_ssao", Some(&m), "shadow"), None);
+    }
+
+    #[test]
+    fn complock_card_exposes_gameinfo_gains_and_hud_choice_detail() {
+        let catalog = Catalog::parse(crate::tests::PERF_CATALOG.as_bytes()).expect("catalog");
+        let pack = complock::baked_pack();
+        let card = complock_card(Some(&catalog), &pack, None);
+        assert!(card.available);
+        assert_eq!(card.avg.as_str(), "+16.3%");
+        assert_eq!(card.low.as_str(), "+14.3%");
+
+        let hud = pack.hud().expect("baked hud");
+        assert!(hud.avg.is_some());
+        assert!(
+            hud.choices
+                .iter()
+                .any(|c| c.avg.is_some() && c.low.is_some())
+        );
     }
 }

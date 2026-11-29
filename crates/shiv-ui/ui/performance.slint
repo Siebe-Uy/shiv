@@ -26,6 +26,8 @@ export struct PerfComplock {
     by: string,
     link-url: string,
     link-text: string,
+    avg: string,
+    low: string,
     available: bool,
 }
 
@@ -447,7 +449,7 @@ component PackCard inherits Rectangle {
                         font-size: Theme.text-sm;
                         overflow: elide;
                     }
-                    if root.item.kind == PerfPackKind.fov: Text {
+                    if root.item.detail != "": Text {
                         text: root.item.detail;
                         color: Theme.text-muted;
                         font-size: Theme.text-sm;
@@ -490,13 +492,13 @@ component PackCard inherits Rectangle {
                     HorizontalLayout {
                         alignment: end;
                         spacing: 6px;
-                        Text { text: root.item.avg; color: Theme.success; font-size: Theme.text-md; font-weight: 600; }
+                        Text { text: root.item.avg; color: root.item.avg == "\u{b1}0%" ? Theme.text-muted : Theme.success; font-size: Theme.text-md; font-weight: 600; }
                         Text { text: "avg"; color: Theme.text-muted; font-size: Theme.text-sm; vertical-alignment: center; width: 46px; }
                     }
                     if root.item.low != "": HorizontalLayout {
                         alignment: end;
                         spacing: 6px;
-                        Text { text: root.item.low; color: Theme.success; font-size: Theme.text-md; font-weight: 600; }
+                        Text { text: root.item.low; color: root.item.low == "\u{b1}0%" ? Theme.text-muted : Theme.success; font-size: Theme.text-md; font-weight: 600; }
                         Text { text: "1% low"; color: Theme.text-muted; font-size: Theme.text-sm; vertical-alignment: center; width: 46px; }
                     }
                 }
@@ -877,12 +879,22 @@ component PerfShell inherits Rectangle {
                         vertical-alignment: center;
                         width: 64px;
                     }
-                    if root.complock-view: PresetChip {
-                        label: "CompLock (recommended)";
-                        tip: PerfState.complock.note;
-                        available: PerfState.complock.available;
-                        active: PerfState.complock-staged;
-                        clicked => { PerfState.stage-complock(); }
+                    if root.complock-view: HorizontalLayout {
+                        spacing: Theme.s1;
+                        PresetChip {
+                            label: "CompLock (recommended)";
+                            tip: PerfState.complock.note;
+                            available: PerfState.complock.available;
+                            active: PerfState.complock-staged;
+                            clicked => { PerfState.stage-complock(); }
+                        }
+                        if PerfState.complock.available && PerfState.complock.avg != "": Text {
+                            text: PerfState.complock.avg + " avg" + (PerfState.complock.low != "" ? " · " + PerfState.complock.low + " 1% low" : "");
+                            color: Theme.success;
+                            font-size: Theme.text-sm;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
                     if !root.complock-view: HorizontalLayout {
                         spacing: Theme.s1;

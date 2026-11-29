@@ -1,7 +1,7 @@
 {
   "repo": "deadlock-mod-manager/deadlock-mod-manager",
   "branch": "main",
-  "commit": "aeca8fa7fc5a27132389cea2581594044edca782",
+  "commit": "5b879c96f4242de82c434605310819d029521bc9",
   "paths": [
     "apps/desktop/src-tauri/src/mod_manager/mod_health.rs",
     "apps/desktop/src-tauri/src/mod_manager/vdata_history.rs",
