@@ -1287,6 +1287,22 @@ pub(crate) fn show_nsfw() -> bool {
     out
 }
 
+/// Set `Show NSFW` directly (startup preference or Settings switch).
+pub(crate) fn set_show_nsfw(show: bool) {
+    let mut changed = false;
+    with_browse(|b| {
+        if b.list.show_nsfw.get() != show {
+            changed = true;
+            b.list.set_show_nsfw(show);
+            b.with_state(|s| s.set_show_nsfw(show));
+            b.detail_images_changed();
+        }
+    });
+    if changed {
+        crate::installed::nsfw_changed();
+    }
+}
+
 /// Whether the loaded catalog marks `id` NSFW; `None` when no catalog has
 /// loaded (or Browse is not attached).
 pub(crate) fn catalog_nsfw(id: &str) -> Option<bool> {
@@ -1665,13 +1681,9 @@ fn wire_callbacks(state: &BrowseState<'_>) {
     state.on_dismiss_banner(handle(|b| b.set_banner("")));
     state.on_shown(refresh_installed);
     state.on_toggle_nsfw(|| {
-        with_browse(|b| {
-            let show = !b.list.show_nsfw.get();
-            b.list.set_show_nsfw(show);
-            b.with_state(|s| s.set_show_nsfw(show));
-            b.detail_images_changed();
-        });
-        crate::installed::nsfw_changed();
+        let mut next = false;
+        with_browse(|b| next = !b.list.show_nsfw.get());
+        set_show_nsfw(next);
     });
     state.on_open_detail(|id| with_browse(|b| b.open_detail(id.as_str())));
     state.on_close_detail(handle(|b| b.close_detail()));

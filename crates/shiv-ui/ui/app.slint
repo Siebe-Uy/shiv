@@ -96,59 +96,6 @@ component UpdateRow inherits Rectangle {
     }
 }
 
-component SettingsRow inherits Rectangle {
-    in property <bool> active;
-    callback clicked;
-
-    accessible-role: tab;
-    accessible-label: "Settings";
-    accessible-item-selected: root.active;
-    accessible-action-default => { root.clicked(); }
-
-    height: 28px;
-    border-radius: Theme.radius;
-    background: root.active ? Theme.raised : (ta.has-hover ? Theme.hover : transparent);
-
-    Rectangle {
-        x: 0px;
-        y: 6px;
-        width: 2px;
-        height: parent.height - 12px;
-        background: Theme.accent;
-        visible: root.active;
-    }
-
-    Path {
-        x: Theme.s2;
-        y: (parent.height - self.height) / 2;
-        width: 14px;
-        height: 14px;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        commands: "M 2 4 L 14 4 M 2 8 L 14 8 M 2 12 L 14 12 M 5 2.5 L 5 5.5 M 11 6.5 L 11 9.5 M 7 10.5 L 7 13.5";
-        stroke: root.active ? Theme.accent : Theme.text-muted;
-        stroke-width: 1.5px;
-        fill: transparent;
-    }
-
-    Text {
-        x: Theme.s2 + 22px;
-        width: parent.width - 2 * Theme.s2 - 22px;
-        height: parent.height;
-        text: "Settings";
-        color: root.active ? Theme.text : Theme.text-muted;
-        font-size: Theme.text-sm;
-        font-weight: root.active ? 600 : 400;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 export component App inherits Window {
     title: "Shiv";
     icon: @image-url("assets/shiv-icon-64.png");
@@ -206,15 +153,27 @@ export component App inherits Window {
                 spacing: 4px;
 
                 Rectangle {
-                    height: 52px;
+                    height: 48px;
 
                     Image {
-                        x: 0px;
+                        x: Theme.s2;
                         y: (parent.height - self.height) / 2;
-                        width: parent.width;
-                        height: Theme.s4 + Theme.s1;
+                        width: 84px;
+                        height: 36px;
                         source: @image-url("assets/shiv-wordmark.svg");
                         image-fit: contain;
+                        horizontal-alignment: left;
+                    }
+
+                    if root.app-version != "": Text {
+                        x: parent.width - Theme.s2 - self.width;
+                        y: (parent.height - self.height) / 2 + 4px;
+                        text: root.app-version;
+                        color: Theme.text-faint;
+                        font-size: Theme.text-sm;
+                        horizontal-alignment: right;
+                        accessible-role: text;
+                        accessible-label: "Shiv version " + root.app-version;
                     }
                 }
 
@@ -299,14 +258,6 @@ export component App inherits Window {
                     background: Theme.border;
                 }
 
-                SettingsRow {
-                    active: root.screen == Screen.settings;
-                    clicked => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.settings;
-                    }
-                }
-
                 // One row: quiet check button, progress line, or the
                 // update action. A managed install opens the release
                 // page instead of applying anything.
@@ -344,15 +295,12 @@ export component App inherits Window {
 
                 if SettingsState.tracker-ready: TrackerLinksPanel { }
 
-                LaunchPanel { }
-
-                if root.app-version != "": Text {
-                    text: root.app-version;
-                    color: Theme.text-faint;
-                    font-size: Theme.text-sm;
-                    horizontal-alignment: left;
-                    accessible-role: text;
-                    accessible-label: "Shiv version " + root.app-version;
+                LaunchPanel {
+                    settings-active: root.screen == Screen.settings;
+                    open-settings => {
+                        BrowseState.has-return-screen = false;
+                        root.screen = Screen.settings;
+                    }
                 }
             }
 

@@ -2,10 +2,11 @@
 //! account discovery, and external tracker profile links.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use shiv_core::game::{self, GameError, GamePaths};
 use shiv_core::settings::{self, AppSettings, StartupScreen};
 use shiv_core::steam_user::{self, SteamAccount, TrackerSite};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
@@ -13,12 +14,14 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use crate::{App, Screen, SettingsState};
 
 pub(crate) type DiscoverAccounts = Arc<dyn Fn() -> Vec<SteamAccount> + Send + Sync>;
+pub(crate) type DetectGame = Arc<dyn Fn() -> Result<GamePaths, GameError> + Send + Sync>;
 pub(crate) type Opener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct Deps {
     pub settings_path: Option<PathBuf>,
     pub discover_accounts: DiscoverAccounts,
+    pub detect_game: DetectGame,
     pub opener: Opener,
 }
 
@@ -27,6 +30,7 @@ impl Deps {
         Self {
             settings_path: settings::default_path(),
             discover_accounts: Arc::new(steam_user::discover_accounts),
+            detect_game: Arc::new(game::locate),
             opener: Arc::new(crate::open_system_link),
         }
     }
@@ -49,6 +53,10 @@ struct Settings {
     detected: RefCell<Vec<SteamAccount>>,
     discovering: Cell<bool>,
     attempted_discovery: Cell<bool>,
+    detected_game_path: RefCell<Option<PathBuf>>,
+    detecting_game: Cell<bool>,
+    attempted_game_detect: Cell<bool>,
+    picking_game_path: Cell<bool>,
     startup_options: Rc<VecModel<SharedString>>,
     detected_accounts: Rc<VecModel<SharedString>>,
     writer: crate::SerialWriter,
@@ -69,6 +77,10 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
         detected: RefCell::new(Vec::new()),
         discovering: Cell::new(false),
         attempted_discovery: Cell::new(false),
+        detected_game_path: RefCell::new(None),
+        detecting_game: Cell::new(false),
+        attempted_game_detect: Cell::new(false),
+        picking_game_path: Cell::new(false),
         startup_options: startup_options.clone(),
         detected_accounts: detected_accounts.clone(),
         writer: crate::SerialWriter::new(),
@@ -89,6 +101,10 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
         app.global::<SettingsState>()
             .set_player_id_input(override_id.to_string().into());
     }
+    if let Some(game_path) = ctrl.state.borrow().game_path_override.as_deref() {
+        app.global::<SettingsState>()
+            .set_game_path_input(game_path.into());
+    }
 
     let ui = app.global::<SettingsState>();
     ui.on_shown(|| with_settings(|s| s.shown()));
@@ -96,7 +112,12 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
     ui.on_toggle_section(|name, visible| {
         with_settings(|s| s.toggle_section(name.as_str(), visible));
     });
+    ui.on_toggle_nsfw_default(|show| with_settings(|s| s.toggle_nsfw_default(show)));
+    ui.on_save_game_path(|raw| with_settings(|s| s.save_game_path(raw.as_str())));
+    ui.on_clear_game_path(|| with_settings(|s| s.clear_game_path()));
+    ui.on_pick_game_path(|| with_settings(|s| s.pick_game_path()));
     ui.on_select_detected_account(|idx| with_settings(|s| s.select_detected_account(idx)));
+    ui.on_refresh_accounts(|| with_settings(|s| s.refresh_accounts()));
     ui.on_save_player_id(|raw| with_settings(|s| s.save_player_id(raw.as_str())));
     ui.on_clear_player_id(|| with_settings(|s| s.clear_player_id()));
     ui.on_toggle_tracker(|site, visible| {
@@ -110,6 +131,7 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
     });
 
     ctrl.refresh_accounts();
+    ctrl.detect_game_path();
 }
 
 /// Map a `StartupScreen` enum variant to its Slint [`Screen`].
@@ -138,6 +160,37 @@ impl Settings {
         if !self.attempted_discovery.get() && self.detected.borrow().is_empty() {
             self.refresh_accounts();
         }
+        if !self.attempted_game_detect.get() && self.detected_game_path.borrow().is_none() {
+            self.detect_game_path();
+        }
+        self.sync_ui();
+    }
+
+    fn detect_game_path(&self) {
+        if self.detecting_game.replace(true) {
+            return;
+        }
+        let detect = self.deps.detect_game.clone();
+        let weak = self.weak.clone();
+        let started = crate::spawn_worker(
+            "shiv-detect-game",
+            move || detect().ok().map(|p| p.root),
+            move |result| {
+                let path = result.ok().flatten();
+                let _ = weak.upgrade_in_event_loop(move |_| {
+                    with_settings(|s| s.game_path_detected(path));
+                });
+            },
+        );
+        if !started {
+            self.detecting_game.set(false);
+        }
+    }
+
+    fn game_path_detected(&self, path: Option<PathBuf>) {
+        self.detecting_game.set(false);
+        self.attempted_game_detect.set(true);
+        *self.detected_game_path.borrow_mut() = path;
         self.sync_ui();
     }
 
@@ -210,6 +263,119 @@ impl Settings {
             st.startup_screen = chosen;
             st.clone()
         };
+        self.sync_ui();
+        self.persist(snapshot);
+    }
+
+    fn toggle_nsfw_default(&self, show: bool) {
+        let snapshot = {
+            let mut st = self.state.borrow_mut();
+            if st.show_nsfw_by_default == show {
+                return;
+            }
+            st.show_nsfw_by_default = show;
+            st.clone()
+        };
+        crate::browse::set_show_nsfw(show);
+        self.sync_ui();
+        self.persist(snapshot);
+    }
+
+    fn pick_game_path(&self) {
+        if self.picking_game_path.replace(true) {
+            return;
+        }
+        let weak = self.weak.clone();
+        let started = crate::spawn_worker(
+            "shiv-pick-game",
+            || {
+                rfd::FileDialog::new()
+                    .set_title("Select your Deadlock install folder")
+                    .pick_folder()
+            },
+            move |result| {
+                let folder = result.ok().flatten();
+                let _ = weak.upgrade_in_event_loop(move |_| {
+                    with_settings(|s| {
+                        s.picking_game_path.set(false);
+                        if let Some(folder) = folder {
+                            s.save_game_path(&folder.to_string_lossy());
+                        }
+                    });
+                });
+            },
+        );
+        if !started {
+            self.picking_game_path.set(false);
+        }
+    }
+
+    fn save_game_path(&self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.clear_game_path();
+            return;
+        }
+        let candidate = trimmed.to_owned();
+        let weak = self.weak.clone();
+        let started = crate::spawn_worker(
+            "shiv-validate-game",
+            move || game::validate_root(Path::new(&candidate)).map(|p| p.root),
+            move |result| {
+                let outcome = match result {
+                    Ok(res) => res,
+                    Err(e) => Err(e),
+                };
+                let _ = weak.upgrade_in_event_loop(move |_| {
+                    with_settings(|s| s.finish_save_game_path(outcome));
+                });
+            },
+        );
+        if !started {
+            self.with_ui(|ui| {
+                ui.set_game_path_error("Could not start a background thread.".into());
+            });
+        }
+    }
+
+    fn finish_save_game_path(&self, outcome: Result<PathBuf, String>) {
+        match outcome {
+            Ok(root) => {
+                let normalized = root.to_string_lossy().into_owned();
+                let snapshot = {
+                    let mut st = self.state.borrow_mut();
+                    st.game_path_override = Some(normalized.clone());
+                    st.clone()
+                };
+                crate::set_game_root_override(Some(root));
+                crate::launch::refresh();
+                crate::installed::reload();
+                self.with_ui(|ui| {
+                    ui.set_game_path_error("".into());
+                    ui.set_game_path_input(normalized.into());
+                });
+                self.sync_ui();
+                self.persist(snapshot);
+            }
+            Err(err) => {
+                self.with_ui(|ui| ui.set_game_path_error(err.into()));
+            }
+        }
+    }
+
+    fn clear_game_path(&self) {
+        let snapshot = {
+            let mut st = self.state.borrow_mut();
+            st.game_path_override = None;
+            st.clone()
+        };
+        crate::set_game_root_override(None);
+        crate::launch::refresh();
+        crate::installed::reload();
+        self.with_ui(|ui| {
+            ui.set_game_path_error("".into());
+            ui.set_game_path_input("".into());
+        });
         self.sync_ui();
         self.persist(snapshot);
     }
@@ -408,6 +574,16 @@ impl Settings {
             }
         }
 
+        let detected_game_path = self
+            .detected_game_path
+            .borrow()
+            .as_ref()
+            .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+        let has_game_path_override = st
+            .game_path_override
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+
         self.startup_options.set_vec(startup_labels);
         self.detected_accounts.set_vec(account_options);
         self.with_ui(|ui| {
@@ -419,6 +595,9 @@ impl Settings {
             ui.set_show_profiles(!st.hidden.profiles);
             ui.set_show_activity(!st.hidden.activity);
             ui.set_show_tracker_links(!st.hidden.tracker_links);
+            ui.set_show_nsfw_by_default(st.show_nsfw_by_default);
+            ui.set_detected_game_path(detected_game_path.into());
+            ui.set_has_game_path_override(has_game_path_override);
 
             ui.set_tracker_ready(tracker_ready);
             ui.set_tracker_account_summary(summary.into());

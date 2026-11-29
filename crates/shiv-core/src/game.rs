@@ -40,6 +40,47 @@ impl GamePaths {
     }
 }
 
+/// Validate a user-selected Deadlock install folder (accepting either the
+/// `Deadlock` root, `Deadlock/game`, or `Deadlock/game/citadel`).
+///
+/// # Errors
+///
+/// Returns an actionable explanation when no `game/citadel/gameinfo.gi` exists
+/// under the selected folder.
+pub fn validate_root(path: &Path) -> Result<GamePaths, String> {
+    let trimmed = path.to_string_lossy();
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() {
+        return Err("Enter the Deadlock install folder path.".into());
+    }
+    let given = PathBuf::from(trimmed);
+    let mut candidates = vec![given.clone()];
+    if given
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("citadel"))
+        && let Some(game_dir) = given.parent()
+        && game_dir
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("game"))
+        && let Some(root) = game_dir.parent()
+    {
+        candidates.push(root.to_path_buf());
+    } else if given
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("game"))
+        && let Some(root) = given.parent()
+    {
+        candidates.push(root.to_path_buf());
+    }
+    for root in candidates {
+        let paths = GamePaths::from_root(root);
+        if paths.gameinfo.is_file() {
+            return Ok(paths);
+        }
+    }
+    Err("Folder must contain game/citadel/gameinfo.gi.".into())
+}
+
 fn find_in(steam: &SteamDir) -> Result<Option<PathBuf>, GameError> {
     let Some((app, library)) = steam.find_app(DEADLOCK_APP_ID)? else {
         return Ok(None);
@@ -270,5 +311,20 @@ mod tests {
             p.gameinfo,
             PathBuf::from("/g/Deadlock/game/citadel/gameinfo.gi")
         );
+    }
+
+    #[test]
+    fn validate_root_normalizes_root_game_or_citadel_and_rejects_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Deadlock");
+        let citadel = root.join("game").join("citadel");
+        std::fs::create_dir_all(&citadel).unwrap();
+        std::fs::write(citadel.join("gameinfo.gi"), "\"GameInfo\" {}\n").unwrap();
+
+        assert_eq!(validate_root(&root).unwrap().root, root);
+        assert_eq!(validate_root(&root.join("game")).unwrap().root, root);
+        assert_eq!(validate_root(&citadel).unwrap().root, root);
+        assert!(validate_root(Path::new("")).is_err());
+        assert!(validate_root(dir.path()).is_err());
     }
 }

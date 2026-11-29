@@ -17,6 +17,12 @@ export global SettingsState {
     in property <bool> show-profiles: true;
     in property <bool> show-activity: true;
     in property <bool> show-tracker-links: true;
+    in property <bool> show-nsfw-by-default: false;
+
+    in property <string> detected-game-path;
+    in-out property <string> game-path-input;
+    in property <string> game-path-error;
+    in property <bool> has-game-path-override: false;
 
     in property <bool> tracker-ready: false;
     in property <string> tracker-account-summary;
@@ -37,7 +43,12 @@ export global SettingsState {
     callback shown();
     callback select-startup(int);
     callback toggle-section(string, bool);
+    callback toggle-nsfw-default(bool);
+    callback save-game-path(string);
+    callback clear-game-path();
+    callback pick-game-path();
     callback select-detected-account(int);
+    callback refresh-accounts();
     callback save-player-id(string);
     callback clear-player-id();
     callback toggle-tracker(string, bool);
@@ -87,45 +98,56 @@ component TrackerIconButton inherits Rectangle {
 }
 
 // Compact bottom-left sidebar block directly above LaunchPanel.
-export component TrackerLinksPanel inherits VerticalLayout {
-    spacing: 6px;
+export component TrackerLinksPanel inherits Rectangle {
+    height: layout.preferred-height;
+    vertical-stretch: 0;
 
-    Text {
-        text: "Your tracker profile";
-        color: Theme.text-muted;
-        font-size: 11px;
-        font-weight: 600;
-        letter-spacing: 0.4px;
-        overflow: elide;
-    }
-
-    HorizontalLayout {
-        spacing: Theme.s1;
+    layout := VerticalLayout {
+        padding-left: Theme.s2;
+        padding-right: Theme.s2;
+        padding-top: Theme.s1;
+        padding-bottom: Theme.s1;
+        spacing: 6px;
         alignment: start;
 
-        if SettingsState.show-deadlocklabs: TrackerIconButton {
-            label: "Deadlock Labs";
-            tip: "Deadlock Labs (" + SettingsState.active-account-id + ")";
-            icon: @image-url("assets/trackers/deadlocklabs.png");
-            clicked => { SettingsState.open-tracker("deadlocklabs"); }
+        Text {
+            text: "Your tracker profile";
+            color: Theme.text-muted;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.4px;
+            horizontal-alignment: left;
+            overflow: elide;
         }
-        if SettingsState.show-deadchaps: TrackerIconButton {
-            label: "Deadchaps";
-            tip: "Deadchaps (" + SettingsState.active-account-id + ")";
-            icon: @image-url("assets/trackers/deadchaps.png");
-            clicked => { SettingsState.open-tracker("deadchaps"); }
-        }
-        if SettingsState.show-statlocker: TrackerIconButton {
-            label: "Statlocker";
-            tip: "Statlocker (" + SettingsState.active-account-id + ")";
-            icon: @image-url("assets/trackers/statlocker.png");
-            clicked => { SettingsState.open-tracker("statlocker"); }
-        }
-        if SettingsState.show-deadlock-api: TrackerIconButton {
-            label: "Deadlock API";
-            tip: "Deadlock API (" + SettingsState.active-account-id + ")";
-            icon: @image-url("assets/trackers/deadlock-api.png");
-            clicked => { SettingsState.open-tracker("deadlock-api"); }
+
+        HorizontalLayout {
+            spacing: Theme.s1;
+            alignment: start;
+
+            if SettingsState.show-deadlocklabs: TrackerIconButton {
+                label: "Deadlock Labs";
+                tip: "Deadlock Labs (" + SettingsState.active-account-id + ")";
+                icon: @image-url("assets/trackers/deadlocklabs.png");
+                clicked => { SettingsState.open-tracker("deadlocklabs"); }
+            }
+            if SettingsState.show-deadchaps: TrackerIconButton {
+                label: "Deadchaps";
+                tip: "Deadchaps (" + SettingsState.active-account-id + ")";
+                icon: @image-url("assets/trackers/deadchaps.png");
+                clicked => { SettingsState.open-tracker("deadchaps"); }
+            }
+            if SettingsState.show-statlocker: TrackerIconButton {
+                label: "Statlocker";
+                tip: "Statlocker (" + SettingsState.active-account-id + ")";
+                icon: @image-url("assets/trackers/statlocker.png");
+                clicked => { SettingsState.open-tracker("statlocker"); }
+            }
+            if SettingsState.show-deadlock-api: TrackerIconButton {
+                label: "Deadlock API";
+                tip: "Deadlock API (" + SettingsState.active-account-id + ")";
+                icon: @image-url("assets/trackers/deadlock-api.png");
+                clicked => { SettingsState.open-tracker("deadlock-api"); }
+            }
         }
     }
 }
@@ -337,6 +359,66 @@ export component SettingsPage inherits Rectangle {
                                 selected(i) => { SettingsState.select-startup(i); }
                             }
                         }
+                        VisibilityRow {
+                            label: "Show NSFW mods by default";
+                            detail: "Show NSFW thumbnails without blurring when Shiv starts.";
+                            checked: SettingsState.show-nsfw-by-default;
+                            toggled => { SettingsState.toggle-nsfw-default(!SettingsState.show-nsfw-by-default); }
+                        }
+                    }
+                }
+
+                // Deadlock install path override card.
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.raised;
+                    VerticalLayout {
+                        padding: Theme.s2;
+                        spacing: Theme.s1;
+                        Text {
+                            text: "Deadlock install path";
+                            color: Theme.text;
+                            font-size: Theme.text-lg;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: SettingsState.detected-game-path != ""
+                                ? "Detected from Steam: " + SettingsState.detected-game-path
+                                : "Deadlock was not detected automatically in Steam.";
+                            color: Theme.text-muted;
+                            font-size: Theme.text-sm;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s1;
+                            SearchField {
+                                placeholder: "Custom Deadlock folder (e.g. /games/Deadlock)";
+                                text <=> SettingsState.game-path-input;
+                                accepted(p) => { SettingsState.save-game-path(p); }
+                                horizontal-stretch: 1;
+                            }
+                            Button {
+                                text: "Browse...";
+                                clicked => { SettingsState.pick-game-path(); }
+                            }
+                            Button {
+                                text: "Save path";
+                                primary: true;
+                                clicked => { SettingsState.save-game-path(SettingsState.game-path-input); }
+                            }
+                            if SettingsState.has-game-path-override: TextButton {
+                                text: "Use detected path";
+                                clicked => { SettingsState.clear-game-path(); }
+                            }
+                        }
+                        if SettingsState.game-path-error != "": Text {
+                            text: SettingsState.game-path-error;
+                            color: Theme.danger;
+                            font-size: Theme.text-sm;
+                            wrap: word-wrap;
+                        }
                     }
                 }
 
@@ -422,11 +504,20 @@ export component SettingsPage inherits Rectangle {
                             font-size: Theme.text-lg;
                             font-weight: 600;
                         }
-                        Text {
-                            text: SettingsState.tracker-account-summary;
-                            color: Theme.text-muted;
-                            font-size: Theme.text-sm;
-                            wrap: word-wrap;
+                        HorizontalLayout {
+                            spacing: Theme.s1;
+                            Text {
+                                text: SettingsState.tracker-account-summary;
+                                color: Theme.text-muted;
+                                font-size: Theme.text-sm;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                            TextButton {
+                                text: "Detect again";
+                                clicked => { SettingsState.refresh-accounts(); }
+                            }
                         }
 
                         if SettingsState.detected-accounts.length > 1: HorizontalLayout {

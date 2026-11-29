@@ -49,13 +49,32 @@ mod updater;
 /// The API serves its routes under `/api` (`/api/v2/mods`, ...).
 pub(crate) const DEFAULT_API_URL: &str = "https://api.deadlockmods.app/api";
 
-/// Worker body: where Deadlock lives. In debug builds only, `SHIV_GAME_ROOT`
-/// (the `Deadlock` folder) overrides the Steam lookup, for testing against a
-/// throwaway install; it redirects installs too. Release builds ignore it.
+static GAME_ROOT_OVERRIDE: std::sync::OnceLock<std::sync::RwLock<Option<std::path::PathBuf>>> =
+    std::sync::OnceLock::new();
+
+fn game_root_slot() -> &'static std::sync::RwLock<Option<std::path::PathBuf>> {
+    GAME_ROOT_OVERRIDE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+pub(crate) fn set_game_root_override(root: Option<std::path::PathBuf>) {
+    if let Ok(mut guard) = game_root_slot().write() {
+        *guard = root;
+    }
+}
+
+/// Worker body: where Deadlock lives. In debug builds, `SHIV_GAME_ROOT`
+/// (the `Deadlock` folder) overrides everything for testing against a
+/// throwaway install. Otherwise an explicit Settings path override wins when
+/// set, falling back to Steam auto-detection.
 pub(crate) fn locate_game() -> Result<GamePaths, GameError> {
     #[cfg(debug_assertions)]
     if let Some(root) = std::env::var_os("SHIV_GAME_ROOT").filter(|v| !v.is_empty()) {
         return Ok(GamePaths::from_root(root.into()));
+    }
+    if let Ok(guard) = game_root_slot().read()
+        && let Some(root) = guard.as_ref()
+    {
+        return Ok(GamePaths::from_root(root.clone()));
     }
     game::locate()
 }
@@ -284,6 +303,14 @@ fn run() -> Result<(), slint::PlatformError> {
         log::line(format_args!("custom winit backend unavailable: {e}"));
     }
     let app_settings = shiv_core::settings::load();
+    if let Some(override_root) = app_settings
+        .game_path_override
+        .as_deref()
+        .map(std::path::Path::new)
+        .and_then(|p| game::validate_root(p).ok())
+    {
+        set_game_root_override(Some(override_root.root));
+    }
     let app = App::new()?;
     app.set_app_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
     // Override for testing (e.g. an unreachable URL to see the Retry state).
@@ -291,6 +318,9 @@ fn run() -> Result<(), slint::PlatformError> {
     let cache = browse::attach(&app, &api_url);
     let pack = std::sync::Arc::new(pack_store::PackStore::system());
     installed::attach(&app, cache, pack.clone());
+    if app_settings.show_nsfw_by_default {
+        browse::set_show_nsfw(true);
+    }
     conflict::attach(&app);
     launch::attach(&app);
     repair::attach(&app);
@@ -489,16 +519,29 @@ mod tests {
         scroll_id: &str,
         label: &str,
     ) -> i_slint_backend_testing::ElementHandle {
+        let find = || {
+            ElementHandle::find_by_accessible_label(app, label).find(|e| {
+                e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)
+            })
+        };
+        if let Some(el) = find() {
+            return el;
+        }
         let sv = ElementHandle::find_by_element_id(app, scroll_id)
             .next()
             .unwrap_or_else(|| panic!("no scroll container {scroll_id:?}"));
         for _ in 0..35 {
-            if let Some(el) = ElementHandle::find_by_accessible_label(app, label).find(|e| {
-                e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)
-            }) {
+            if let Some(el) = find() {
                 return el;
             }
             sv.scroll(0.0, -240.0);
+            run_until(app, Duration::from_millis(20), |_| false);
+        }
+        for _ in 0..35 {
+            if let Some(el) = find() {
+                return el;
+            }
+            sv.scroll(0.0, 240.0);
             run_until(app, Duration::from_millis(20), |_| false);
         }
         panic!("no button labelled {label:?} inside {scroll_id:?} after scrolling");
@@ -1222,6 +1265,111 @@ mod tests {
             .save(&out)
             .expect("png");
         eprintln!("rendered {}x{} to {out}", shot.width(), shot.height());
+        app.hide().expect("hide");
+    }
+
+    /// Render the offline shell (with sample sidebar state: version, profile,
+    /// tracker icons, Launch + vanilla) to `SHIV_SNAPSHOT_OUT`. Run alone.
+    #[test]
+    #[ignore = "snapshot; set SHIV_SNAPSHOT_OUT"]
+    fn render_app_snapshot() {
+        use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+        use shiv_core::settings::AppSettings;
+        use shiv_core::steam_user::SteamAccount;
+        use slint::{ModelRc, SharedString, VecModel};
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        let Ok(out) = std::env::var("SHIV_SNAPSHOT_OUT") else {
+            return;
+        };
+        slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+            mock_time: false,
+            threading: true,
+            renderer_name: Some("software".into()),
+        })))
+        .expect("platform");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let paths = GamePaths::from_root(temp.path().join("Deadlock"));
+        std::fs::create_dir_all(&paths.addons).expect("addons");
+        std::fs::write(
+            &paths.gameinfo,
+            "\"GameInfo\"\n{\n\tFileSystem { SearchPaths { Game citadel/addons } }\n}\n",
+        )
+        .expect("gameinfo");
+        let api = stub_api();
+
+        let app = App::new().expect("app");
+        app.set_app_version(format!("v{}", env!("CARGO_PKG_VERSION")).into());
+        let located = paths.clone();
+        browse::attach_with(
+            &app,
+            &api,
+            &(Arc::new(move || Ok(located.clone())) as browse::Locate),
+        );
+        let mut ldeps = launch::Deps {
+            locate: {
+                let p = paths.clone();
+                Arc::new(move || Ok(p.clone()))
+            },
+            check: Arc::new(|_| Vec::new()),
+            launch: Arc::new(|_, _| Ok(())),
+            running: Arc::new(|| false),
+            vanilla: Arc::new(|_, _| Ok(())),
+            fix_mount: Arc::new(|_| Ok(false)),
+            can_detect: true,
+            poll: Duration::from_millis(50),
+            timeout: Duration::from_secs(1),
+        };
+        ldeps.can_detect = true;
+        launch::attach_with(&app, ldeps);
+        settings::attach_with(
+            &app,
+            AppSettings::default(),
+            settings::Deps {
+                settings_path: Some(temp.path().join("settings.json")),
+                discover_accounts: Arc::new(|| {
+                    vec![SteamAccount {
+                        account_id: 64_826_869,
+                        persona_name: "luxus".into(),
+                        account_name: "pureluxus".into(),
+                        most_recent: true,
+                        auto_login: true,
+                        timestamp: 1_795_801_798,
+                    }]
+                }),
+                detect_game: {
+                    let p = paths.clone();
+                    Arc::new(move || Ok(p.clone()))
+                },
+                opener: Arc::new(|_| Ok(())),
+            },
+        );
+        app.global::<ProfilesState>().set_set_up(true);
+        app.global::<ProfilesState>()
+            .set_names(ModelRc::from(Rc::new(VecModel::from(vec![
+                SharedString::from("Default"),
+                SharedString::from("Comp"),
+            ]))));
+        app.global::<ProfilesState>().set_active_index(0);
+        app.window()
+            .set_size(slint::LogicalSize::new(1120.0, 760.0));
+        app.show().expect("show");
+        assert!(run_until(&app, Duration::from_secs(10), |a| {
+            a.global::<SettingsState>().get_tracker_ready()
+                && a.global::<BrowseState>().get_load_state() == LoadState::Ready
+        }));
+        run_until(&app, Duration::from_millis(250), |_| false);
+        let shot = app.window().take_snapshot().expect("snapshot");
+        image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec())
+            .expect("image")
+            .save(&out)
+            .expect("png");
+        eprintln!(
+            "rendered snapshot {}x{} to {out}",
+            shot.width(),
+            shot.height()
+        );
         app.hide().expect("hide");
     }
 
@@ -5989,6 +6137,24 @@ mod tests {
         let opened = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let sink = opened.clone();
 
+        let detected_root = dir.path().join("DetectedDeadlock");
+        std::fs::create_dir_all(detected_root.join("game/citadel")).expect("detected root");
+        std::fs::write(
+            detected_root.join("game/citadel/gameinfo.gi"),
+            "\"GameInfo\" {}\n",
+        )
+        .expect("detected gi");
+        let custom_root = dir.path().join("CustomDeadlock");
+        std::fs::create_dir_all(custom_root.join("game/citadel/addons")).expect("custom root");
+        std::fs::write(
+            custom_root.join("game/citadel/gameinfo.gi"),
+            "\"GameInfo\" {}\n",
+        )
+        .expect("custom gi");
+        let discover_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let discover_calls_dep = discover_calls.clone();
+        let detected_for_dep = detected_root.clone();
+
         let app = App::new().expect("app");
         app.window()
             .set_size(slint::LogicalSize::new(1120.0, 760.0));
@@ -5997,7 +6163,8 @@ mod tests {
             AppSettings::default(),
             settings::Deps {
                 settings_path: Some(settings_path.clone()),
-                discover_accounts: Arc::new(|| {
+                discover_accounts: Arc::new(move || {
+                    discover_calls_dep.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     vec![SteamAccount {
                         account_id: 64_826_869,
                         persona_name: "luxus".into(),
@@ -6007,6 +6174,7 @@ mod tests {
                         timestamp: 1_795_801_798,
                     }]
                 }),
+                detect_game: Arc::new(move || Ok(GamePaths::from_root(detected_for_dep.clone()))),
                 opener: Arc::new(move |url| {
                     sink.lock().expect("lock").push(url.to_owned());
                     Ok(())
@@ -6077,15 +6245,19 @@ mod tests {
 
         // Manual override accepts SteamID64 and rejects invalid input without clobbering.
         let st = app.global::<SettingsState>();
+        let click_general_btn = |label: &str| {
+            scroll_to_button(&app, "SettingsPage::general-scroll", label)
+                .invoke_accessible_default_action();
+        };
         let override_id64 = (STEAM_ID64_BASE + 12_345).to_string();
         st.set_player_id_input(override_id64.into());
-        click(&app, "Save ID");
+        click_general_btn("Save ID");
         assert_eq!(st.get_active_account_id().as_str(), "12345");
         assert!(st.get_has_player_id_override());
         assert_eq!(st.get_player_id_error().as_str(), "");
 
         st.set_player_id_input("not-valid".into());
-        click(&app, "Save ID");
+        click_general_btn("Save ID");
         assert!(!st.get_player_id_error().is_empty());
         assert_eq!(st.get_active_account_id().as_str(), "12345");
 
@@ -6099,7 +6271,7 @@ mod tests {
                 == ["https://statlocker.gg/profile/12345"]
         }));
 
-        click(&app, "Use detected");
+        click_general_btn("Use detected");
         assert_eq!(st.get_active_account_id().as_str(), "64826869");
         assert!(!st.get_has_player_id_override());
 
@@ -6180,6 +6352,50 @@ mod tests {
             settings::screen_for(reloaded.effective_startup_screen()),
         );
         assert_eq!(app2.get_screen(), Screen::Performance);
+
+        // Re-detect accounts button re-runs account discovery.
+        let before_detect = discover_calls.load(std::sync::atomic::Ordering::SeqCst);
+        let check_discover = discover_calls.clone();
+        click_general_btn("Detect again");
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            check_discover.load(std::sync::atomic::Ordering::SeqCst) > before_detect
+        }));
+
+        // Detected install path & custom Deadlock path override (plus validation and reset).
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            !a.global::<SettingsState>()
+                .get_detected_game_path()
+                .is_empty()
+        }));
+        st.set_game_path_input(dir.path().join("missing").to_string_lossy().as_ref().into());
+        click_general_btn("Save path");
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            !a.global::<SettingsState>().get_game_path_error().is_empty()
+        }));
+        assert!(!st.get_has_game_path_override());
+
+        st.set_game_path_input(custom_root.to_string_lossy().as_ref().into());
+        click_general_btn("Save path");
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            let s = a.global::<SettingsState>();
+            s.get_has_game_path_override() && s.get_game_path_error().is_empty()
+        }));
+        click_general_btn("Use detected path");
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            !a.global::<SettingsState>().get_has_game_path_override()
+        }));
+        set_game_root_override(None);
+
+        // NSFW default toggle persists cleanly.
+        scroll_switch("Show NSFW mods by default").invoke_accessible_default_action();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            a.global::<SettingsState>().get_show_nsfw_by_default()
+        }));
+        let check_nsfw_saved = settings_path.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            core_settings::load_from(&check_nsfw_saved).show_nsfw_by_default
+        }));
+        scroll_switch("Show NSFW mods by default").invoke_accessible_default_action();
 
         // Hiding the chosen startup section falls back to Browse.
         scroll_switch("Performance").invoke_accessible_default_action();

@@ -115,6 +115,8 @@ pub struct AppSettings {
     pub startup_screen: StartupScreen,
     pub hidden: HiddenSections,
     pub tracker: TrackerPreferences,
+    pub show_nsfw_by_default: bool,
+    pub game_path_override: Option<String>,
 }
 
 impl AppSettings {
@@ -260,6 +262,8 @@ mod tests {
                 hide_statlocker: true,
                 hide_deadlock_api: false,
             },
+            show_nsfw_by_default: true,
+            game_path_override: Some("/games/Deadlock".into()),
         };
         save_to(&path, &custom).unwrap();
         assert_eq!(load_from(&path), custom);
