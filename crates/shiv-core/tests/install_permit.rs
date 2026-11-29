@@ -66,9 +66,26 @@ fn public_pak_entrypoints_require_install_permit() {
         ModMeta,
         &GamePaths,
         fn() -> bool,
+        &std::sync::atomic::AtomicBool,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, InstallError> = install::install_with_cancel;
+    let _: fn(
+        &Path,
+        ModMeta,
+        &GamePaths,
+        fn() -> bool,
         Limits,
         InstallPermit<'_>,
     ) -> Result<Sidecar, InstallError> = install::install_with_limits;
+    let _: fn(
+        &Path,
+        ModMeta,
+        &GamePaths,
+        fn() -> bool,
+        Limits,
+        &std::sync::atomic::AtomicBool,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, InstallError> = install::install_with_limits_cancel;
     let _: fn(
         &[PathBuf],
         ModMeta,
@@ -92,6 +109,14 @@ fn public_pak_entrypoints_require_install_permit() {
         fn() -> bool,
         InstallPermit<'_>,
     ) -> Result<Sidecar, InstallError> = install::install_local_with;
+    let _: fn(
+        &Path,
+        &str,
+        &GamePaths,
+        fn() -> bool,
+        &std::sync::atomic::AtomicBool,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, InstallError> = install::install_local_with_cancel;
     let _: fn(&InstalledMod, fn() -> bool, InstallPermit<'_>) -> Result<(), InstallError> =
         install::uninstall_with;
     let _: fn(

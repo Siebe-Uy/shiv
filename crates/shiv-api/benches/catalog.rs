@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::thread;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use shiv_api::Client;
+use shiv_api::{Client, ModQuery, SortKey, query_indices};
 use std::hint::black_box;
 use tempfile::TempDir;
 use tiny_http::{Header, Response, Server};
@@ -139,14 +139,33 @@ fn catalog_bench(c: &mut Criterion) {
     assert_eq!(client.list_mods().unwrap().len(), rows);
     let mut group = c.benchmark_group("catalog");
     group.throughput(Throughput::Bytes(bytes));
+    let mods = client.list_mods().unwrap();
     group.bench_function(BenchmarkId::new("list_mods", rows), |b| {
         b.iter(|| {
-            let mods = client.list_mods().unwrap();
-            assert_eq!(mods.len(), rows);
-            black_box(mods);
+            let parsed = client.list_mods().unwrap();
+            assert_eq!(parsed.len(), rows);
+            black_box(parsed);
         });
     });
     group.finish();
+
+    let mut qgroup = c.benchmark_group("query");
+    let search_q = ModQuery {
+        search: Some("clean".into()),
+        sort: SortKey::MostDownloaded,
+        ..ModQuery::default()
+    };
+    qgroup.bench_function(BenchmarkId::new("query_indices_search", rows), |b| {
+        b.iter(|| black_box(query_indices(&mods, &search_q)));
+    });
+    let name_q = ModQuery {
+        sort: SortKey::Name,
+        ..ModQuery::default()
+    };
+    qgroup.bench_function(BenchmarkId::new("query_indices_sort_name", rows), |b| {
+        b.iter(|| black_box(query_indices(&mods, &name_q)));
+    });
+    qgroup.finish();
 }
 
 criterion_group!(benches, catalog_bench);

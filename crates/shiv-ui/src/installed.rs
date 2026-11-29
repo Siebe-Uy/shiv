@@ -1133,8 +1133,18 @@ fn run_link_install(
     if cancel.load(Ordering::Relaxed) {
         return Err(LinkFailure::Cancelled);
     }
-    let sc = install::install_local_with(&dest, name, &paths, move || running(), guard.permit())
-        .map_err(|e| link_fail(install_error_text(&e)))?;
+    let sc = install::install_local_with_cancel(
+        &dest,
+        name,
+        &paths,
+        move || running(),
+        cancel,
+        guard.permit(),
+    )
+    .map_err(|e| match e {
+        InstallError::Cancelled => LinkFailure::Cancelled,
+        other => link_fail(install_error_text(&other)),
+    })?;
     Ok(format!("Installed {} as {}.", sc.name, sc.vpks.join(", ")))
 }
 

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::addons::{self, AddonsError, PakKind, parse_pak};
@@ -367,6 +367,8 @@ pub enum InstallError {
     GameRunning,
     #[error("already installing in another shiv")]
     AlreadyInstalling,
+    #[error("install cancelled")]
+    Cancelled,
     #[error("unsupported file (expected a .vpk, or a zip, rar or 7z archive)")]
     UnsupportedArchive,
     #[error("the archive contains no .vpk file")]
@@ -477,6 +479,31 @@ pub fn install_with(
     )
 }
 
+/// [`install_with`] that aborts extraction and leaves the disk untouched once
+/// `cancel` flips to `true`.
+///
+/// # Errors
+///
+/// As [`install_with_limits`], plus [`InstallError::Cancelled`].
+pub fn install_with_cancel(
+    archive: &Path,
+    meta: ModMeta,
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+    cancel: &AtomicBool,
+    permit: InstallPermit<'_>,
+) -> Result<Sidecar, InstallError> {
+    install_with_limits_cancel(
+        archive,
+        meta,
+        paths,
+        game_running,
+        Limits::default(),
+        cancel,
+        permit,
+    )
+}
+
 /// [`install_with`] with explicit extraction limits. Nothing is written
 /// while the game runs; a refusal leaves the disk untouched.
 ///
@@ -495,8 +522,29 @@ pub fn install_with_limits(
     paths: &GamePaths,
     game_running: impl Fn() -> bool,
     limits: Limits,
+    permit: InstallPermit<'_>,
+) -> Result<Sidecar, InstallError> {
+    let cancel = AtomicBool::new(false);
+    install_with_limits_cancel(archive, meta, paths, game_running, limits, &cancel, permit)
+}
+
+/// [`install_with_limits`] that stops when `cancel` turns `true`.
+///
+/// # Errors
+///
+/// As [`install_with_limits`], plus [`InstallError::Cancelled`].
+pub fn install_with_limits_cancel(
+    archive: &Path,
+    meta: ModMeta,
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+    limits: Limits,
+    cancel: &AtomicBool,
     _permit: InstallPermit<'_>,
 ) -> Result<Sidecar, InstallError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(InstallError::Cancelled);
+    }
     if game_running() {
         return Err(InstallError::GameRunning);
     }
@@ -512,7 +560,10 @@ pub fn install_with_limits(
     };
 
     let staging = Staging::create(addons_dir)?;
-    extract(format, archive, staging.path(), limits)?;
+    extract(format, archive, staging.path(), limits, cancel)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(InstallError::Cancelled);
+    }
     let staged = collect_vpks(staging.path())?;
     place_and_record(addons_dir, &staged, meta, old)
 }
@@ -1052,6 +1103,23 @@ pub fn install_local_with(
     game_running: impl Fn() -> bool,
     permit: InstallPermit<'_>,
 ) -> Result<Sidecar, InstallError> {
+    let cancel = AtomicBool::new(false);
+    install_local_with_cancel(file, name, paths, game_running, &cancel, permit)
+}
+
+/// [`install_local_with`] that aborts cleanly when `cancel` flips to `true`.
+///
+/// # Errors
+///
+/// As [`install_with_limits`], plus [`InstallError::Cancelled`].
+pub fn install_local_with_cancel(
+    file: &Path,
+    name: &str,
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+    cancel: &AtomicBool,
+    permit: InstallPermit<'_>,
+) -> Result<Sidecar, InstallError> {
     let fallback = file
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -1070,7 +1138,7 @@ pub fn install_local_with(
         hero: None,
         category: None,
     };
-    let mut sc = install_with(file, meta, paths, game_running, permit)?;
+    let mut sc = install_with_cancel(file, meta, paths, game_running, cancel, permit)?;
     // Recorded so a newer copy of the same file is recognised as an update.
     if let Some(source) = source_name(file) {
         sc.source = Some(source);
@@ -1374,7 +1442,11 @@ fn write_entry(
     dest: &Path,
     budget: &mut Budget,
     scratch: &mut [u8],
+    cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(InstallError::Cancelled);
+    }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(io_err(parent))?;
     }
@@ -1384,7 +1456,12 @@ fn write_entry(
         budget,
     };
     let mut staged = 0usize;
+    let mut cancelled = false;
     let outcome = loop {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
         if staged == scratch.len() {
             if let Err(e) = out.write_all(scratch) {
                 break Err(e);
@@ -1407,6 +1484,9 @@ fn write_entry(
             Err(e) => break Err(e),
         }
     };
+    if cancelled {
+        return Err(InstallError::Cancelled);
+    }
     match outcome {
         Err(_) if limited.budget.exceeded => Err(InstallError::TooLarge),
         Err(e) => Err(io_err(dest)(e)),
@@ -1456,22 +1536,28 @@ fn extract(
     archive: &Path,
     dest: &Path,
     limits: Limits,
+    cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
     let mut budget = Budget {
         remaining: limits.max_bytes,
         exceeded: false,
     };
     match format {
-        Format::Zip => extract_zip(archive, dest, limits, &mut budget),
-        Format::Rar => extract_rar(archive, dest, limits, &mut budget),
-        Format::SevenZ => extract_7z(archive, dest, limits, &mut budget),
-        Format::Vpk => copy_vpk(archive, dest, &mut budget),
+        Format::Zip => extract_zip(archive, dest, limits, &mut budget, cancel),
+        Format::Rar => extract_rar(archive, dest, limits, &mut budget, cancel),
+        Format::SevenZ => extract_7z(archive, dest, limits, &mut budget, cancel),
+        Format::Vpk => copy_vpk(archive, dest, &mut budget, cancel),
     }
 }
 
 /// Stage a bare VPK by copying it (the source stays untouched). A
 /// `pakNN_dir.vpk` brings its `pakNN_<digits>.vpk` chunk files along.
-fn copy_vpk(file: &Path, dest: &Path, budget: &mut Budget) -> Result<(), InstallError> {
+fn copy_vpk(
+    file: &Path,
+    dest: &Path,
+    budget: &mut Budget,
+    cancel: &AtomicBool,
+) -> Result<(), InstallError> {
     let name = file
         .file_name()
         .and_then(|n| n.to_str())
@@ -1492,12 +1578,29 @@ fn copy_vpk(file: &Path, dest: &Path, budget: &mut Budget) -> Result<(), Install
             }
         }
     }
+    let mut buf = [0u8; 16 * 1024];
     for (from, n) in sources {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(InstallError::Cancelled);
+        }
         let len = fs::metadata(&from).map_err(io_err(&from))?.len();
         budget.charge(len)?;
         let to = dest.join(&n);
-        let copied = fs::copy(&from, &to).map_err(io_err(&to))?;
-        tally_disk_write(copied);
+        let mut reader = File::open(&from).map_err(io_err(&from))?;
+        let mut writer = File::create(&to).map_err(io_err(&to))?;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(InstallError::Cancelled);
+            }
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(io_err(&from)(e)),
+            };
+            writer.write_all(&buf[..n]).map_err(io_err(&to))?;
+            tally_disk_write(n as u64);
+        }
     }
     Ok(())
 }
@@ -1516,6 +1619,7 @@ fn extract_zip(
     dest: &Path,
     limits: Limits,
     budget: &mut Budget,
+    cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
     let mut scratch = vec![0u8; ENTRY_COPY_BYTES];
     let file = File::open(archive).map_err(io_err(archive))?;
@@ -1524,6 +1628,9 @@ fn extract_zip(
     let mut seen = 0;
     let mut declared: u64 = 0;
     for i in 0..zip.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(InstallError::Cancelled);
+        }
         let entry = zip.by_index_raw(i)?;
         count_entry(&mut seen, limits)?;
         relative_entry_path(entry.name(), entry.is_dir())?;
@@ -1542,12 +1649,15 @@ fn extract_zip(
     }
 
     for i in 0..zip.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(InstallError::Cancelled);
+        }
         let entry = zip.by_index(i)?;
         if entry.is_dir() || !is_vpk_name(entry.name()) {
             continue;
         }
         let dest_path = dest.join(relative_entry_path(entry.name(), false)?);
-        write_entry(entry, &dest_path, budget, &mut scratch)?;
+        write_entry(entry, &dest_path, budget, &mut scratch, cancel)?;
     }
     Ok(())
 }
@@ -1557,12 +1667,16 @@ fn extract_7z(
     dest: &Path,
     limits: Limits,
     budget: &mut Budget,
+    cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
     let mut reader = sevenz_rust2::ArchiveReader::open(archive, sevenz_rust2::Password::empty())?;
 
     let mut seen = 0;
     let mut declared: u64 = 0;
     for entry in &reader.archive().files {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(InstallError::Cancelled);
+        }
         count_entry(&mut seen, limits)?;
         relative_entry_path(entry.name(), entry.is_directory())?;
         let attrs = entry.windows_attributes();
@@ -1585,11 +1699,15 @@ fn extract_7z(
     let mut failure: Option<InstallError> = None;
     let mut scratch = vec![0u8; ENTRY_COPY_BYTES];
     let result = reader.for_each_entries(|entry, data| {
+        if cancel.load(Ordering::Relaxed) {
+            failure = Some(InstallError::Cancelled);
+            return Err(sevenz_rust2::Error::Other("extraction cancelled".into()));
+        }
         if entry.is_directory() || entry.is_anti_item() || !is_vpk_name(entry.name()) {
             return Ok(true);
         }
         let outcome = relative_entry_path(entry.name(), false)
-            .and_then(|rel| write_entry(data, &dest.join(rel), budget, &mut scratch));
+            .and_then(|rel| write_entry(data, &dest.join(rel), budget, &mut scratch, cancel));
         match outcome {
             Ok(()) => Ok(true),
             Err(e) => {
@@ -1610,11 +1728,15 @@ fn extract_rar(
     dest: &Path,
     limits: Limits,
     budget: &mut Budget,
+    cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
     let mut seen = 0;
     let mut declared: u64 = 0;
     let mut has_vpk = false;
     for header in unrar::Archive::new(archive).open_for_listing()? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(InstallError::Cancelled);
+        }
         let header = header?;
         let name = header.filename.to_string_lossy().into_owned();
         count_entry(&mut seen, limits)?;
@@ -1638,6 +1760,9 @@ fn extract_rar(
 
     let mut open = unrar::Archive::new(archive).open_for_processing()?;
     while let Some(header) = open.read_header()? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(InstallError::Cancelled);
+        }
         let name = header.entry().filename.to_string_lossy().into_owned();
         open = if header.entry().is_file() && is_vpk_name(&name) {
             if header.entry().unpacked_size > budget.remaining {
@@ -1823,7 +1948,13 @@ pub fn inspect(file: &Path, paths: &GamePaths) -> Result<Inspected, InstallError
     let addons_dir = paths.addons.as_path();
     clean_stale_staging(addons_dir);
     let staging = Staging::create(addons_dir)?;
-    extract(format, file, staging.path(), Limits::default())?;
+    extract(
+        format,
+        file,
+        staging.path(),
+        Limits::default(),
+        &AtomicBool::new(false),
+    )?;
     let staged = collect_vpks(staging.path())?;
     if staged.is_empty() {
         return Err(InstallError::NoVpk);
@@ -2040,7 +2171,13 @@ pub fn replace_local_with(
     clean_stale_staging(addons_dir);
     let format = detect_format(file)?;
     let staging = Staging::create(addons_dir)?;
-    extract(format, file, staging.path(), Limits::default())?;
+    extract(
+        format,
+        file,
+        staging.path(),
+        Limits::default(),
+        &AtomicBool::new(false),
+    )?;
     let staged = collect_vpks(staging.path())?;
     if staged.is_empty() {
         return Err(InstallError::NoVpk);

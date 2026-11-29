@@ -28,7 +28,7 @@ available one. (See `docs/engineering-core.md` for the reusable core rules.)
 | Memory (work) | RSS after a 60 s full-list scroll, and after Repair | peak VmHWM and post-`malloc_trim` RSS | scrolling may not leak: post-scroll RSS within **10 %** of loaded; Repair releases back |
 | Start-up | cold start -> first paint with catalog | probe in `docs/perf-results.md` | **< 1.5 s** cold, **< 600 ms** warm, DMM-class apps measured beside |
 | Scroll | frame budget while flinging the list | `SHIV_FRAME_PROBE` + `SHIV_SCROLL_SECS` (recorded in `docs/perf-results.md`) | **no frame > 16 ms** on a mid-range laptop at 144 Hz |
-| Install | wall clock for a 100 MB archive | `shiv-core/tests/install_probe.rs` | extraction at **> 60 %** of cold disk-read speed (warm copy ceiling is ~50 %); download cancel **< 50 ms** (cancellable extraction is tracked separately) |
+| Install | wall clock for a 100 MB archive | `shiv-core/tests/install_probe.rs` | extraction at **> 60 %** of cold disk-read speed (warm copy ceiling is ~50 %); download & extraction cancel **< 50 ms** (`install_with_cancel`) |
 | Search | keystroke -> list updated | `SHIV_SEARCH_PROBE` | **< 16 ms** per keystroke on 10k mods, no main-thread stall |
 | Binary | release size, link time | `ls`, CI log | the AppImage stays **< 25 MB**; every heavy dependency added needs a justification below |
 | Battery | idle CPU over 10 min | `utime+stime` ticks | **0 ticks in 10 min** idle; a poll is a bug, timers are for user-scale waits |

@@ -346,6 +346,7 @@ pub(crate) fn catalog_error_text(e: &ApiError) -> String {
 pub(crate) fn install_error_text(e: &InstallError) -> String {
     match e {
         InstallError::GameRunning => "Close Deadlock before installing mods.".into(),
+        InstallError::Cancelled => "Install cancelled.".into(),
         InstallError::AlreadyInstalling => "already installing in another shiv".into(),
         InstallError::AddonsFull => {
             "The addons folder is full (99 paks). Remove a mod, then try again.".into()
@@ -1107,8 +1108,18 @@ fn install_downloaded_archive(
         hero: task.hero,
         category: task.category,
     };
-    install::install_with(dest, meta, paths, crate::game_running, guard.permit())
-        .map_err(|e| msg(install_error_text(&e)))?;
+    install::install_with_cancel(
+        dest,
+        meta,
+        paths,
+        crate::game_running,
+        cancel,
+        guard.permit(),
+    )
+    .map_err(|e| match e {
+        InstallError::Cancelled => Failure::Cancelled,
+        other => msg(install_error_text(&other)),
+    })?;
     if trust == shiv_core::registry::DownloadTrust::Unverified {
         let _ = sidecar::mark_unverified(&paths.addons, &mod_id);
     }

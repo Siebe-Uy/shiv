@@ -954,3 +954,44 @@ fn install_writes_are_counted_and_placement_renames() {
     assert!(body.contains("fs::rename"), "{body}");
     assert!(!body.contains("fs::copy"), "{body}");
 }
+
+#[test]
+fn cancelled_extraction_for_zip_and_vpk_leaves_addons_clean() {
+    use std::sync::atomic::AtomicBool;
+    let e = env();
+    let zip_path = zip_in(&e, &[("mod.vpk", b"zip bytes")]);
+    let vpk_path = e.work.join("mod.vpk");
+    fs::write(&vpk_path, b"bare vpk bytes").unwrap();
+
+    let cancel = AtomicBool::new(true);
+    let guard = install::InstallGuard::acquire(&e.paths.addons).unwrap();
+    let err = install::install_with_cancel(
+        &zip_path,
+        meta("m-zip"),
+        &e.paths,
+        not_running,
+        &cancel,
+        guard.permit(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, InstallError::Cancelled), "{err}");
+
+    let err_local = install::install_local_with_cancel(
+        &vpk_path,
+        "Local Mod",
+        &e.paths,
+        not_running,
+        &cancel,
+        guard.permit(),
+    )
+    .unwrap_err();
+    assert!(matches!(err_local, InstallError::Cancelled), "{err_local}");
+    drop(guard);
+
+    assert!(sidecar::group(&e.paths.addons).is_empty());
+    let tmp = e.paths.addons.join(".shiv").join("tmp");
+    assert!(
+        !tmp.exists() || fs::read_dir(&tmp).unwrap().next().is_none(),
+        "staging must be cleaned up"
+    );
+}
