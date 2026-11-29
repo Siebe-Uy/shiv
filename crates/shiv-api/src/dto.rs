@@ -252,13 +252,13 @@ impl<'de> Visitor<'de> for StreamingRowVisitor {
         let mut has_name = false;
         let mut valid = true;
 
-        while let Some(key) = map.next_key::<FieldKey<'_>>()? {
+        while let Some(key) = map.next_key::<ModField>()? {
             if !valid {
                 map.next_value::<IgnoredAny>()?;
                 continue;
             }
             valid = apply_mod_field(
-                key.0.as_ref(),
+                key,
                 &mut map,
                 &mut dto,
                 &mut has_id,
@@ -341,9 +341,76 @@ fn set_str_vec<'de, A: MapAccess<'de>>(
     }
 }
 
+#[derive(Clone, Copy)]
+enum ModField {
+    Id,
+    RemoteId,
+    Name,
+    Description,
+    RemoteUrl,
+    Category,
+    Author,
+    Likes,
+    DownloadCount,
+    Downloadable,
+    Tags,
+    Images,
+    ThumbnailUrl,
+    Hero,
+    IsAudio,
+    IsMap,
+    IsNsfw,
+    RemoteAddedAt,
+    RemoteUpdatedAt,
+    FilesUpdatedAt,
+    ModAuthorId,
+    Metadata,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for ModField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = ModField;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a mod JSON field name")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "id" => ModField::Id,
+                    "remoteId" => ModField::RemoteId,
+                    "name" => ModField::Name,
+                    "description" => ModField::Description,
+                    "remoteUrl" => ModField::RemoteUrl,
+                    "category" => ModField::Category,
+                    "author" => ModField::Author,
+                    "likes" => ModField::Likes,
+                    "downloadCount" => ModField::DownloadCount,
+                    "downloadable" => ModField::Downloadable,
+                    "tags" => ModField::Tags,
+                    "images" => ModField::Images,
+                    "thumbnailUrl" => ModField::ThumbnailUrl,
+                    "hero" => ModField::Hero,
+                    "isAudio" => ModField::IsAudio,
+                    "isMap" => ModField::IsMap,
+                    "isNSFW" => ModField::IsNsfw,
+                    "remoteAddedAt" => ModField::RemoteAddedAt,
+                    "remoteUpdatedAt" => ModField::RemoteUpdatedAt,
+                    "filesUpdatedAt" => ModField::FilesUpdatedAt,
+                    "modAuthorId" => ModField::ModAuthorId,
+                    "metadata" => ModField::Metadata,
+                    _ => ModField::Other,
+                })
+            }
+        }
+        deserializer.deserialize_str(V)
+    }
+}
+
 #[inline]
 fn apply_mod_field<'de, A: MapAccess<'de>>(
-    key: &str,
+    key: ModField,
     map: &mut A,
     dto: &mut ModDto,
     has_id: &mut bool,
@@ -351,62 +418,91 @@ fn apply_mod_field<'de, A: MapAccess<'de>>(
     has_name: &mut bool,
 ) -> Result<bool, A::Error> {
     match key {
-        "id" => set_req_str(map, &mut dto.id, has_id),
-        "remoteId" => set_req_str(map, &mut dto.remote_id, has_remote_id),
-        "name" => set_req_str(map, &mut dto.name, has_name),
-        "description" => set_opt_str(map, &mut dto.description),
-        "remoteUrl" => set_opt_str(map, &mut dto.remote_url),
-        "category" => set_opt_str(map, &mut dto.category),
-        "author" => set_opt_str(map, &mut dto.author),
-        "likes" => set_u64(map, &mut dto.likes),
-        "downloadCount" => set_u64(map, &mut dto.download_count),
-        "downloadable" => set_bool(map, &mut dto.downloadable),
-        "tags" => set_str_vec(map, &mut dto.tags),
-        "images" => set_str_vec(map, &mut dto.images),
-        "thumbnailUrl" => set_opt_str(map, &mut dto.thumbnail_url),
-        "hero" => set_opt_str(map, &mut dto.hero),
-        "isAudio" => set_bool(map, &mut dto.is_audio),
-        "isMap" => set_bool(map, &mut dto.is_map),
-        "isNSFW" => set_bool(map, &mut dto.is_nsfw),
-        "remoteAddedAt" => set_opt_str(map, &mut dto.remote_added_at),
-        "remoteUpdatedAt" => set_opt_str(map, &mut dto.remote_updated_at),
-        "filesUpdatedAt" => set_opt_str(map, &mut dto.files_updated_at),
-        "modAuthorId" => set_opt_str(map, &mut dto.mod_author_id),
-        "metadata" => match map.next_value::<OptMetadata>()?.0 {
+        ModField::Id => set_req_str(map, &mut dto.id, has_id),
+        ModField::RemoteId => set_req_str(map, &mut dto.remote_id, has_remote_id),
+        ModField::Name => set_req_str(map, &mut dto.name, has_name),
+        ModField::Description => set_opt_str(map, &mut dto.description),
+        ModField::RemoteUrl => set_opt_str(map, &mut dto.remote_url),
+        ModField::Category => set_opt_str(map, &mut dto.category),
+        ModField::Author => set_opt_str(map, &mut dto.author),
+        ModField::Likes => set_u64(map, &mut dto.likes),
+        ModField::DownloadCount => set_u64(map, &mut dto.download_count),
+        ModField::Downloadable => set_bool(map, &mut dto.downloadable),
+        ModField::Tags => set_str_vec(map, &mut dto.tags),
+        ModField::Images => set_str_vec(map, &mut dto.images),
+        ModField::ThumbnailUrl => set_opt_str(map, &mut dto.thumbnail_url),
+        ModField::Hero => set_opt_str(map, &mut dto.hero),
+        ModField::IsAudio => set_bool(map, &mut dto.is_audio),
+        ModField::IsMap => set_bool(map, &mut dto.is_map),
+        ModField::IsNsfw => set_bool(map, &mut dto.is_nsfw),
+        ModField::RemoteAddedAt => set_opt_str(map, &mut dto.remote_added_at),
+        ModField::RemoteUpdatedAt => set_opt_str(map, &mut dto.remote_updated_at),
+        ModField::FilesUpdatedAt => set_opt_str(map, &mut dto.files_updated_at),
+        ModField::ModAuthorId => set_opt_str(map, &mut dto.mod_author_id),
+        ModField::Metadata => match map.next_value::<OptMetadata>()?.0 {
             FieldValue::Valid(v) => {
                 dto.metadata = v;
                 Ok(true)
             }
             FieldValue::Invalid => Ok(false),
         },
-        _ => {
+        ModField::Other => {
             map.next_value::<IgnoredAny>()?;
             Ok(true)
         }
     }
 }
 
-struct FieldKey<'de>(std::borrow::Cow<'de, str>);
+#[derive(Clone, Copy)]
+enum MetadataField {
+    DonationLinks,
+    Other,
+}
 
-impl<'de> Deserialize<'de> for FieldKey<'de> {
+impl<'de> Deserialize<'de> for MetadataField {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct KeyVisitor;
-        impl<'de> Visitor<'de> for KeyVisitor {
-            type Value = FieldKey<'de>;
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = MetadataField;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a JSON object key")
-            }
-            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
-                Ok(FieldKey(std::borrow::Cow::Borrowed(v)))
+                f.write_str("a metadata field name")
             }
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(FieldKey(std::borrow::Cow::Owned(v.to_owned())))
-            }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(FieldKey(std::borrow::Cow::Owned(v)))
+                Ok(if v == "donationLinks" {
+                    MetadataField::DonationLinks
+                } else {
+                    MetadataField::Other
+                })
             }
         }
-        deserializer.deserialize_str(KeyVisitor)
+        deserializer.deserialize_str(V)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DonationLinkField {
+    Url,
+    Platform,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for DonationLinkField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = DonationLinkField;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a donation link field name")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "url" => DonationLinkField::Url,
+                    "platform" => DonationLinkField::Platform,
+                    _ => DonationLinkField::Other,
+                })
+            }
+        }
+        deserializer.deserialize_str(V)
     }
 }
 
@@ -653,18 +749,21 @@ impl<'de> Deserialize<'de> for OptMetadata {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut donation_links = None;
                 let mut valid = true;
-                while let Some(key) = map.next_key::<FieldKey<'_>>()? {
+                while let Some(key) = map.next_key::<MetadataField>()? {
                     if !valid {
                         map.next_value::<IgnoredAny>()?;
                         continue;
                     }
-                    if key.0.as_ref() == "donationLinks" {
-                        match map.next_value::<OptDonationLinks>()?.0 {
-                            FieldValue::Valid(v) => donation_links = v,
-                            FieldValue::Invalid => valid = false,
+                    match key {
+                        MetadataField::DonationLinks => {
+                            match map.next_value::<OptDonationLinks>()?.0 {
+                                FieldValue::Valid(v) => donation_links = v,
+                                FieldValue::Invalid => valid = false,
+                            }
                         }
-                    } else {
-                        map.next_value::<IgnoredAny>()?;
+                        MetadataField::Other => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
                     }
                 }
                 Ok(OptMetadata(if valid {
@@ -760,21 +859,21 @@ impl<'de> Deserialize<'de> for StrictDonationLink {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut link = DonationLink::default();
                 let mut valid = true;
-                while let Some(key) = map.next_key::<FieldKey<'_>>()? {
+                while let Some(key) = map.next_key::<DonationLinkField>()? {
                     if !valid {
                         map.next_value::<IgnoredAny>()?;
                         continue;
                     }
-                    match key.0.as_ref() {
-                        "url" => match map.next_value::<OptString>()?.0 {
+                    match key {
+                        DonationLinkField::Url => match map.next_value::<OptString>()?.0 {
                             FieldValue::Valid(v) => link.url = v,
                             FieldValue::Invalid => valid = false,
                         },
-                        "platform" => match map.next_value::<OptString>()?.0 {
+                        DonationLinkField::Platform => match map.next_value::<OptString>()?.0 {
                             FieldValue::Valid(v) => link.platform = v,
                             FieldValue::Invalid => valid = false,
                         },
-                        _ => {
+                        DonationLinkField::Other => {
                             map.next_value::<IgnoredAny>()?;
                         }
                     }

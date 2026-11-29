@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,6 +17,32 @@ pub struct Client {
     base: String,
     api: Agent,
     download: Agent,
+}
+
+struct LimitedReader<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> Read for LimitedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            let mut probe = [0u8; 1];
+            return if self.inner.read(&mut probe)? == 0 {
+                Ok(0)
+            } else {
+                Err(io::Error::other(format!(
+                    "response exceeds {JSON_LIMIT} byte limit"
+                )))
+            };
+        }
+        let max = buf
+            .len()
+            .min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
+        let n = self.inner.read(&mut buf[..max])?;
+        self.remaining -= u64::try_from(n).unwrap_or(u64::MAX);
+        Ok(n)
+    }
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -38,13 +64,22 @@ impl Client {
 
     fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, ApiError> {
         let mut resp = get_with_redirects(&self.api, url, &[], None)?;
-        let bytes = resp
-            .body_mut()
-            .with_config()
-            .limit(JSON_LIMIT)
-            .read_to_vec()
-            .map_err(|e| ApiError::Network(e.to_string()))?;
-        serde_json::from_slice(&bytes).map_err(|e| ApiError::Parse(e.to_string()))
+        if resp.body().content_length().is_some_and(|n| n > JSON_LIMIT) {
+            return Err(ApiError::Network(format!(
+                "response exceeds {JSON_LIMIT} byte limit"
+            )));
+        }
+        let reader = LimitedReader {
+            inner: resp.body_mut().as_reader(),
+            remaining: JSON_LIMIT,
+        };
+        serde_json::from_reader(BufReader::new(reader)).map_err(|e| {
+            if e.is_io() {
+                ApiError::Network(e.to_string())
+            } else {
+                ApiError::Parse(e.to_string())
+            }
+        })
     }
 
     /// The whole catalog (`GET /v2/mods` takes no parameters). Use

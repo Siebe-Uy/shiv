@@ -40,26 +40,41 @@ pub(crate) unsafe fn start(
     // SAFETY: the caller guarantees the display outlives the backend.
     let backend = unsafe { Backend::from_foreign_display(display.as_ptr().cast()) };
     let conn = Connection::from_backend(backend);
-    let (globals, mut queue) =
-        registry_queue_init::<State>(&conn).map_err(|e| format!("registry: {e}"))?;
-    let qh = queue.handle();
-    let manager: WlDataDeviceManager = globals
-        .bind(&qh, 1..=3, ())
-        .map_err(|e| format!("wl_data_device_manager: {e}"))?;
-    let seat: WlSeat = globals
-        .bind(&qh, 1..=1, ())
-        .map_err(|e| format!("wl_seat: {e}"))?;
-    let device = manager.get_data_device(&seat, &qh, ());
-    let mut state = State {
-        conn: conn.clone(),
-        offers: HashMap::new(),
-        current: None,
-        emit: Box::new(emit),
-        _device: device,
-    };
     std::thread::Builder::new()
         .name("shiv-wayland-drop".into())
         .spawn(move || {
+            let (globals, mut queue) = match registry_queue_init::<State>(&conn) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    crate::log::line(format_args!("Wayland drop registry failed: {e}"));
+                    return;
+                }
+            };
+            let qh = queue.handle();
+            let manager: WlDataDeviceManager = match globals.bind(&qh, 1..=3, ()) {
+                Ok(m) => m,
+                Err(e) => {
+                    crate::log::line(format_args!(
+                        "Wayland wl_data_device_manager unavailable: {e}"
+                    ));
+                    return;
+                }
+            };
+            let seat: WlSeat = match globals.bind(&qh, 1..=1, ()) {
+                Ok(s) => s,
+                Err(e) => {
+                    crate::log::line(format_args!("Wayland wl_seat unavailable: {e}"));
+                    return;
+                }
+            };
+            let device = manager.get_data_device(&seat, &qh, ());
+            let mut state = State {
+                conn,
+                offers: HashMap::new(),
+                current: None,
+                emit: Box::new(emit),
+                _device: device,
+            };
             loop {
                 if let Err(e) = queue.blocking_dispatch(&mut state) {
                     crate::log::line(format_args!("Wayland drop listener stopped: {e}"));

@@ -6,10 +6,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use image::imageops::FilterType;
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 /// Display size of a list thumbnail.
 pub const DISPLAY_W: u32 = 240;
@@ -35,23 +36,40 @@ pub enum Shape {
     Fit(u32, u32),
 }
 
-/// A decoded thumbnail: tightly packed RGBA8 pixels.
-#[derive(Debug, Clone)]
+/// A decoded thumbnail: tightly packed RGBA8 pixels backed by Slint's
+/// shared pixel buffer so converting to `slint::Image` is O(1).
+#[derive(Clone)]
 pub struct Image {
-    width: u32,
-    height: u32,
-    rgba: Arc<[u8]>,
+    buf: SharedPixelBuffer<Rgba8Pixel>,
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Image")
+            .field("width", &self.buf.width())
+            .field("height", &self.buf.height())
+            .finish()
+    }
 }
 
 impl Image {
+    fn from_rgba(width: u32, height: u32, raw: &[u8]) -> Self {
+        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+        buf.make_mut_bytes().copy_from_slice(raw);
+        Self { buf }
+    }
+
     pub fn width(&self) -> u32 {
-        self.width
+        self.buf.width()
     }
     pub fn height(&self) -> u32 {
-        self.height
+        self.buf.height()
     }
     pub fn rgba(&self) -> &[u8] {
-        &self.rgba
+        self.buf.as_bytes()
+    }
+    pub(crate) fn to_slint(&self) -> slint::Image {
+        slint::Image::from_rgba8(self.buf.clone())
     }
 }
 
@@ -80,7 +98,7 @@ impl Inner {
     }
 
     fn insert(&mut self, url: &str, image: Image, max_bytes: usize) {
-        let size = image.rgba.len();
+        let size = image.rgba().len();
         if size > max_bytes {
             return;
         }
@@ -90,7 +108,7 @@ impl Inner {
             last_used: self.clock,
         };
         if let Some(old) = self.entries.insert(url.to_owned(), entry) {
-            self.used -= old.image.rgba.len();
+            self.used -= old.image.rgba().len();
         }
         self.used += size;
         while self.used > max_bytes {
@@ -104,7 +122,7 @@ impl Inner {
                 break;
             };
             if let Some(e) = self.entries.remove(&lru) {
-                self.used -= e.image.rgba.len();
+                self.used -= e.image.rgba().len();
             }
         }
     }
@@ -127,12 +145,17 @@ impl Cache {
 
     /// Fetching over HTTP, decoding to `shape`.
     pub fn fetching(max_bytes: usize, shape: Shape) -> Self {
+        static THUMB_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
         // Redirects are followed in `http_get`, which refuses https -> http.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
-            .max_redirects(0)
-            .build()
-            .into();
+        let agent = THUMB_AGENT
+            .get_or_init(|| {
+                ureq::Agent::config_builder()
+                    .timeout_global(Some(Duration::from_secs(20)))
+                    .max_redirects(0)
+                    .build()
+                    .into()
+            })
+            .clone();
         Self::with_fetcher(max_bytes, move |url| http_get(&agent, url)).shaped(shape)
     }
 
@@ -177,7 +200,7 @@ impl Cache {
     pub fn remove(&self, url: &str) {
         let mut inner = self.lock();
         if let Some(e) = inner.entries.remove(url) {
-            inner.used -= e.image.rgba.len();
+            inner.used -= e.image.rgba().len();
         }
     }
 
@@ -321,22 +344,28 @@ pub fn obscured(img: &Image) -> Option<Image> {
 /// the longer side is averaged down to 16 cells, the shorter one in
 /// proportion, and the result is a quarter of the original size.
 pub fn obscured_any(img: &Image) -> Option<Image> {
-    let long = img.width.max(img.height).max(1);
+    let long = img.width().max(img.height()).max(1);
     let cells = |side: u32| (side * OBSCURE_W).div_ceil(long).max(1);
-    let grid = (cells(img.width), cells(img.height));
-    let out = ((img.width / 4).max(1), (img.height / 4).max(1));
+    let grid = (cells(img.width()), cells(img.height()));
+    let out = ((img.width() / 4).max(1), (img.height() / 4).max(1));
     obscure(img, grid, out)
 }
 
 fn obscure(img: &Image, grid: (u32, u32), out: (u32, u32)) -> Option<Image> {
-    let src = image::RgbaImage::from_raw(img.width, img.height, img.rgba.to_vec())?;
+    obscure_rgba(img.width(), img.height(), img.rgba(), grid, out)
+}
+
+fn obscure_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    grid: (u32, u32),
+    out: (u32, u32),
+) -> Option<Image> {
+    let src = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, rgba)?;
     let small = image::imageops::resize(&src, grid.0, grid.1, FilterType::Triangle);
     let big = image::imageops::resize(&small, out.0, out.1, FilterType::Triangle);
-    Some(Image {
-        width: out.0,
-        height: out.1,
-        rgba: Arc::from(big.into_raw()),
-    })
+    Some(Image::from_rgba(out.0, out.1, &big))
 }
 
 /// Decode and size to `shape`.
@@ -359,16 +388,13 @@ fn decode(bytes: &[u8], shape: Shape) -> Option<Image> {
     }
     .into_rgba8();
     let (width, height) = rgba.dimensions();
-    Some(Image {
-        width,
-        height,
-        rgba: Arc::from(rgba.into_raw()),
-    })
+    Some(Image::from_rgba(width, height, rgba.as_raw()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
@@ -455,11 +481,7 @@ mod tests {
                     rgba.extend_from_slice(&[v, v, v, 255]);
                 }
             }
-            Image {
-                width: DISPLAY_W,
-                height: DISPLAY_H,
-                rgba: Arc::from(rgba),
-            }
+            Image::from_rgba(DISPLAY_W, DISPLAY_H, &rgba)
         };
         let (a, b) = (
             obscured(&make(false)).unwrap(),
@@ -487,12 +509,7 @@ mod tests {
                 split.extend_from_slice(&[v, v, v, 255]);
             }
         }
-        let split = obscured(&Image {
-            width: DISPLAY_W,
-            height: DISPLAY_H,
-            rgba: Arc::from(split),
-        })
-        .unwrap();
+        let split = obscured(&Image::from_rgba(DISPLAY_W, DISPLAY_H, &split)).unwrap();
         let px = |x: u32, y: u32| split.rgba()[((y * OBSCURED_W + x) * 4) as usize];
         for y in [0, OBSCURED_H / 2, OBSCURED_H - 1] {
             assert!(px(0, y) < 30, "left {}", px(0, y));
@@ -506,12 +523,16 @@ mod tests {
             assert!((40..=215).contains(&mid), "edge {mid}");
         }
         // A malformed buffer is refused, not a panic.
-        let bad = Image {
-            width: 10,
-            height: 10,
-            rgba: Arc::from(vec![0u8; 3]),
-        };
-        assert!(obscured(&bad).is_none());
+        assert!(
+            obscure_rgba(
+                10,
+                10,
+                &[0u8; 3],
+                (OBSCURE_W, OBSCURE_H),
+                (OBSCURED_W, OBSCURED_H)
+            )
+            .is_none()
+        );
     }
 
     /// The gallery cache: images fit inside the box with their aspect kept
@@ -562,11 +583,7 @@ mod tests {
                     rgba.extend_from_slice(&[v, v, v, 255]);
                 }
             }
-            Image {
-                width: w,
-                height: h,
-                rgba: Arc::from(rgba),
-            }
+            Image::from_rgba(w, h, &rgba)
         };
         for (w, h) in [(960, 540), (405, 540), (7, 3)] {
             let a = obscured_any(&make(w, h, false)).expect("blurred");

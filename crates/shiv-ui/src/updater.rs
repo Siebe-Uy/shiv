@@ -517,6 +517,7 @@ fn swap_new_in(new_file: &Path, dest: &Path) -> Result<(), String> {
 
 /// Remove the aside file a previous Windows swap left behind (a running
 /// exe cannot be deleted; by now it is not running).
+#[cfg(windows)]
 fn clean_stale_asides() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -524,6 +525,9 @@ fn clean_stale_asides() {
     let aside = sibling(&exe, ".old");
     let _ = spawn_worker("shiv-update-clean", move || fs::remove_file(aside), |_| {});
 }
+
+#[cfg(not(windows))]
+const fn clean_stale_asides() {}
 
 /// `dest`'s sibling with `suffix` appended to its file name.
 fn sibling(dest: &Path, suffix: &str) -> PathBuf {

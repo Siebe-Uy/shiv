@@ -136,8 +136,13 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
         });
     });
 
-    ctrl.refresh_accounts();
-    ctrl.detect_game_path();
+    let eager_accounts = {
+        let st = ctrl.state.borrow();
+        !st.hidden.tracker_links && st.tracker.player_id_override.is_none()
+    };
+    if eager_accounts {
+        ctrl.refresh_accounts();
+    }
 }
 
 /// Map a `StartupScreen` enum variant to its Slint [`Screen`].

@@ -339,13 +339,22 @@ impl Sources {
         if generation != self.generation.get() {
             return;
         }
+        let was_empty = self.saved.borrow().is_empty() && self.catalogs.borrow().is_empty();
+        let prev_gb = self
+            .weak
+            .upgrade()
+            .is_none_or(|app| app.global::<SourcesState>().get_gamebanana_enabled());
+        let mut gb_changed = false;
         let mut banners = Vec::new();
         let mut catalogs = Vec::new();
         let mut saved = Vec::new();
         match result {
             Ok((mut sources, loaded, gb_enabled)) => {
                 if !self.gamebanana_toggled.get() {
-                    self.with_state(|s| s.set_gamebanana_enabled(gb_enabled));
+                    gb_changed = gb_enabled != prev_gb;
+                    if gb_changed {
+                        self.with_state(|s| s.set_gamebanana_enabled(gb_enabled));
+                    }
                 }
                 let overrides = self.overrides.borrow();
                 for source in &mut sources {
@@ -378,8 +387,12 @@ impl Sources {
             banners.extend(refused_text(&catalog.source, &catalog.listings));
         }
         self.with_state(|s| s.set_banner_text(banners.join("\n").into()));
+        let now_empty = saved.is_empty() && catalogs.is_empty();
         *self.saved.borrow_mut() = saved;
         *self.catalogs.borrow_mut() = catalogs;
+        if was_empty && now_empty && !gb_changed {
+            return;
+        }
         self.sync_rows();
         browse::refresh_sources();
         crate::installed::catalogs_ready();

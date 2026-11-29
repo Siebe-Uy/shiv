@@ -56,9 +56,19 @@ fn game_root_slot() -> &'static std::sync::RwLock<Option<std::path::PathBuf>> {
     GAME_ROOT_OVERRIDE.get_or_init(|| std::sync::RwLock::new(None))
 }
 
+static GAME_LOCATE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::time::Instant, GamePaths)>>,
+> = std::sync::OnceLock::new();
+
 pub(crate) fn set_game_root_override(root: Option<std::path::PathBuf>) {
     if let Ok(mut guard) = game_root_slot().write() {
         *guard = root;
+    }
+    if let Ok(mut cache) = GAME_LOCATE_CACHE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+    {
+        *cache = None;
     }
 }
 
@@ -67,6 +77,8 @@ pub(crate) fn set_game_root_override(root: Option<std::path::PathBuf>) {
 /// throwaway install. Otherwise an explicit Settings path override wins when
 /// set, falling back to Steam auto-detection.
 pub(crate) fn locate_game() -> Result<GamePaths, GameError> {
+    const LOCATE_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+
     #[cfg(debug_assertions)]
     if let Some(root) = std::env::var_os("SHIV_GAME_ROOT").filter(|v| !v.is_empty()) {
         return Ok(GamePaths::from_root(root.into()));
@@ -76,21 +88,38 @@ pub(crate) fn locate_game() -> Result<GamePaths, GameError> {
     {
         return Ok(GamePaths::from_root(root.clone()));
     }
-    game::locate()
+    let slot = GAME_LOCATE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = slot.lock()
+        && let Some((at, paths)) = guard.as_ref()
+        && at.elapsed() < LOCATE_TTL
+    {
+        return Ok(paths.clone());
+    }
+    let located = game::locate()?;
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some((std::time::Instant::now(), located.clone()));
+    }
+    Ok(located)
+}
+
+/// Worker body: whether the located Deadlock install is currently running,
+/// reusing the cached [`locate_game`] lookup and honoring overrides.
+pub(crate) fn game_running_here() -> bool {
+    locate_game().is_ok_and(|paths| game::running_at(&paths.root))
 }
 
 /// glibc otherwise raises its mmap and trim thresholds as large blocks are
 /// freed (up to 32 and 64 MiB), after which worker threads' freed memory (a
 /// repair check, decoded images) stays resident and `malloc_trim` cannot
-/// release a thread arena's top. Fixed thresholds hand blocks of 128 KiB or
-/// more back on free and trim each heap once 128 KiB at its top are free.
+/// release a thread arena's top. A 64 KiB threshold returns every decoded
+/// thumbnail (`240x135x4 = 129,600` bytes) directly to the OS on free.
 fn tune_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: mallopt only changes allocator tuning; it is called before any
     // other thread exists.
     unsafe {
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
-        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 64 * 1024);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
     }
 }
 
@@ -385,7 +414,11 @@ fn warm_fallback_fonts() {
         "shiv-font-warm",
         move || {
             let mut seen = HashSet::<FamilyId>::new();
-            for generic in [GenericFamily::SansSerif, GenericFamily::SystemUi] {
+            for generic in [
+                GenericFamily::SansSerif,
+                GenericFamily::SystemUi,
+                GenericFamily::Emoji,
+            ] {
                 let ids: Vec<FamilyId> = collection.generic_families(generic).collect();
                 for id in ids {
                     if seen.insert(id) {
@@ -393,12 +426,16 @@ fn warm_fallback_fonts() {
                     }
                 }
             }
-            let han_ids: Vec<FamilyId> = collection
-                .fallback_families(FallbackKey::new(Script::from_bytes(*b"Hani"), None))
-                .collect();
-            for id in han_ids {
-                if seen.insert(id) {
-                    let _ = collection.family(id);
+            for script in [
+                *b"Hani", *b"Cyrl", *b"Hira", *b"Kana", *b"Hang", *b"Grek", *b"Arab", *b"Zyyy",
+            ] {
+                let ids: Vec<FamilyId> = collection
+                    .fallback_families(FallbackKey::new(Script::from_bytes(script), None))
+                    .collect();
+                for id in ids {
+                    if seen.insert(id) {
+                        let _ = collection.family(id);
+                    }
                 }
             }
         },

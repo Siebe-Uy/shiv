@@ -17,8 +17,8 @@ use shiv_core::game::{GameError, GamePaths};
 use shiv_core::install::{self, InstallError, ModMeta};
 use shiv_core::sidecar;
 use slint::{
-    ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, Rgba8Pixel, SharedPixelBuffer,
-    SharedString, Timer, TimerMode, VecModel, Weak,
+    ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, Timer, TimerMode,
+    VecModel, Weak,
 };
 
 use crate::{
@@ -529,9 +529,7 @@ fn thumb_worker(
 }
 
 pub(crate) fn to_slint(img: &thumbs::Image) -> slint::Image {
-    let buf =
-        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.rgba(), img.width(), img.height());
-    slint::Image::from_rgba8(buf)
+    img.to_slint()
 }
 
 /// One row of the current result set (no description: it is only needed for search).
@@ -671,8 +669,6 @@ struct ModList {
     show_nsfw: Cell<bool>,
     /// Blurred copies of NSFW thumbnails, by URL.
     obscured: RefCell<HashMap<String, slint::Image>>,
-    /// Converted `slint::Image` handles for normal thumbnails, by URL.
-    slint_thumbs: RefCell<HashMap<String, slint::Image>>,
     notify: ModelNotify,
     /// The mod whose detail page is open (it may be filtered out of the list).
     detail: RefCell<Option<Entry>>,
@@ -775,16 +771,7 @@ impl ModList {
     /// The thumbnail as shown: NSFW ones blurred unless the viewer opted in.
     fn display_thumb(&self, url: &str, img: &thumbs::Image, nsfw: bool) -> Option<slint::Image> {
         if !nsfw || self.show_nsfw.get() {
-            if let Some(done) = self.slint_thumbs.borrow().get(url) {
-                return Some(done.clone());
-            }
-            let image = to_slint(img);
-            let mut kept = self.slint_thumbs.borrow_mut();
-            if kept.len() >= OBSCURED_KEEP {
-                kept.clear();
-            }
-            kept.insert(url.to_owned(), image.clone());
-            return Some(image);
+            return Some(img.to_slint());
         }
         if let Some(done) = self.obscured.borrow().get(url) {
             return Some(done.clone());
@@ -1656,7 +1643,7 @@ pub struct Browse {
     /// The open detail page's gallery and link.
     detail: RefCell<Option<Detail>>,
     gallery_cache: Arc<thumbs::Cache>,
-    gallery: ThumbLoader,
+    gallery: RefCell<Option<ThumbLoader>>,
     /// Opens a web link (blocking, on a worker); replaced in tests.
     opener: RefCell<Opener>,
 }
@@ -1664,7 +1651,9 @@ pub struct Browse {
 impl Drop for Browse {
     fn drop(&mut self) {
         self.list.loader.shutdown();
-        self.gallery.shutdown();
+        if let Some(gallery) = self.gallery.get_mut().take() {
+            gallery.shutdown();
+        }
     }
 }
 
@@ -1728,7 +1717,6 @@ pub(crate) fn attach_with(app: &App, api_url: &str, locate: &Locate) -> Arc<thum
         cache: cache.clone(),
         show_nsfw: Cell::new(false),
         obscured: RefCell::new(HashMap::new()),
-        slint_thumbs: RefCell::new(HashMap::new()),
         notify: ModelNotify::default(),
         detail: RefCell::new(None),
         detail_notify: ModelNotify::default(),
@@ -1766,14 +1754,7 @@ pub(crate) fn attach_with(app: &App, api_url: &str, locate: &Locate) -> Arc<thum
         search_timer: Timer::default(),
         this: RefCell::new(RcWeak::new()),
         detail: RefCell::new(None),
-        gallery: ThumbLoader::start(
-            &gallery_cache,
-            &weak,
-            "shiv-gallery",
-            GALLERY_WORKERS,
-            GALLERY_QUEUE,
-            Browse::gallery_loaded,
-        ),
+        gallery: RefCell::new(None),
         gallery_cache,
         opener: RefCell::new(Arc::new(crate::open_system_link)),
     });
@@ -2849,12 +2830,29 @@ impl Browse {
         crate::release_freed_memory();
     }
 
+    fn with_gallery(&self, f: impl FnOnce(&ThumbLoader)) {
+        let mut slot = self.gallery.borrow_mut();
+        let loader = slot.get_or_insert_with(|| {
+            ThumbLoader::start(
+                &self.gallery_cache,
+                &self.weak,
+                "shiv-gallery",
+                GALLERY_WORKERS,
+                GALLERY_QUEUE,
+                Browse::gallery_loaded,
+            )
+        });
+        f(loader);
+    }
+
     fn drop_gallery(&self) {
         crate::detail_tabs::close();
         let open = self.detail.borrow_mut().take().is_some();
         *self.list.detail.borrow_mut() = None;
         self.list.detail_notify.reset();
-        self.gallery.clear_pending();
+        if let Some(loader) = self.gallery.borrow().as_ref() {
+            loader.clear_pending();
+        }
         self.gallery_cache.clear();
         if open {
             self.with_state(|s| {
@@ -2920,12 +2918,14 @@ impl Browse {
             None => (slint::Image::default(), ImageState::Loading),
         };
         // Newest request first: the neighbours, then the image itself.
-        self.gallery.clear_pending();
-        for near in neighbours.iter().chain([&url]) {
-            if self.gallery_cache.get(near).is_none() && !self.gallery_cache.has_failed(near) {
-                self.gallery.request(near);
+        self.with_gallery(|loader| {
+            loader.clear_pending();
+            for near in neighbours.iter().chain([&url]) {
+                if self.gallery_cache.get(near).is_none() && !self.gallery_cache.has_failed(near) {
+                    loader.request(near);
+                }
             }
-        }
+        });
         self.with_state(|s| {
             s.set_gallery_index(index as i32);
             s.set_gallery_image(image);

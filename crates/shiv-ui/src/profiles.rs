@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use shiv_core::game::{self, GamePaths};
+use shiv_core::game::GamePaths;
 use shiv_core::profiles::{self, ProfileError};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 
@@ -28,7 +28,7 @@ impl Deps {
     fn system() -> Self {
         Deps {
             locate: Arc::new(crate::locate_game),
-            running: Arc::new(game::running_here),
+            running: Arc::new(crate::game_running_here),
         }
     }
 }
