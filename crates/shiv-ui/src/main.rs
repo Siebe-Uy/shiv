@@ -335,7 +335,7 @@ fn run() -> Result<(), slint::PlatformError> {
     sources::load();
     downloads::attach(&app);
     dnd::attach(&app);
-    updater::attach(&app, pack.clone());
+    updater::attach(&app, pack.clone(), app_settings.auto_check_updates);
     pack_store::PackStore::refresh(&app.as_weak(), &pack);
     #[cfg(all(unix, not(target_vendor = "apple")))]
     warm_fallback_fonts();
@@ -6315,15 +6315,23 @@ mod tests {
         };
         let override_id64 = (STEAM_ID64_BASE + 12_345).to_string();
         st.set_player_id_input(override_id64.into());
-        click_general_btn("Save ID");
+        click_general_btn("Apply override");
         assert_eq!(st.get_active_account_id().as_str(), "12345");
         assert!(st.get_has_player_id_override());
         assert_eq!(st.get_player_id_error().as_str(), "");
+        assert!(
+            st.get_tracker_account_summary()
+                .contains("Overriding detected Steam account"),
+            "{}",
+            st.get_tracker_account_summary()
+        );
 
         st.set_player_id_input("not-valid".into());
-        click_general_btn("Save ID");
+        click_general_btn("Apply override");
         assert!(!st.get_player_id_error().is_empty());
         assert_eq!(st.get_active_account_id().as_str(), "12345");
+        st.invoke_player_id_edited();
+        assert_eq!(st.get_player_id_error().as_str(), "");
 
         opened.lock().expect("lock").clear();
         button_named(&app, "Statlocker")
@@ -6420,9 +6428,25 @@ mod tests {
         // Re-detect accounts button re-runs account discovery.
         let before_detect = discover_calls.load(std::sync::atomic::Ordering::SeqCst);
         let check_discover = discover_calls.clone();
-        click_general_btn("Detect again");
+        click_general_btn("Re-scan Steam");
         assert!(run_until(&app, Duration::from_secs(5), move |_| {
             check_discover.load(std::sync::atomic::Ordering::SeqCst) > before_detect
+        }));
+
+        // Updates card lives in Settings and lets users disable automatic startup checks.
+        assert!(st.get_auto_check_updates());
+        assert!(
+            scroll_to_button(&app, "SettingsPage::general-scroll", "Check for updates").is_valid()
+        );
+        scroll_switch("Check for Shiv updates automatically").invoke_accessible_default_action();
+        let check_updates_off = settings_path.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            !core_settings::load_from(&check_updates_off).auto_check_updates
+        }));
+        scroll_switch("Check for Shiv updates automatically").invoke_accessible_default_action();
+        let check_updates_on = settings_path.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            core_settings::load_from(&check_updates_on).auto_check_updates
         }));
 
         // Detected install path & custom Deadlock path override (plus validation and reset).

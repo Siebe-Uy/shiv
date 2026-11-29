@@ -2173,11 +2173,11 @@ impl Installed {
             let mods = self.mods.borrow();
             let entries = self.entries.borrow();
             let Some(index) = mods.iter().position(|m| key(m) == id) else {
-                s.set_error_text("The mod is gone. Press Refresh.".into());
+                s.set_error_text("The mod is gone. Click Check for updates.".into());
                 return;
             };
             let Some(entry) = entries.get(index).cloned() else {
-                s.set_error_text("The mod is gone. Press Refresh.".into());
+                s.set_error_text("The mod is gone. Click Check for updates.".into());
                 return;
             };
             let pak_to_set = if adopt {
@@ -2810,7 +2810,7 @@ impl Installed {
         }
         let target = self.mods.borrow().iter().find(|m| key(m) == id).cloned();
         let Some(target) = target else {
-            s.set_error_text("The mod is gone. Press Refresh.".into());
+            s.set_error_text("The mod is gone. Click Check for updates.".into());
             return;
         };
         let name = s.get_target_name().to_string();

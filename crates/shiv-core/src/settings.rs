@@ -108,8 +108,12 @@ impl TrackerPreferences {
     }
 }
 
+const fn default_auto_check_updates() -> bool {
+    true
+}
+
 /// Top-level application preferences saved in `settings.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub startup_screen: StartupScreen,
@@ -117,6 +121,21 @@ pub struct AppSettings {
     pub tracker: TrackerPreferences,
     pub show_nsfw_by_default: bool,
     pub game_path_override: Option<String>,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            startup_screen: StartupScreen::default(),
+            hidden: HiddenSections::default(),
+            tracker: TrackerPreferences::default(),
+            show_nsfw_by_default: false,
+            game_path_override: None,
+            auto_check_updates: default_auto_check_updates(),
+        }
+    }
 }
 
 impl AppSettings {
@@ -264,13 +283,19 @@ mod tests {
             },
             show_nsfw_by_default: true,
             game_path_override: Some("/games/Deadlock".into()),
+            auto_check_updates: false,
         };
         save_to(&path, &custom).unwrap();
         assert_eq!(load_from(&path), custom);
 
         let all_false = AppSettings::default();
+        assert!(all_false.auto_check_updates);
         save_to(&path, &all_false).unwrap();
         assert_eq!(load_from(&path), all_false);
+
+        let legacy_path = dir.path().join("legacy.json");
+        fs::write(&legacy_path, b"{}").unwrap();
+        assert!(load_from(&legacy_path).auto_check_updates);
     }
 
     #[test]

@@ -180,7 +180,8 @@ export component App inherits Window {
                 if ProfilesState.set-up: Dropdown {
                     label: "Profile";
                     options: ProfilesState.names;
-                    current-index: ProfilesState.active-index;
+                    current-index <=> ProfilesState.active-index;
+                    disabled: ProfilesState.busy;
                     selected(i) => { ProfilesState.switch-index(i); }
                 }
 
@@ -258,22 +259,8 @@ export component App inherits Window {
                     background: Theme.border;
                 }
 
-                // One row: quiet check button, progress line, or the
-                // update action. A managed install opens the release
-                // page instead of applying anything.
-                if !UpdateState.busy && !UpdateState.ready && UpdateState.version == "": UpdateRow {
-                    label: UpdateState.status == "" ? "Check for updates" : UpdateState.status;
-                    strong: false;
-                    clicked => { UpdateState.check(); }
-                }
-                if UpdateState.busy: Text {
-                    height: 28px;
-                    text: UpdateState.status;
-                    color: Theme.text-muted;
-                    font-size: Theme.text-sm;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
+                // Only surface update/restart action rows in the sidebar when a
+                // newer Shiv release was found; manual checks live in Settings.
                 if !UpdateState.busy && !UpdateState.ready && UpdateState.version != "": UpdateRow {
                     label: UpdateState.managed != ""
                         ? "Shiv " + UpdateState.version + " — see the release"

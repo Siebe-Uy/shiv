@@ -4,11 +4,14 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Button, Dropdown, SearchField, SectionTab, Switch, TextButton, Tooltip } from "widgets.slint";
 import { SourcesPage, SourcesState } from "sources.slint";
+import { UpdateState } from "update.slint";
 
 export global SettingsState {
     in-out property <int> tab: 0;
     in property <[string]> startup-options;
     in-out property <int> startup-index: 0;
+
+    in property <bool> auto-check-updates: true;
 
     in property <bool> show-crosshair: true;
     in property <bool> show-complock: true;
@@ -28,6 +31,7 @@ export global SettingsState {
     in property <string> tracker-account-summary;
     in property <[string]> detected-accounts;
     in-out property <int> detected-account-index: 0;
+    in property <bool> has-detected-accounts: false;
     in-out property <string> player-id-input;
     in property <string> player-id-error;
     in property <bool> has-player-id-override: false;
@@ -42,6 +46,7 @@ export global SettingsState {
 
     callback shown();
     callback select-startup(int);
+    callback toggle-auto-check-updates(bool);
     callback toggle-section(string, bool);
     callback toggle-nsfw-default(bool);
     callback save-game-path(string);
@@ -51,6 +56,7 @@ export global SettingsState {
     callback refresh-accounts();
     callback save-player-id(string);
     callback clear-player-id();
+    callback player-id-edited();
     callback toggle-tracker(string, bool);
     callback open-tracker(string);
     callback dismiss-banner();
@@ -355,7 +361,7 @@ export component SettingsPage inherits Rectangle {
                                 width: 200px;
                                 label: "Start on section";
                                 options: SettingsState.startup-options;
-                                current-index: SettingsState.startup-index;
+                                current-index <=> SettingsState.startup-index;
                                 selected(i) => { SettingsState.select-startup(i); }
                             }
                         }
@@ -364,6 +370,66 @@ export component SettingsPage inherits Rectangle {
                             detail: "Show NSFW thumbnails without blurring when Shiv starts.";
                             checked: SettingsState.show-nsfw-by-default;
                             toggled => { SettingsState.toggle-nsfw-default(!SettingsState.show-nsfw-by-default); }
+                        }
+                    }
+                }
+
+                // Shiv self-updater card.
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.raised;
+                    VerticalLayout {
+                        padding: Theme.s2;
+                        spacing: Theme.s1;
+                        Text {
+                            text: "Updates";
+                            color: Theme.text;
+                            font-size: Theme.text-lg;
+                            font-weight: 600;
+                        }
+                        VisibilityRow {
+                            label: "Check for Shiv updates automatically";
+                            detail: "Silently check GitHub Releases when Shiv starts.";
+                            checked: SettingsState.auto-check-updates;
+                            toggled => { SettingsState.toggle-auto-check-updates(!SettingsState.auto-check-updates); }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s1;
+                            Text {
+                                text: UpdateState.status != ""
+                                    ? UpdateState.status
+                                    : (UpdateState.version != ""
+                                        ? "Shiv " + UpdateState.version + " is available."
+                                        : "Check GitHub Releases for a newer version of Shiv.");
+                                color: Theme.text-muted;
+                                font-size: Theme.text-sm;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                            Button {
+                                text: UpdateState.busy ? "Checking\u{2026}" : "Check for updates";
+                                disabled: UpdateState.busy;
+                                clicked => { UpdateState.check(); }
+                            }
+                            if !UpdateState.busy && !UpdateState.ready && UpdateState.version != "": Button {
+                                text: UpdateState.managed != "" ? "Open release page" : "Update to " + UpdateState.version;
+                                primary: true;
+                                clicked => {
+                                    if (UpdateState.managed != "") {
+                                        UpdateState.open-release();
+                                    } else {
+                                        UpdateState.apply();
+                                    }
+                                }
+                            }
+                            if !UpdateState.busy && UpdateState.ready: Button {
+                                text: "Restart into " + UpdateState.version;
+                                primary: true;
+                                clicked => { UpdateState.restart(); }
+                            }
                         }
                     }
                 }
@@ -384,9 +450,11 @@ export component SettingsPage inherits Rectangle {
                             font-weight: 600;
                         }
                         Text {
-                            text: SettingsState.detected-game-path != ""
-                                ? "Detected from Steam: " + SettingsState.detected-game-path
-                                : "Deadlock was not detected automatically in Steam.";
+                            text: SettingsState.has-game-path-override
+                                ? "Using custom path: " + SettingsState.game-path-input + (SettingsState.detected-game-path != "" ? " (Steam detected: " + SettingsState.detected-game-path + ")" : "")
+                                : (SettingsState.detected-game-path != ""
+                                    ? "Using Steam-detected path: " + SettingsState.detected-game-path
+                                    : "Deadlock was not detected automatically in Steam.");
                             color: Theme.text-muted;
                             font-size: Theme.text-sm;
                             wrap: word-wrap;
@@ -400,16 +468,16 @@ export component SettingsPage inherits Rectangle {
                                 horizontal-stretch: 1;
                             }
                             Button {
-                                text: "Browse...";
+                                text: "Browse\u{2026}";
                                 clicked => { SettingsState.pick-game-path(); }
                             }
                             Button {
                                 text: "Save path";
-                                primary: true;
+                                primary: SettingsState.game-path-input != "";
                                 clicked => { SettingsState.save-game-path(SettingsState.game-path-input); }
                             }
                             if SettingsState.has-game-path-override: TextButton {
-                                text: "Use detected path";
+                                text: SettingsState.detected-game-path != "" ? "Use detected path" : "Clear custom path";
                                 clicked => { SettingsState.clear-game-path(); }
                             }
                         }
@@ -489,7 +557,7 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
 
-                // Tracker profile card.
+                // Tracker profile links card.
                 Rectangle {
                     border-radius: Theme.radius-md;
                     border-width: 1px;
@@ -499,7 +567,7 @@ export component SettingsPage inherits Rectangle {
                         padding: Theme.s2;
                         spacing: Theme.s1;
                         Text {
-                            text: "Tracker profile";
+                            text: "Tracker profile links";
                             color: Theme.text;
                             font-size: Theme.text-lg;
                             font-weight: 600;
@@ -515,9 +583,16 @@ export component SettingsPage inherits Rectangle {
                                 horizontal-stretch: 1;
                             }
                             TextButton {
-                                text: "Detect again";
+                                text: "Re-scan Steam";
                                 clicked => { SettingsState.refresh-accounts(); }
                             }
+                        }
+
+                        if !SettingsState.show-tracker-links: Text {
+                            text: "Sidebar links are hidden. Re-enable \"Tracker profile links\" above to show them.";
+                            color: Theme.text-faint;
+                            font-size: Theme.text-sm;
+                            wrap: word-wrap;
                         }
 
                         if SettingsState.detected-accounts.length > 1: HorizontalLayout {
@@ -533,26 +608,44 @@ export component SettingsPage inherits Rectangle {
                                 width: 240px;
                                 label: "Detected Steam account";
                                 options: SettingsState.detected-accounts;
-                                current-index: SettingsState.detected-account-index;
+                                current-index <=> SettingsState.detected-account-index;
                                 selected(i) => { SettingsState.select-detected-account(i); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            padding-top: 2px;
+                            Text {
+                                text: "Custom Steam ID (optional override)";
+                                color: Theme.text;
+                                font-size: Theme.text-md;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Overrides the detected Steam user ID above. Leave blank to use the detected account; accepts Account ID, SteamID64, or SteamID3.";
+                                color: Theme.text-muted;
+                                font-size: Theme.text-sm;
+                                wrap: word-wrap;
                             }
                         }
 
                         HorizontalLayout {
                             spacing: Theme.s1;
                             SearchField {
-                                placeholder: "Steam Account ID or SteamID64 (e.g. 64826869)";
+                                placeholder: "Optional custom ID (e.g. 64826869 or 76561198...)";
                                 text <=> SettingsState.player-id-input;
+                                edited(_) => { SettingsState.player-id-edited(); }
                                 accepted(t) => { SettingsState.save-player-id(t); }
                                 horizontal-stretch: 1;
                             }
                             Button {
-                                text: "Save ID";
-                                primary: true;
+                                text: "Apply override";
+                                primary: SettingsState.player-id-input != "";
                                 clicked => { SettingsState.save-player-id(SettingsState.player-id-input); }
                             }
                             if SettingsState.has-player-id-override: TextButton {
-                                text: "Use detected";
+                                text: SettingsState.has-detected-accounts ? "Use detected" : "Clear custom ID";
                                 clicked => { SettingsState.clear-player-id(); }
                             }
                         }
@@ -562,6 +655,16 @@ export component SettingsPage inherits Rectangle {
                             color: Theme.danger;
                             font-size: Theme.text-sm;
                             wrap: word-wrap;
+                        }
+
+                        VerticalLayout {
+                            padding-top: Theme.s1;
+                            Text {
+                                text: "Visible tracker sites";
+                                color: Theme.text-muted;
+                                font-size: Theme.text-sm;
+                                font-weight: 600;
+                            }
                         }
 
                         TrackerToggleRow {

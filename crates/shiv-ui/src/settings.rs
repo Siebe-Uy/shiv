@@ -109,6 +109,9 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
     let ui = app.global::<SettingsState>();
     ui.on_shown(|| with_settings(|s| s.shown()));
     ui.on_select_startup(|idx| with_settings(|s| s.select_startup(idx)));
+    ui.on_toggle_auto_check_updates(|enabled| {
+        with_settings(|s| s.toggle_auto_check_updates(enabled));
+    });
     ui.on_toggle_section(|name, visible| {
         with_settings(|s| s.toggle_section(name.as_str(), visible));
     });
@@ -120,6 +123,9 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
     ui.on_refresh_accounts(|| with_settings(|s| s.refresh_accounts()));
     ui.on_save_player_id(|raw| with_settings(|s| s.save_player_id(raw.as_str())));
     ui.on_clear_player_id(|| with_settings(|s| s.clear_player_id()));
+    ui.on_player_id_edited(|| {
+        with_settings(|s| s.with_ui(|ui| ui.set_player_id_error("".into())));
+    });
     ui.on_toggle_tracker(|site, visible| {
         with_settings(|s| s.toggle_tracker(site.as_str(), visible));
     });
@@ -277,6 +283,19 @@ impl Settings {
             st.clone()
         };
         crate::browse::set_show_nsfw(show);
+        self.sync_ui();
+        self.persist(snapshot);
+    }
+
+    fn toggle_auto_check_updates(&self, enabled: bool) {
+        let snapshot = {
+            let mut st = self.state.borrow_mut();
+            if st.auto_check_updates == enabled {
+                return;
+            }
+            st.auto_check_updates = enabled;
+            st.clone()
+        };
         self.sync_ui();
         self.persist(snapshot);
     }
@@ -440,7 +459,7 @@ impl Settings {
         let Some(account_id) = steam_user::parse_account_id(trimmed) else {
             self.with_ui(|ui| {
                 ui.set_player_id_error(
-                    "Enter a Steam Account ID (e.g. 64826869) or SteamID64.".into(),
+                    "Enter a Steam Account ID (e.g. 64826869), SteamID64, or SteamID3.".into(),
                 );
             });
             return;
@@ -548,31 +567,8 @@ impl Settings {
         let tracker_ready =
             !st.hidden.tracker_links && resolved_id.is_some() && !st.visible_trackers().is_empty();
 
-        let summary = match (override_id, detected_first) {
-            (Some(id), Some(first)) => {
-                format!("Using ID {id} (Steam detected: {})", first.display_label())
-            }
-            (Some(id), None) => format!("Using manual ID: {id}"),
-            (None, Some(first)) => format!("Detected from Steam: {}", first.display_label()),
-            (None, None) => {
-                "No Steam account detected. Enter your Steam Account ID or SteamID64 below."
-                    .to_owned()
-            }
-        };
-
-        let mut account_options = Vec::<SharedString>::new();
-        let mut account_index = 0i32;
-        if detected.len() > 1 {
-            if let Some(first) = detected.first() {
-                account_options.push(format!("Auto-detect ({})", first.display_label()).into());
-            }
-            for (i, acc) in detected.iter().enumerate() {
-                account_options.push(acc.display_label().into());
-                if override_id == Some(acc.account_id) {
-                    account_index = i32::try_from(i + 1).unwrap_or(0);
-                }
-            }
-        }
+        let summary = tracker_summary(self.discovering.get(), override_id, &detected);
+        let (account_options, account_index) = detected_account_options(&detected, override_id);
 
         let detected_game_path = self
             .detected_game_path
@@ -588,6 +584,7 @@ impl Settings {
         self.detected_accounts.set_vec(account_options);
         self.with_ui(|ui| {
             ui.set_startup_index(startup_index);
+            ui.set_auto_check_updates(st.auto_check_updates);
             ui.set_show_crosshair(!st.hidden.crosshair);
             ui.set_show_complock(!st.hidden.complock);
             ui.set_show_performance(!st.hidden.performance);
@@ -602,6 +599,7 @@ impl Settings {
             ui.set_tracker_ready(tracker_ready);
             ui.set_tracker_account_summary(summary.into());
             ui.set_detected_account_index(account_index);
+            ui.set_has_detected_accounts(!detected.is_empty());
             ui.set_has_player_id_override(override_id.is_some());
             ui.set_active_account_id(
                 resolved_id
@@ -615,4 +613,61 @@ impl Settings {
             ui.set_show_deadlock_api(st.tracker.is_site_visible(TrackerSite::DeadlockApi));
         });
     }
+}
+
+fn tracker_summary(
+    discovering: bool,
+    override_id: Option<u32>,
+    detected: &[SteamAccount],
+) -> String {
+    if discovering && detected.is_empty() && override_id.is_none() {
+        return "Detecting Steam accounts\u{2026}".to_owned();
+    }
+    match (override_id, detected.first()) {
+        (Some(id), Some(first)) => {
+            if let Some(acc) = detected.iter().find(|a| a.account_id == id) {
+                format!("Using detected Steam account: {}", acc.display_label())
+            } else {
+                format!(
+                    "Overriding detected Steam account ({}) with custom ID {id}",
+                    first.display_label()
+                )
+            }
+        }
+        (Some(id), None) => format!("Using custom Steam ID: {id} (no Steam account detected)"),
+        (None, Some(first)) => format!("Using detected Steam account: {}", first.display_label()),
+        (None, None) => {
+            "No Steam account detected. Enter a custom Steam ID below to enable tracker links."
+                .to_owned()
+        }
+    }
+}
+
+fn detected_account_options(
+    detected: &[SteamAccount],
+    override_id: Option<u32>,
+) -> (Vec<SharedString>, i32) {
+    let mut account_options = Vec::<SharedString>::new();
+    let mut account_index = 0i32;
+    if detected.len() <= 1 {
+        return (account_options, account_index);
+    }
+    if let Some(first) = detected.first() {
+        account_options.push(format!("Auto-detect ({})", first.display_label()).into());
+    }
+    let mut matched = false;
+    for (i, acc) in detected.iter().enumerate() {
+        account_options.push(acc.display_label().into());
+        if override_id == Some(acc.account_id) {
+            account_index = i32::try_from(i + 1).unwrap_or(0);
+            matched = true;
+        }
+    }
+    if let Some(id) = override_id
+        && !matched
+    {
+        account_index = i32::try_from(account_options.len()).unwrap_or(0);
+        account_options.push(format!("Custom override ({id})").into());
+    }
+    (account_options, account_index)
 }

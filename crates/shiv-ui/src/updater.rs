@@ -184,8 +184,8 @@ fn asset_of_swap(path: &Path) -> Option<Asset> {
         .then_some(Asset::AppImage)
 }
 
-/// Wire the strip's callbacks and start the silent launch check.
-pub(crate) fn attach(app: &App, pack: Arc<PackStore>) {
+/// Wire the strip's callbacks and optionally start the silent launch check.
+pub(crate) fn attach(app: &App, pack: Arc<PackStore>, auto_check: bool) {
     let state = app.global::<UpdateState>();
     let weak = app.as_weak();
     let check_pack = pack.clone();
@@ -228,9 +228,11 @@ pub(crate) fn attach(app: &App, pack: Arc<PackStore>) {
         }
     });
     clean_stale_asides();
-    // The launch check is silent: a failed or up-to-date check leaves
-    // the strip as the quiet Check-for-updates row.
-    start_check(app.as_weak(), true, pack);
+    if auto_check {
+        // The launch check is silent: a failed or up-to-date check leaves
+        // no status clutter in the sidebar.
+        start_check(app.as_weak(), true, pack);
+    }
 }
 
 /// Start the release check on a worker. `silent` keeps a failed or
