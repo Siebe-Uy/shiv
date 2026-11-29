@@ -6400,15 +6400,18 @@ mod tests {
                 .find(|e| e.accessible_role() == Some(AccessibleRole::Tab))
         };
 
-        for label in ["Deadlock Labs", "Deadchaps", "Statlocker", "Deadlock API"] {
+        for (idx, label) in ["Deadlock Labs", "Deadchaps", "Statlocker", "Deadlock API"]
+            .iter()
+            .enumerate()
+        {
             button_named(&app, label)
                 .unwrap_or_else(|| panic!("tracker button {label}"))
                 .invoke_accessible_default_action();
+            let check_opened = opened.clone();
+            assert!(run_until(&app, Duration::from_secs(5), move |_| {
+                check_opened.lock().expect("lock").len() == idx + 1
+            }));
         }
-        let check_opened = opened.clone();
-        assert!(run_until(&app, Duration::from_secs(5), move |_| {
-            check_opened.lock().expect("lock").len() == 4
-        }));
         assert_eq!(
             opened.lock().expect("lock").as_slice(),
             [

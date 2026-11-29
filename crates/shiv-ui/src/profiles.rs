@@ -116,12 +116,12 @@ pub(crate) fn reload() {
     with_profiles(|p| p.refresh());
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn export_profile_to(id: &str, folder: PathBuf) {
     with_profiles(|p| p.export_bundle(id.to_owned(), folder));
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn open_import_bundle(folder: PathBuf) {
     with_profiles(|p| p.inspect_bundle(folder));
 }
