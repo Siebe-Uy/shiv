@@ -88,10 +88,9 @@ component TrackerIconButton inherits Rectangle {
 
 // Compact bottom-left sidebar block directly above LaunchPanel.
 export component TrackerLinksPanel inherits VerticalLayout {
-    visible: SettingsState.tracker-ready;
     spacing: 6px;
 
-    if SettingsState.tracker-ready: Text {
+    Text {
         text: "Your tracker profile";
         color: Theme.text-muted;
         font-size: 11px;
@@ -100,7 +99,7 @@ export component TrackerLinksPanel inherits VerticalLayout {
         overflow: elide;
     }
 
-    if SettingsState.tracker-ready: HorizontalLayout {
+    HorizontalLayout {
         spacing: Theme.s1;
         alignment: start;
 
@@ -453,6 +452,7 @@ export component SettingsPage inherits Rectangle {
                             SearchField {
                                 placeholder: "Steam Account ID or SteamID64 (e.g. 64826869)";
                                 text <=> SettingsState.player-id-input;
+                                accepted(t) => { SettingsState.save-player-id(t); }
                                 horizontal-stretch: 1;
                             }
                             Button {

@@ -280,14 +280,12 @@ impl Crosshair {
 
     /// An edit from the screen. Ignored while an apply writes the file.
     fn set(&self, next: CrosshairConfig) {
-        if self.busy() {
+        if self.busy() || next == self.config.get() {
             return;
         }
         self.edits.set(self.edits.get() + 1);
-        if next != self.config.get() {
-            self.config.set(next);
-            self.dirty.set(true);
-        }
+        self.config.set(next);
+        self.dirty.set(true);
         self.publish();
     }
 

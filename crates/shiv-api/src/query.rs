@@ -65,6 +65,16 @@ fn eq_ignore_case(a: &str, lower_b: &str) -> bool {
     }
 }
 
+fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        a.bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .cmp(b.bytes().map(|b| b.to_ascii_lowercase()))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    }
+}
+
 fn contains_ignore_case(haystack: &str, lower_needle: &str) -> bool {
     if lower_needle.is_empty() {
         return true;
@@ -89,9 +99,10 @@ fn matches_search(m: &ModDto, lower_needle: &str) -> bool {
         || m.description.as_deref().is_some_and(hit)
 }
 
-/// Filter, sort and paginate `mods` according to `q`.
+/// Filter and sort `mods` according to `q`, returning matching indices into
+/// `mods` in sorted order without cloning any [`ModDto`].
 #[must_use]
-pub fn apply_query(mods: &[ModDto], q: &ModQuery) -> ModPage {
+pub fn query_indices(mods: &[ModDto], q: &ModQuery) -> Vec<usize> {
     let needle = q
         .search
         .as_deref()
@@ -101,37 +112,52 @@ pub fn apply_query(mods: &[ModDto], q: &ModQuery) -> ModPage {
     let category = q.category.as_deref().map(str::to_lowercase);
     let heroes: Vec<String> = q.heroes.iter().map(|h| h.to_lowercase()).collect();
 
-    let mut hits: Vec<&ModDto> = mods
+    let mut hits: Vec<usize> = mods
         .iter()
-        .filter(|m| needle.as_deref().is_none_or(|n| matches_search(m, n)))
-        .filter(|m| {
+        .enumerate()
+        .filter(|(_, m)| {
+            q.author_id
+                .as_deref()
+                .is_none_or(|a| m.mod_author_id.as_deref() == Some(a))
+        })
+        .filter(|(_, m)| {
             category.as_deref().is_none_or(|c| {
                 m.category
                     .as_deref()
                     .is_some_and(|mc| eq_ignore_case(mc, c))
             })
         })
-        .filter(|m| {
-            q.author_id
-                .as_deref()
-                .is_none_or(|a| m.mod_author_id.as_deref() == Some(a))
-        })
-        .filter(|m| {
+        .filter(|(_, m)| {
             heroes.is_empty()
                 || m.hero
                     .as_deref()
                     .is_some_and(|h| heroes.iter().any(|wanted| eq_ignore_case(h, wanted)))
         })
+        .filter(|(_, m)| needle.as_deref().is_none_or(|n| matches_search(m, n)))
+        .map(|(idx, _)| idx)
         .collect();
 
     match q.sort {
-        SortKey::Newest => hits.sort_by(|a, b| b.remote_added_at.cmp(&a.remote_added_at)),
-        SortKey::Updated => hits.sort_by(|a, b| b.last_updated().cmp(&a.last_updated())),
-        SortKey::MostDownloaded => hits.sort_by_key(|m| std::cmp::Reverse(m.download_count)),
-        SortKey::MostLiked => hits.sort_by_key(|m| std::cmp::Reverse(m.likes)),
-        SortKey::Name => hits.sort_by_cached_key(|m| m.name.to_lowercase()),
+        SortKey::Newest => {
+            hits.sort_by(|&a, &b| mods[b].remote_added_at.cmp(&mods[a].remote_added_at));
+        }
+        SortKey::Updated => {
+            hits.sort_by(|&a, &b| mods[b].last_updated().cmp(&mods[a].last_updated()));
+        }
+        SortKey::MostDownloaded => {
+            hits.sort_by_key(|&idx| std::cmp::Reverse(mods[idx].download_count));
+        }
+        SortKey::MostLiked => hits.sort_by_key(|&idx| std::cmp::Reverse(mods[idx].likes)),
+        SortKey::Name => hits.sort_by(|&a, &b| cmp_ignore_case(&mods[a].name, &mods[b].name)),
     }
 
+    hits
+}
+
+/// Filter, sort and paginate `mods` according to `q`.
+#[must_use]
+pub fn apply_query(mods: &[ModDto], q: &ModQuery) -> ModPage {
+    let hits = query_indices(mods, q);
     let total = hits.len();
     let page_size = q.page_size.max(1);
     let page_count = total.div_ceil(page_size);
@@ -139,7 +165,7 @@ pub fn apply_query(mods: &[ModDto], q: &ModQuery) -> ModPage {
         .into_iter()
         .skip(q.page.saturating_mul(page_size))
         .take(page_size)
-        .cloned()
+        .map(|idx| mods[idx].clone())
         .collect();
     ModPage {
         items,
@@ -341,5 +367,21 @@ mod tests {
             },
         );
         assert_eq!((zero.items.len(), zero.page_count), (1, 3));
+    }
+
+    #[test]
+    fn query_indices_handles_ascii_and_unicode_case_folding() {
+        let mut mods = sample();
+        mods.push(m("Éclair HUD", "dev", "HUD", 1, 1, "2025-01-01"));
+        let q = ModQuery {
+            sort: SortKey::Name,
+            category: Some("hud".into()),
+            ..ModQuery::default()
+        };
+        let idxs = query_indices(&mods, &q);
+        let indexed_names: Vec<&str> = idxs.iter().map(|&i| mods[i].name.as_str()).collect();
+        let page = apply_query(&mods, &q);
+        assert_eq!(indexed_names, names(&page));
+        assert_eq!(indexed_names, ["alpha hud", "Éclair HUD"]);
     }
 }

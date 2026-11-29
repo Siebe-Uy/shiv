@@ -48,6 +48,9 @@ struct Settings {
     state: RefCell<AppSettings>,
     detected: RefCell<Vec<SteamAccount>>,
     discovering: Cell<bool>,
+    attempted_discovery: Cell<bool>,
+    startup_options: Rc<VecModel<SharedString>>,
+    detected_accounts: Rc<VecModel<SharedString>>,
     writer: crate::SerialWriter,
 }
 
@@ -57,15 +60,23 @@ pub(crate) fn attach(app: &App, initial: AppSettings) {
 }
 
 pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
+    let startup_options = Rc::new(VecModel::default());
+    let detected_accounts = Rc::new(VecModel::default());
     let ctrl = Rc::new(Settings {
         weak: app.as_weak(),
         deps,
         state: RefCell::new(initial),
         detected: RefCell::new(Vec::new()),
         discovering: Cell::new(false),
+        attempted_discovery: Cell::new(false),
+        startup_options: startup_options.clone(),
+        detected_accounts: detected_accounts.clone(),
         writer: crate::SerialWriter::new(),
     });
     SETTINGS.with(|c| *c.borrow_mut() = Some(ctrl.clone()));
+    let ui = app.global::<SettingsState>();
+    ui.set_startup_options(ModelRc::from(startup_options));
+    ui.set_detected_accounts(ModelRc::from(detected_accounts));
     ctrl.sync_ui();
     if let Some(override_id) = ctrl
         .state
@@ -124,7 +135,7 @@ impl Settings {
     }
 
     fn shown(&self) {
-        if self.detected.borrow().is_empty() {
+        if !self.attempted_discovery.get() && self.detected.borrow().is_empty() {
             self.refresh_accounts();
         }
         self.sync_ui();
@@ -153,6 +164,7 @@ impl Settings {
 
     fn accounts_loaded(&self, accounts: Vec<SteamAccount>) {
         self.discovering.set(false);
+        self.attempted_discovery.set(true);
         *self.detected.borrow_mut() = accounts;
         self.sync_ui();
     }
@@ -396,8 +408,9 @@ impl Settings {
             }
         }
 
+        self.startup_options.set_vec(startup_labels);
+        self.detected_accounts.set_vec(account_options);
         self.with_ui(|ui| {
-            ui.set_startup_options(ModelRc::from(Rc::new(VecModel::from(startup_labels))));
             ui.set_startup_index(startup_index);
             ui.set_show_crosshair(!st.hidden.crosshair);
             ui.set_show_complock(!st.hidden.complock);
@@ -409,7 +422,6 @@ impl Settings {
 
             ui.set_tracker_ready(tracker_ready);
             ui.set_tracker_account_summary(summary.into());
-            ui.set_detected_accounts(ModelRc::from(Rc::new(VecModel::from(account_options))));
             ui.set_detected_account_index(account_index);
             ui.set_has_player_id_override(override_id.is_some());
             ui.set_active_account_id(

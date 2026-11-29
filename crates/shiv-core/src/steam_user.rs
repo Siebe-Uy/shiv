@@ -297,9 +297,9 @@ fn discover_userdata(steam_dir: &Path) -> Vec<SteamAccount> {
         .collect()
 }
 
-/// Discover Steam accounts across the user's Steam installation(s).
+/// Candidate Steam installation directories (discovered install plus OS defaults).
 #[must_use]
-pub fn discover_accounts() -> Vec<SteamAccount> {
+pub(crate) fn discover_steam_dirs() -> Vec<PathBuf> {
     let mut candidates = Vec::<PathBuf>::new();
     if let Ok(steam) = SteamDir::locate() {
         candidates.push(steam.path().to_path_buf());
@@ -309,7 +309,13 @@ pub fn discover_accounts() -> Vec<SteamAccount> {
             candidates.push(dir);
         }
     }
-    for dir in candidates {
+    candidates
+}
+
+/// Discover Steam accounts across the user's Steam installation(s).
+#[must_use]
+pub fn discover_accounts() -> Vec<SteamAccount> {
+    for dir in discover_steam_dirs() {
         let accounts = discover_in_steam_dir(&dir);
         if !accounts.is_empty() {
             return accounts;

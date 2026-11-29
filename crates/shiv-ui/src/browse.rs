@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use shiv_api::{ApiError, Client, DownloadFile, ModDto, ModQuery, SortKey, apply_query};
+use shiv_api::{ApiError, Client, DownloadFile, ModDto, ModQuery, SortKey, query_indices};
 use shiv_core::game::{GameError, GamePaths};
 use shiv_core::install::{self, InstallError, ModMeta};
 use shiv_core::sidecar;
@@ -561,11 +561,11 @@ struct RegistryInstall {
 }
 
 impl Entry {
-    fn from_dto(m: ModDto) -> Self {
+    fn from_dto(m: &ModDto) -> Self {
         Self::from_dto_at(m, now_epoch())
     }
 
-    fn from_dto_at(m: ModDto, now: i64) -> Self {
+    fn from_dto_at(m: &ModDto, now: i64) -> Self {
         let byline = match (m.author.as_deref(), m.category.as_deref()) {
             (Some(a), Some(c)) => format!("{a} \u{b7} {c}"),
             (Some(a), None) => a.to_owned(),
@@ -583,19 +583,27 @@ impl Entry {
             .map(|d| format!("Updated {d}"))
             .unwrap_or_default();
         Entry {
-            thumb_url: thumb_url(&m),
+            thumb_url: thumb_url(m),
             version: m.version().map(str::to_owned),
             version_label: m.version().and_then(short_date).map(str::to_owned),
             downloadable: m.downloadable,
             nsfw: m.is_nsfw,
-            hero: m.hero.filter(|h| !h.trim().is_empty()),
-            category: m.category.clone().filter(|c| !c.trim().is_empty()),
+            hero: m
+                .hero
+                .as_deref()
+                .filter(|h| !h.trim().is_empty())
+                .map(str::to_owned),
+            category: m
+                .category
+                .as_deref()
+                .filter(|c| !c.trim().is_empty())
+                .map(str::to_owned),
             byline: byline.into(),
             stats: stats.into(),
             updated: updated.into(),
-            id: m.id,
-            remote_id: m.remote_id,
-            name: m.name,
+            id: m.id.clone(),
+            remote_id: m.remote_id.clone(),
+            name: m.name.clone(),
             registry: None,
         }
     }
@@ -617,6 +625,7 @@ struct Job {
 
 struct ModList {
     entries: RefCell<Vec<Entry>>,
+    by_id: RefCell<HashMap<String, usize>>,
     jobs: RefCell<HashMap<String, Job>>,
     /// Mod id -> generation of the download-list request running for it.
     /// Cancel removes the entry, so its late answer is ignored.
@@ -646,6 +655,11 @@ struct ModList {
 
 impl ModList {
     fn set_entries(&self, entries: Vec<Entry>) {
+        *self.by_id.borrow_mut() = entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.clone(), i))
+            .collect();
         *self.entries.borrow_mut() = entries;
         self.notify.reset();
     }
@@ -653,7 +667,12 @@ impl ModList {
     /// The list entry for `id`, else the open detail page's (installs keep
     /// working for a mod a new search filtered out).
     fn find(&self, id: &str) -> Option<Entry> {
-        let listed = self.entries.borrow().iter().find(|e| e.id == id).cloned();
+        let listed = self
+            .by_id
+            .borrow()
+            .get(id)
+            .copied()
+            .and_then(|idx| self.entries.borrow().get(idx).cloned());
         listed.or_else(|| {
             self.detail
                 .borrow()
@@ -664,8 +683,7 @@ impl ModList {
     }
 
     fn changed(&self, id: &str) {
-        let idx = self.entries.borrow().iter().position(|e| e.id == id);
-        if let Some(i) = idx {
+        if let Some(i) = self.by_id.borrow().get(id).copied() {
             self.notify.row_changed(i);
         }
         if self.detail.borrow().as_ref().is_some_and(|e| e.id == id) {
@@ -1508,6 +1526,7 @@ pub(crate) fn attach_with(app: &App, api_url: &str, locate: &Locate) -> Arc<thum
     let cache = Arc::new(thumbs::Cache::new(THUMB_BUDGET));
     let list = Rc::new(ModList {
         entries: RefCell::new(Vec::new()),
+        by_id: RefCell::new(HashMap::new()),
         jobs: RefCell::new(HashMap::new()),
         resolving: RefCell::new(HashMap::new()),
         in_flight: RefCell::new(HashMap::new()),
@@ -1842,8 +1861,7 @@ impl Browse {
     /// Re-run the query over the catalog and replace the list.
     fn refresh(&self) {
         let gb_enabled = self.gamebanana_enabled.get();
-        let catalog = self.catalog.borrow().clone();
-        let page = apply_query(&catalog, &self.query.borrow());
+        let catalog = self.catalog.borrow();
         let mut key = self.source.borrow().clone();
         if !gb_enabled && key == source_filter::SourceKey::Catalog {
             key = source_filter::SourceKey::All;
@@ -1861,9 +1879,10 @@ impl Browse {
         let now = now_epoch();
         let mut total = if gb_enabled { catalog.len() } else { 0 };
         let mut entries: Vec<Entry> = if gb_enabled && key.shows_catalog() {
-            page.items
+            let indices = query_indices(&catalog, &self.query.borrow());
+            indices
                 .into_iter()
-                .map(|m| Entry::from_dto_at(m, now))
+                .map(|idx| Entry::from_dto_at(&catalog[idx], now))
                 .collect()
         } else {
             Vec::new()
@@ -2016,6 +2035,7 @@ impl Browse {
         self.catalog_index.borrow_mut().clear();
         self.categories.borrow_mut().clear();
         self.heroes.borrow_mut().clear();
+        self.sync_heroes();
         *self.nsfw_ids.borrow_mut() = Some(HashSet::new());
         if *self.source.borrow() == source_filter::SourceKey::Catalog {
             *self.source.borrow_mut() = source_filter::SourceKey::All;
@@ -2075,7 +2095,7 @@ impl Browse {
     fn entry_for(&self, id: &str) -> Option<Entry> {
         self.list
             .find(id)
-            .or_else(|| self.catalog_mod(id).map(Entry::from_dto))
+            .or_else(|| self.catalog_mod(id).as_ref().map(Entry::from_dto))
             .or_else(|| {
                 registry_entries()
                     .into_iter()
@@ -2451,15 +2471,15 @@ impl Browse {
             self.open_registry_detail(&install);
             return;
         }
-        let catalog = self.catalog.borrow().clone();
-        let Some(m) = catalog.iter().find(|m| m.id == id) else {
+        let catalog = self.catalog.borrow();
+        let Some(&idx) = self.catalog_index.borrow().get(id) else {
+            return;
+        };
+        let Some(m) = catalog.get(idx) else {
             return;
         };
         self.drop_gallery();
-        let entry = self
-            .list
-            .find(id)
-            .unwrap_or_else(|| Entry::from_dto(m.clone()));
+        let entry = self.list.find(id).unwrap_or_else(|| Entry::from_dto(m));
         *self.list.detail.borrow_mut() = Some(entry);
         self.list.detail_notify.reset();
         let images = gallery_images(m);
@@ -2786,7 +2806,10 @@ impl Browse {
             let detail = self.list.detail.borrow();
             let Some(entry) = detail.as_ref() else { return };
             let catalog = self.catalog.borrow();
-            let Some(m) = catalog.iter().find(|m| m.id == entry.id) else {
+            let Some(&idx) = self.catalog_index.borrow().get(&entry.id) else {
+                return;
+            };
+            let Some(m) = catalog.get(idx) else {
                 return;
             };
             let (Some(id), Some(name)) = (m.mod_author_id.clone(), m.author.clone()) else {
@@ -3221,7 +3244,7 @@ mod tests {
             ..ModDto::default()
         };
         let now = iso_to_epoch("2026-11-10T12:00:00Z").unwrap();
-        let updated = |d| Entry::from_dto_at(d, now).updated.to_string();
+        let updated = |d| Entry::from_dto_at(&d, now).updated.to_string();
         assert_eq!(
             updated(m(
                 Some("2026-11-08T01:00:00Z"),
@@ -3235,7 +3258,7 @@ mod tests {
         );
         assert_eq!(updated(m(None, None)), "");
         assert_eq!(
-            Entry::from_dto(m(None, None)).stats.as_str(),
+            Entry::from_dto(&m(None, None)).stats.as_str(),
             "1,200 downloads \u{b7} 3 likes"
         );
         assert_eq!(SORTS[1], ("Last updated", SortKey::Updated));

@@ -1,17 +1,14 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use ureq::Agent;
 
 use crate::dto::{CatalogRows, DownloadFile, DownloadsResponse, ModDto};
 use crate::error::ApiError;
-use crate::http::{READ_TIMEOUT, build_agent, encode_segment, get_with_redirects};
+use crate::http::{encode_segment, get_with_redirects, shared_api_agent, shared_download_agent};
 
-const API_GLOBAL_TIMEOUT: Duration = Duration::from_secs(60);
-const DOWNLOAD_BODY_TIMEOUT: Duration = Duration::from_hours(6);
 const JSON_LIMIT: u64 = 64 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -34,8 +31,8 @@ impl Client {
     pub fn new(base_url: &str) -> Client {
         Client {
             base: base_url.trim_end_matches('/').to_string(),
-            api: build_agent(READ_TIMEOUT, Some(API_GLOBAL_TIMEOUT)),
-            download: build_agent(DOWNLOAD_BODY_TIMEOUT, None),
+            api: shared_api_agent(),
+            download: shared_download_agent(),
         }
     }
 
@@ -199,7 +196,7 @@ impl Client {
             )));
         }
         let mut reader = resp.body_mut().as_reader();
-        let mut file = File::create(part)?;
+        let mut file = BufWriter::with_capacity(256 * 1024, File::create(part)?);
         let mut buf = [0u8; 16 * 1024];
         let mut done: u64 = 0;
         loop {
@@ -229,6 +226,10 @@ impl Client {
             file.write_all(&buf[..n])?;
             progress(done, total);
         }
+        file.flush()?;
+        let file = file
+            .into_inner()
+            .map_err(std::io::IntoInnerError::into_error)?;
         file.sync_all()?;
         if done == 0 {
             return Err(ApiError::EmptyDownload);

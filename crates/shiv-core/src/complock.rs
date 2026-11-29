@@ -561,8 +561,17 @@ fn pack_data() -> &'static PackData {
     PACK.get_or_init(|| parse_pack(OPTIONS).unwrap_or_default())
 }
 
+fn parse_pack_value(value: serde_json::Value) -> Option<PackData> {
+    let raw: RawDoc = serde_json::from_value(value).ok()?;
+    Some(pack_from_raw(&raw))
+}
+
 fn parse_pack(text: &str) -> Option<PackData> {
     let raw: RawDoc = serde_json::from_str(text).ok()?;
+    Some(pack_from_raw(&raw))
+}
+
+fn pack_from_raw(raw: &RawDoc) -> PackData {
     let pak = |name: &Option<String>| {
         name.as_deref().and_then(|n| raw.files.get(n)).map(|p| Pak {
             title: p.title.clone(),
@@ -594,7 +603,7 @@ fn parse_pack(text: &str) -> Option<PackData> {
     };
     let hud = raw.base.iter().find(|b| !b.choice.is_empty());
     let gameinfo = raw.base.iter().find(|b| b.fov.is_some());
-    Some(PackData {
+    PackData {
         hud: hud.map(|h| parse_hud(h, &pak, &choice)),
         gameinfo: gameinfo.map(parse_gameinfo),
         groups: raw
@@ -628,7 +637,7 @@ fn parse_pack(text: &str) -> Option<PackData> {
                 choices: o.choice.iter().map(&choice).collect(),
             })
             .collect(),
-    })
+    }
 }
 
 fn parse_hud(
@@ -854,14 +863,17 @@ impl PackLoad {
 /// or a cache loads, and again when both fail or wait on a newer model.
 #[must_use]
 pub fn baked_pack() -> PackLoad {
-    PackLoad {
-        origin: PackOrigin::Baked,
-        compat: Compatibility::Adopted,
-        game: game().to_owned(),
-        fetched: fetched().to_owned(),
-        gameinfo_text: GAMEINFO.to_owned(),
-        data: parse_pack(OPTIONS).unwrap_or_default(),
-    }
+    static BAKED: OnceLock<PackLoad> = OnceLock::new();
+    BAKED
+        .get_or_init(|| PackLoad {
+            origin: PackOrigin::Baked,
+            compat: Compatibility::Adopted,
+            game: game().to_owned(),
+            fetched: fetched().to_owned(),
+            gameinfo_text: GAMEINFO.to_owned(),
+            data: pack_data().clone(),
+        })
+        .clone()
 }
 
 /// `<user cache>/shiv`, the directory [`load_pack`] writes `pack-data.json`
@@ -922,20 +934,19 @@ pub fn load_pack(
     let Ok(pack_text) = fetch(ARTIFACT_PACK_URL) else {
         return load_fallback(cache_dir);
     };
-    if pack_text.len() > MAX_PACK_BYTES
-        || sha256_hex_of(pack_text.as_bytes()) != meta.source_sha256
-        || !pack_shape(&pack_text)
+    if pack_text.len() > MAX_PACK_BYTES || sha256_hex_of(pack_text.as_bytes()) != meta.source_sha256
     {
         return load_fallback(cache_dir);
     }
-    if app_requires_newer_shiv(&pack_text) {
+    let Some(value) = parse_artifact_value(&pack_text) else {
+        return load_fallback(cache_dir);
+    };
+    if app_requires_newer_shiv_value(&value) {
         let mut fallback = load_fallback(cache_dir);
         fallback.compat = Compatibility::AppMinExceeded;
         return fallback;
     }
-    let Some(load) =
-        pack_from_artifact(&pack_text, &meta, PackOrigin::Live, Compatibility::Adopted)
-    else {
+    let Some(load) = pack_from_value(value, meta, PackOrigin::Live, Compatibility::Adopted) else {
         return load_fallback(cache_dir);
     };
     if let Some(dir) = cache_dir
@@ -953,10 +964,11 @@ pub fn app_requires_newer_shiv(pack_json: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(pack_json) else {
         return false;
     };
-    let Some(min) = value.get("app_min") else {
-        return false;
-    };
-    app_min_is_newer(min)
+    app_requires_newer_shiv_value(&value)
+}
+
+fn app_requires_newer_shiv_value(value: &serde_json::Value) -> bool {
+    value.get("app_min").is_some_and(app_min_is_newer)
 }
 
 fn load_fallback(cache_dir: Option<&Path>) -> PackLoad {
@@ -981,14 +993,20 @@ fn load_cached(cache_dir: &Path) -> Option<(ArtifactMeta, PackLoad)> {
         return None;
     }
     let pack_text = std::fs::read_to_string(&pack_path).ok()?;
-    if pack_text.len() > MAX_PACK_BYTES
-        || sha256_hex_of(pack_text.as_bytes()) != meta.source_sha256
-        || !pack_shape(&pack_text)
-        || app_requires_newer_shiv(&pack_text)
+    if pack_text.len() > MAX_PACK_BYTES || sha256_hex_of(pack_text.as_bytes()) != meta.source_sha256
     {
         return None;
     }
-    let load = pack_from_artifact(&pack_text, &meta, PackOrigin::Cache, Compatibility::Adopted)?;
+    let value = parse_artifact_value(&pack_text)?;
+    if app_requires_newer_shiv_value(&value) {
+        return None;
+    }
+    let load = pack_from_value(
+        value,
+        meta.clone(),
+        PackOrigin::Cache,
+        Compatibility::Adopted,
+    )?;
     Some((meta, load))
 }
 
@@ -1037,36 +1055,33 @@ fn sha256_hex_of(bytes: &[u8]) -> String {
     sha_hex(&Sha256::digest(bytes))
 }
 
-fn pack_from_artifact(
-    json: &str,
-    meta: &ArtifactMeta,
-    origin: PackOrigin,
-    compat: Compatibility,
-) -> Option<PackLoad> {
+fn parse_artifact_value(json: &str) -> Option<serde_json::Value> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let data = parse_pack(json)?;
-    let gameinfo_text = value.get("gameinfo")?.as_str()?.to_owned();
-    Some(PackLoad {
-        origin,
-        compat,
-        game: meta.game.clone(),
-        fetched: meta.fetched.clone(),
-        gameinfo_text,
-        data,
-    })
-}
-
-/// The reference `Checked`: `files` object, `base` and `option` arrays, `gameinfo` string.
-fn pack_shape(json: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-        return false;
-    };
-    value.get("files").is_some_and(serde_json::Value::is_object)
+    let valid_shape = value.get("files").is_some_and(serde_json::Value::is_object)
         && value.get("base").is_some_and(serde_json::Value::is_array)
         && value.get("option").is_some_and(serde_json::Value::is_array)
         && value
             .get("gameinfo")
-            .is_some_and(serde_json::Value::is_string)
+            .is_some_and(serde_json::Value::is_string);
+    valid_shape.then_some(value)
+}
+
+fn pack_from_value(
+    value: serde_json::Value,
+    meta: ArtifactMeta,
+    origin: PackOrigin,
+    compat: Compatibility,
+) -> Option<PackLoad> {
+    let gameinfo_text = value.get("gameinfo")?.as_str()?.to_owned();
+    let data = parse_pack_value(value)?;
+    Some(PackLoad {
+        origin,
+        compat,
+        game: meta.game,
+        fetched: meta.fetched,
+        gameinfo_text,
+        data,
+    })
 }
 
 fn app_min_is_newer(min: &serde_json::Value) -> bool {
@@ -1218,7 +1233,7 @@ pub fn unpack_pak(
         let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
         let mut buf = vec![0u8; COPY];
         let mut written = 0u64;
-        let mut state = 0xFFFF_FFFF;
+        let mut crc_hasher = crc32fast::Hasher::new();
         let mut sha = Sha256::new();
         let mut head = [0u8; 4];
         let mut head_len = 0usize;
@@ -1241,7 +1256,7 @@ pub fn unpack_pak(
                 }
             }
             std::io::Write::write_all(&mut file, chunk).map_err(|e| e.to_string())?;
-            state = crc32_feed(state, chunk);
+            crc_hasher.update(chunk);
             sha.update(chunk);
             written = next;
         }
@@ -1249,7 +1264,7 @@ pub fn unpack_pak(
         if head_len < head.len() || head != VPK_SIGNATURE {
             return Err("the decompressed part is not a VPK".into());
         }
-        let crc = state ^ 0xFFFF_FFFF;
+        let crc = crc_hasher.finalize();
         if written != size {
             return Err(format!(
                 "the part decompressed to {written} bytes, the pack data declares {size}"
@@ -1351,7 +1366,7 @@ impl std::io::Read for Pieces {
 /// `bytes`, as the pack data states it for each decompressed VPK.
 #[must_use]
 pub fn crc32(bytes: &[u8]) -> u32 {
-    crc32_feed(0xFFFF_FFFF, bytes) ^ 0xFFFF_FFFF
+    crc32fast::hash(bytes)
 }
 
 /// [`crc32`] of the file at `path`.
@@ -1362,16 +1377,16 @@ pub fn crc32(bytes: &[u8]) -> u32 {
 pub fn crc32_file(path: &Path) -> std::io::Result<u32> {
     use std::io::Read as _;
     let mut file = std::fs::File::open(path)?;
-    let mut crc = 0xFFFF_FFFF;
+    let mut hasher = crc32fast::Hasher::new();
     let mut buf = [0u8; 16 * 1024];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        crc = crc32_feed(crc, &buf[..n]);
+        hasher.update(&buf[..n]);
     }
-    Ok(crc ^ 0xFFFF_FFFF)
+    Ok(hasher.finalize())
 }
 
 /// A pak already on disk whose bytes are a pack [`Part`] (length, then CRC-32).
@@ -1620,36 +1635,6 @@ fn chunk_moves(from: &Path, dest: &Path) -> std::io::Result<Vec<(PathBuf, PathBu
     }
     Ok(out)
 }
-
-fn crc32_feed(state: u32, bytes: &[u8]) -> u32 {
-    let mut crc = state;
-    for &byte in bytes {
-        crc = CRC32_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize] ^ (crc >> 8);
-    }
-    crc
-}
-
-const fn crc32_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut n: u32 = 0;
-    while n < 256 {
-        let mut crc = n;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = if crc & 1 != 0 {
-                0xEDB8_8320 ^ (crc >> 1)
-            } else {
-                crc >> 1
-            };
-            bit += 1;
-        }
-        table[n as usize] = crc;
-        n += 1;
-    }
-    table
-}
-
-static CRC32_TABLE: [u32; 256] = crc32_table();
 
 /// Whether `bytes` are the part the pack data describes: exactly `size`
 /// bytes carrying the declared `crc` of the decompressed VPK.
@@ -2123,7 +2108,7 @@ pub fn check_pack(fresh: &str, gameinfo: &str, last_good: &str) -> Vec<PackProbl
             return problems;
         }
     };
-    let raw: RawDoc = match serde_json::from_value(fresh_value.clone()) {
+    let raw = match RawDoc::deserialize(&fresh_value) {
         Ok(raw) => raw,
         Err(e) => {
             problems.push(PackProblem::Unparsed(e.to_string()));

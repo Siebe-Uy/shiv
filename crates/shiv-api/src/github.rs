@@ -5,10 +5,8 @@
 //! [`asset_digest`] are the live transports, their hops pinned to
 //! [`API_ORIGIN`] and [`ASSET_ORIGINS`].
 
-use std::time::Duration;
-
 use crate::error::ApiError;
-use crate::http::{READ_TIMEOUT, build_agent, get_with_redirects};
+use crate::http::{get_with_redirects, shared_meta_agent};
 
 /// The repository Shiv's releases are published to.
 pub const UPDATES_REPO: &str = "luxus/shiv";
@@ -176,7 +174,7 @@ fn pinned_text(
     user_agent: &str,
     limit: u64,
 ) -> Result<String, ApiError> {
-    let agent = build_agent(READ_TIMEOUT, Some(Duration::from_secs(10)));
+    let agent = shared_meta_agent();
     let mut resp = get_with_redirects(&agent, url, &[("user-agent", user_agent)], Some(origins))?;
     let bytes = resp
         .body_mut()

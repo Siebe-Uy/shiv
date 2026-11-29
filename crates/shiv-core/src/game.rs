@@ -112,7 +112,10 @@ pub fn is_running() -> bool {
 /// executable path cannot be read counts as this install.
 #[must_use]
 pub fn running_at(root: &Path) -> bool {
-    running_among(&platform::process_views(), root)
+    let views = platform::matching_process_views(|names, argv0| {
+        names.iter().any(|n| is_game_process_name(n)) || argv0.is_some_and(is_game_process_name)
+    });
+    running_among(&views, root)
 }
 
 /// [`locate`] then [`running_at`]. A machine with no install falls back to

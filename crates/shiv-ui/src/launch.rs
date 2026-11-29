@@ -156,6 +156,8 @@ fn watch_game(
     }
 }
 
+const NAV_REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
+
 thread_local! {
     static LAUNCH: RefCell<Option<Rc<Launch>>> = const { RefCell::new(None) };
 }
@@ -241,6 +243,7 @@ struct Launch {
     /// Result of the last check: where it ran, what it found, and whether
     /// the repair package is out of date.
     last: RefCell<Option<(GamePaths, Vec<Finding>, bool)>>,
+    last_checked: Cell<Option<Instant>>,
     /// The open dialog shows the result of the check that the Launch click
     /// itself ran, so Launch anyway needs no re-check.
     fresh_dialog: Cell<bool>,
@@ -265,6 +268,7 @@ pub(crate) fn attach_with(app: &App, deps: Deps) {
         deps,
         rows: rows.clone(),
         last: RefCell::new(None),
+        last_checked: Cell::new(None),
         fresh_dialog: Cell::new(false),
         status_from_check: Cell::new(false),
         generation: Cell::new(0),
@@ -292,7 +296,7 @@ pub(crate) fn attach_with(app: &App, deps: Deps) {
             }
         });
     });
-    state.on_refresh(refresh);
+    state.on_refresh(|| with_launch(|l| l.refresh_on_nav()));
     state.on_open_repair(|| {
         with_launch(|l| {
             l.with_state(|s| s.set_dialog_open(false));
@@ -324,6 +328,29 @@ impl Launch {
         if let Some(app) = self.weak.upgrade() {
             f(&app.global::<LaunchState>());
         }
+    }
+
+    fn refresh_on_nav(&self) {
+        let dialog = self
+            .weak
+            .upgrade()
+            .is_some_and(|a| a.global::<LaunchState>().get_dialog_open());
+        if self.busy() || dialog {
+            return;
+        }
+        let clean_and_recent = self
+            .last_checked
+            .get()
+            .is_some_and(|at| at.elapsed() < NAV_REFRESH_COOLDOWN)
+            && self
+                .last
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, findings, stale)| findings.is_empty() && !stale);
+        if clean_and_recent {
+            return;
+        }
+        self.check(Purpose::Background);
     }
 
     fn next_generation(&self) -> u64 {
@@ -545,6 +572,7 @@ impl Launch {
             Err(text) => {
                 self.rows.set_vec(Vec::new());
                 *self.last.borrow_mut() = None;
+                self.last_checked.set(None);
                 self.with_state(|s| s.set_repair_stale(false));
                 self.status_from_check.set(true);
                 return self.finish(Err(text));
@@ -568,6 +596,7 @@ impl Launch {
             }
         });
         *self.last.borrow_mut() = Some((paths.clone(), findings.clone(), stale));
+        self.last_checked.set(Some(Instant::now()));
         if running {
             // Started outside Shiv (or before it): follow it until it exits
             // instead of launching a second time.

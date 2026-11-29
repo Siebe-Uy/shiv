@@ -3,18 +3,15 @@
 //! mod's `gamebanana.com` page. The link is untrusted input; the caller
 //! validates it before resolving it.
 
-use std::time::Duration;
-
 use serde::Deserialize;
 use ureq::Agent;
 
 use crate::error::ApiError;
-use crate::http::{READ_TIMEOUT, build_agent, get_with_redirects};
+use crate::http::{get_with_redirects, shared_short_agent};
 
 const DEFAULT_BASE: &str = "https://deadlocker.net/api/v1";
 /// The answer is a few hundred bytes of JSON; images arrive as URLs.
 const BODY_LIMIT: u64 = 1024 * 1024;
-const GLOBAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A mod page slug is one URL segment (`mod_1770149787580`).
 const MAX_SLUG: usize = 64;
 
@@ -48,7 +45,7 @@ impl DeadlockerClient {
     pub fn new(base_url: &str) -> Self {
         Self {
             base: base_url.trim_end_matches('/').to_owned(),
-            agent: build_agent(READ_TIMEOUT, Some(GLOBAL_TIMEOUT)),
+            agent: shared_short_agent(),
         }
     }
 

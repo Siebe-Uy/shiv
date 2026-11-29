@@ -94,6 +94,20 @@ fn parse_rejects_wrong_schema_version() {
 }
 
 #[test]
+fn oversized_deny_regex_is_skipped_safely() {
+    let huge = format!("^{}$", "a".repeat(20_000));
+    let json = format!(
+        r#"{{"schemaVersion":1,"version":"2026.11.07-1","generatedAt":"2026-11-07T00:00:00Z",
+        "categories":[],"convars":[{{"name":"fps_max","kind":"int","category":"other"}}],
+        "presets":[],"rules":{{"excludedSections":[],"guardedSections":[],
+        "denied":[{{"pattern":"{huge}","reason":"too big"}}]}}}}"#
+    );
+    let cat = Catalog::parse(json.as_bytes()).unwrap();
+    let adm = cat.admitted(&[entry(&["ConVars", "fps_max"], Some("240"))]);
+    assert_eq!(adm.skipped, 0);
+}
+
+#[test]
 fn preset_returns_entries_for_each_tier() {
     let catalog = Catalog::parse(catalog_json(1).as_bytes()).unwrap();
     for tier in Tier::ALL {

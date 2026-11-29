@@ -137,6 +137,7 @@ export component SourcesPage inherits Rectangle {
             SearchField {
                 placeholder: "https://example.org/.well-known/dmm-source.json";
                 text <=> SourcesState.add-url;
+                accepted(_) => { if (!SourcesState.add-busy) { SourcesState.add(); } }
                 horizontal-stretch: 1;
             }
             Button {

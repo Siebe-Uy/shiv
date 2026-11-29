@@ -44,12 +44,12 @@ sevenz-rust2 = { version = "0.21.4", default-features = false, features = [
     "ppmd",
 ] }
 md-5 = "0.10"
+crc32fast = "1"
 
 [dev-dependencies]
 # Writes real VPKs (with inner paths) for the update-matching tests.
 vpkmanager = { path = "../vpkmanager", default-features = false }
 tempfile = "3"
-crc32fast = "1"
 # Builds the 7z fixtures the install tests read back; resolver 3 keeps the
 # encoder out of the shipped binary, which only reads archives.
 sevenz-rust2 = { version = "0.21.4", default-features = false, features = [

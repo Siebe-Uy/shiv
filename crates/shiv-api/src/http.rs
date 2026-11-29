@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use ureq::Agent;
@@ -22,6 +23,34 @@ pub(crate) fn build_agent(body_timeout: Duration, global_timeout: Option<Duratio
         cfg = cfg.timeout_global(Some(global));
     }
     cfg.build().into()
+}
+
+pub(crate) fn shared_meta_agent() -> Agent {
+    static AGENT: OnceLock<Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| build_agent(READ_TIMEOUT, Some(Duration::from_secs(10))))
+        .clone()
+}
+
+pub(crate) fn shared_short_agent() -> Agent {
+    static AGENT: OnceLock<Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| build_agent(READ_TIMEOUT, Some(Duration::from_secs(30))))
+        .clone()
+}
+
+pub(crate) fn shared_api_agent() -> Agent {
+    static AGENT: OnceLock<Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| build_agent(READ_TIMEOUT, Some(Duration::from_secs(60))))
+        .clone()
+}
+
+pub(crate) fn shared_download_agent() -> Agent {
+    static AGENT: OnceLock<Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| build_agent(Duration::from_hours(6), None))
+        .clone()
 }
 
 pub(crate) fn map_transport_error(e: ureq::Error, url: &str) -> ApiError {

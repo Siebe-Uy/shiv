@@ -1096,6 +1096,7 @@ impl Perf {
 
     fn shown(&self) {
         self.on_screen.set(true);
+        self.with_state(|s| s.set_on_screen(true));
         self.arm_pack_timer();
         self.refresh_pack();
         if self.catalog.borrow().is_none() {
@@ -1134,6 +1135,7 @@ impl Perf {
         if !self.on_screen.replace(false) {
             return;
         }
+        self.with_state(|s| s.set_on_screen(false));
         self.disarm_pack_timer();
         self.drop_catalog();
     }

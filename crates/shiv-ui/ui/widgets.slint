@@ -169,6 +169,7 @@ export component SearchField inherits Rectangle {
     in property <bool> clearable: false;
     in-out property <string> text <=> input.text;
     callback edited(string);
+    callback accepted(string);
     callback cleared;
     property <bool> show-clear: root.clearable && input.text != "";
     property <length> trailing: root.show-clear ? 28px : 0px;
@@ -219,6 +220,7 @@ export component SearchField inherits Rectangle {
                 root.edited(value);
             }
             edited => { root.edited(self.text); }
+            accepted => { root.accepted(self.text); }
         }
     }
 
@@ -423,9 +425,14 @@ export component Slider inherits Rectangle {
     pure function snap(v: float) -> float {
         clamp(round(v / root.step) * root.step, root.minimum, root.maximum)
     }
+    function emit(next: float) {
+        if (next != root.value) {
+            root.changed(next);
+        }
+    }
     function set-from(x: length) {
         if (!root.disabled) {
-            root.changed(root.snap(root.minimum + clamp((x - track.x) / track.width, 0, 1) * (root.maximum - root.minimum)));
+            root.emit(root.snap(root.minimum + clamp((x - track.x) / track.width, 0, 1) * (root.maximum - root.minimum)));
         }
     }
 
@@ -437,12 +444,12 @@ export component Slider inherits Rectangle {
     accessible-value-step: root.step;
     accessible-action-increment => {
         if (!root.disabled) {
-            root.changed(root.snap(root.value + root.step));
+            root.emit(root.snap(root.value + root.step));
         }
     }
     accessible-action-decrement => {
         if (!root.disabled) {
-            root.changed(root.snap(root.value - root.step));
+            root.emit(root.snap(root.value - root.step));
         }
     }
 

@@ -1613,6 +1613,7 @@ fn extract_rar(
 ) -> Result<(), InstallError> {
     let mut seen = 0;
     let mut declared: u64 = 0;
+    let mut has_vpk = false;
     for header in unrar::Archive::new(archive).open_for_listing()? {
         let header = header?;
         let name = header.filename.to_string_lossy().into_owned();
@@ -1624,11 +1625,15 @@ fn extract_rar(
             return Err(InstallError::UnsafePath(format!("symlink entry {name}")));
         }
         if header.is_file() && is_vpk_name(&name) {
+            has_vpk = true;
             declared = declared.saturating_add(header.unpacked_size);
         }
     }
     if declared > limits.max_bytes {
         return Err(InstallError::TooLarge);
+    }
+    if !has_vpk {
+        return Err(InstallError::NoVpk);
     }
 
     let mut open = unrar::Archive::new(archive).open_for_processing()?;
@@ -1805,9 +1810,18 @@ pub const OVERLAP_THRESHOLD: f64 = 0.5;
 /// [`InstallError::UnsafePath`] and [`InstallError::TooLarge`] as for
 /// extraction; [`InstallError::Io`] for read failures.
 pub fn inspect(file: &Path, paths: &GamePaths) -> Result<Inspected, InstallError> {
+    let format = detect_format(file)?;
+    if matches!(format, Format::Vpk) {
+        return Ok(Inspected {
+            source: source_name(file).unwrap_or_default(),
+            name: file_stem(file),
+            vpk_count: 1,
+            paths: vpk_paths(file),
+            builder_pak: crate::complock::detect_builder_pak(file, None),
+        });
+    }
     let addons_dir = paths.addons.as_path();
     clean_stale_staging(addons_dir);
-    let format = detect_format(file)?;
     let staging = Staging::create(addons_dir)?;
     extract(format, file, staging.path(), Limits::default())?;
     let staged = collect_vpks(staging.path())?;

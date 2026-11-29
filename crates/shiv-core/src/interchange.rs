@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,8 @@ use crate::timestamp::iso8601_utc;
 
 /// The manifest every bundle holds, and the only file a reader needs first.
 pub const MANIFEST: &str = "mod-interchange.json";
+/// Upper bound on `mod-interchange.json` so a hostile or corrupt file cannot exhaust memory.
+const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 /// The value of `format` every document carries.
 pub const FORMAT: &str = "deadlock-mod-interchange";
 /// The major version this module reads and writes.
@@ -238,10 +240,24 @@ pub fn bundle_dir(path: &Path) -> Result<PathBuf, InterchangeError> {
 pub fn read_manifest(path: &Path) -> Result<(PathBuf, Document), InterchangeError> {
     let dir = bundle_dir(path)?;
     let manifest = dir.join(MANIFEST);
-    let bytes = fs::read(&manifest).map_err(|source| InterchangeError::Io {
+    let io_manifest = |source| InterchangeError::Io {
         path: manifest.clone(),
         source,
-    })?;
+    };
+    let file = File::open(&manifest).map_err(io_manifest)?;
+    let mut bytes = Vec::new();
+    file.take(u64::try_from(MAX_MANIFEST_BYTES).unwrap_or(u64::MAX) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_manifest)?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(InterchangeError::Io {
+            path: manifest,
+            source: io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("manifest exceeds {MAX_MANIFEST_BYTES} byte limit"),
+            ),
+        });
+    }
     let doc: Document =
         serde_json::from_slice(&bytes).map_err(|source| InterchangeError::Parse {
             path: manifest.clone(),
@@ -487,6 +503,28 @@ pub fn export_into(
     Ok(report)
 }
 
+fn copy_and_hash(source: &Path, target: &Path) -> Result<(String, u64), String> {
+    let mut reader = File::open(source).map_err(|e| format!("copying failed: {e}"))?;
+    let mut writer = File::create(target).map_err(|e| format!("copying failed: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16 * 1024];
+    let mut size: u64 = 0;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("copying failed: {e}")),
+        };
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| format!("copying failed: {e}"))?;
+        hasher.update(&buf[..n]);
+        size = size.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+    }
+    Ok((format!("{:x}", hasher.finalize()), size))
+}
+
 /// The mod's VPKs and sibling chunks copied into `dir` under their enabled
 /// names, or why copying stopped. Empty means nothing was readable.
 fn exported_files(
@@ -509,17 +547,7 @@ fn exported_files(
             // `selected: false`).
             let file_name = raw.strip_suffix(".disabled").unwrap_or(raw).to_owned();
             let target = dir.join(&file_name);
-            if let Err(e) = fs::copy(source, &target) {
-                return Err(format!("copying failed: {e}"));
-            }
-            let sha = match sha256_of(&target) {
-                Ok(s) => s,
-                Err(InterchangeError::Io { source, .. }) => {
-                    return Err(format!("hashing failed: {source}"));
-                }
-                Err(e) => return Err(e.to_string()),
-            };
-            let size = fs::metadata(&target).map_or(0, |m| m.len());
+            let (sha, size) = copy_and_hash(source, &target)?;
             files.push(InterchangeFile {
                 name: file_name,
                 path: url_path_name(&target, root),
@@ -712,6 +740,7 @@ pub fn import(
         .flat_map(|installed| installed.vpks)
         .collect();
     let mut adopted_flags = vec![false; unmanaged.len()];
+    let mut cached_hashes = vec![None; unmanaged.len()];
     let mut by_size: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for (idx, vpk) in unmanaged.iter().enumerate() {
         let Ok(meta) = fs::metadata(&vpk.file) else {
@@ -724,6 +753,7 @@ pub fn import(
         vpks: &unmanaged,
         by_size: &by_size,
         used: &mut adopted_flags,
+        hashes: &mut cached_hashes,
     };
     for m in &mods {
         import_entry(
@@ -850,6 +880,7 @@ struct UnmanagedPool<'a> {
     vpks: &'a [addons::InstalledVpk],
     by_size: &'a BTreeMap<u64, Vec<usize>>,
     used: &'a mut [bool],
+    hashes: &'a mut [Option<String>],
 }
 
 /// Adopt the mod in place when all its selected VPKs already sit unmanaged in
@@ -883,7 +914,17 @@ fn adopt_or_install(
                     if pool.used[idx] || matched_indices.contains(&idx) {
                         continue;
                     }
-                    if let Ok(b) = sha256_of(&pool.vpks[idx].file)
+                    let cached = match &pool.hashes[idx] {
+                        Some(h) => Ok(h.as_str()),
+                        None => match sha256_of(&pool.vpks[idx].file) {
+                            Ok(h) => {
+                                pool.hashes[idx] = Some(h);
+                                Ok(pool.hashes[idx].as_deref().unwrap_or_default())
+                            }
+                            Err(e) => Err(e),
+                        },
+                    };
+                    if let Ok(b) = cached
                         && a == b
                     {
                         found = Some(idx);
@@ -950,14 +991,14 @@ fn install_from_bundle(
         sidecar::write(&paths.addons, &sc)?;
     }
     if !m.enabled {
-        let mods = sidecar::group(&paths.addons);
-        if let Some(installed) = mods
-            .iter()
-            .find(|x| x.sidecar.as_ref().is_some_and(|s| s.mod_id == sc.mod_id))
-        {
-            for vpk in &installed.vpks {
-                let _ = addons::set_enabled(vpk, false);
-            }
+        for vpk_name in &sc.vpks {
+            let vpk = addons::InstalledVpk {
+                file: paths.addons.join(vpk_name),
+                pak: None,
+                enabled: true,
+                chunks: Vec::new(),
+            };
+            let _ = addons::set_enabled(&vpk, false);
         }
     }
     Ok(sc)
@@ -1012,6 +1053,19 @@ mod tests {
             files[0].sha256.as_deref(),
             Some(sha.as_str()),
             "the recorded hash is of the copied file"
+        );
+    }
+
+    #[test]
+    fn oversized_manifest_is_refused_within_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = dir.path().join(MANIFEST);
+        let padding = "a".repeat(MAX_MANIFEST_BYTES + 32);
+        std::fs::write(&manifest, padding).expect("write oversized manifest");
+        let err = read_manifest(dir.path()).unwrap_err();
+        assert!(
+            matches!(err, InterchangeError::Io { ref source, .. } if source.kind() == io::ErrorKind::InvalidData),
+            "{err:?}"
         );
     }
 }

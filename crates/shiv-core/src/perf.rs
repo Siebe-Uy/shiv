@@ -40,6 +40,8 @@ const ORIGINAL_SUFFIX: &str = ".shiv-orig";
 /// wrote, and the text it was aiming at. CompLock keeps the same pair as
 /// `GiSize` / `GiCrc` on its state file.
 const GAMEINFO_RECORD: &str = "gameinfo.json";
+const DENY_REGEX_SIZE_LIMIT: usize = 64 * 1024;
+const DENY_DFA_SIZE_LIMIT: usize = 256 * 1024;
 /// Prefix of a line Shiv commented out (`value: None`).
 const OFF_TAG: &str = "// shiv off: ";
 const CACHE_FILE: &str = "perf-catalog.json";
@@ -319,6 +321,8 @@ impl Catalog {
             .filter_map(|rule| {
                 let regex = regex::RegexBuilder::new(rule.pattern.as_deref()?)
                     .case_insensitive(true)
+                    .size_limit(DENY_REGEX_SIZE_LIMIT)
+                    .dfa_size_limit(DENY_DFA_SIZE_LIMIT)
                     .build()
                     .ok()?;
                 Some((regex, rule.reason.clone()))

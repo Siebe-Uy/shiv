@@ -1471,13 +1471,31 @@ pub(crate) fn enable(id: &str) {
     with_installed(|i| i.act(id, Action::Toggle { enable: true }));
 }
 
-/// A download or install of `id` moved on: redraw just that row.
+fn apply_transfer(row: &mut InstalledRow, transfer: Option<(f32, bool)>) {
+    if let Some((progress, installing)) = transfer {
+        row.transferring = true;
+        row.progress = progress;
+        row.transfer_text = match (installing, progress) {
+            (true, _) => "Installing".into(),
+            (false, p) if p < 0.0 => "Downloading".into(),
+            (false, p) => format!("Downloading {:.0}%", p * 100.0).into(),
+        };
+    } else {
+        row.transferring = false;
+        row.progress = 0.0;
+        row.transfer_text = SharedString::new();
+    }
+}
+
+/// A download or install of `id` moved on: redraw just that row's transfer fields.
 pub(crate) fn transfer_changed(id: &str) {
     with_installed(|i| {
         let pos = i.entries.borrow().iter().position(|e| e.id == id);
-        if let Some(pos) = pos.filter(|p| *p < i.rows.row_count()) {
-            let entry = i.entries.borrow()[pos].clone();
-            i.rows.set_row_data(pos, i.build_row(&entry));
+        if let Some(pos) = pos.filter(|p| *p < i.rows.row_count())
+            && let Some(mut row) = i.rows.row_data(pos)
+        {
+            apply_transfer(&mut row, crate::downloads::transfer(id));
+            i.rows.set_row_data(pos, row);
             i.publish_update_count();
         }
         i.note_browse_transfer_done(id);
@@ -1841,15 +1859,7 @@ impl Installed {
             can_down: e.can_down,
             ..InstalledRow::default()
         };
-        if let Some((progress, installing)) = crate::downloads::transfer(&e.id) {
-            row.transferring = true;
-            row.progress = progress;
-            row.transfer_text = match (installing, progress) {
-                (true, _) => "Installing".into(),
-                (false, p) if p < 0.0 => "Downloading".into(),
-                (false, p) => format!("Downloading {:.0}%", p * 100.0).into(),
-            };
-        }
+        apply_transfer(&mut row, crate::downloads::transfer(&e.id));
         let plan_update =
             e.drift == Drift::UpdateAvailable && self.plans.borrow().contains_key(&e.id);
         let browse_update = e.managed
@@ -3967,5 +3977,31 @@ mod tests {
         assert_eq!(source_tag(&local[0]), (SourceKind::Manual, "Manual"));
         local[0].facts.is_complock_builder = true;
         assert_eq!(source_tag(&local[0]), (SourceKind::Complock, "CompLock"));
+    }
+
+    #[test]
+    fn transfer_patch_updates_progress_without_touching_content() {
+        let mut row = InstalledRow {
+            id: "mod-1".into(),
+            name: "Existing Name".into(),
+            blurb: "Precomputed description".into(),
+            has_thumb: true,
+            ..InstalledRow::default()
+        };
+        apply_transfer(&mut row, Some((0.42, false)));
+        assert!(row.transferring);
+        assert_eq!(row.transfer_text, "Downloading 42%");
+        assert!((row.progress - 0.42).abs() < f32::EPSILON);
+        assert_eq!(row.blurb, "Precomputed description");
+        assert!(row.has_thumb);
+
+        apply_transfer(&mut row, Some((0.99, true)));
+        assert_eq!(row.transfer_text, "Installing");
+
+        apply_transfer(&mut row, None);
+        assert!(!row.transferring);
+        assert_eq!(row.progress, 0.0);
+        assert_eq!(row.transfer_text, "");
+        assert_eq!(row.blurb, "Precomputed description");
     }
 }

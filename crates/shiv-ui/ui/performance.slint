@@ -127,6 +127,7 @@ export struct PerfChange {
 }
 
 export global PerfState {
+    in property <bool> on-screen: false;
     in-out property <string> search-query;
     in property <LoadState> load-state: LoadState.loading;
     in property <string> error-text;

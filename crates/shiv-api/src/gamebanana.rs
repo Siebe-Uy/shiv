@@ -6,19 +6,17 @@
 //! (`text`) is the HTML `GameBanana` sends; the UI converts it to plain text.
 
 use std::fmt;
-use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use ureq::Agent;
 
 use crate::error::ApiError;
-use crate::http::{READ_TIMEOUT, build_agent, deserialize_null_default, get_with_redirects};
+use crate::http::{deserialize_null_default, get_with_redirects, shared_short_agent};
 
 const DEFAULT_BASE: &str = "https://gamebanana.com/apiv11";
 const PER_PAGE: u32 = 15;
 const BODY_LIMIT: u64 = 8 * 1024 * 1024;
-const GLOBAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Client for GameBanana's public API v11 endpoints.
 pub struct GameBananaClient {
@@ -248,7 +246,7 @@ impl GameBananaClient {
     pub fn new(base_url: &str) -> Self {
         Self {
             base: base_url.trim_end_matches('/').to_owned(),
-            agent: build_agent(READ_TIMEOUT, Some(GLOBAL_TIMEOUT)),
+            agent: shared_short_agent(),
         }
     }
 

@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -23,7 +23,6 @@ use kv_parser::{KeyValuesValue, KvDocument};
 
 use crate::game::GamePaths;
 use crate::hero_settings::HeroSettings;
-use crate::platform;
 
 pub use crate::hero_settings::EMPTY_SETTINGS;
 
@@ -269,10 +268,7 @@ fn read_crosshair(s: &HeroSettings<'_>) -> Result<Option<CrosshairConfig>, ()> {
 /// [`CrosshairError::SteamNotFound`] when no Steam install with a
 /// `userdata` folder is found.
 pub fn locate_steam() -> Result<PathBuf, CrosshairError> {
-    if let Ok(steam) = steamlocate::SteamDir::locate() {
-        return Ok(steam.path().to_path_buf());
-    }
-    platform::default_steam_dirs()
+    crate::steam_user::discover_steam_dirs()
         .into_iter()
         .find(|dir| dir.join("userdata").is_dir())
         .ok_or(CrosshairError::SteamNotFound)
@@ -457,26 +453,9 @@ fn read_text(path: &Path) -> Result<Option<String>, CrosshairError> {
 fn write_atomic(path: &Path, contents: &str) -> Result<(), CrosshairError> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir).map_err(io_err("create", dir))?;
-    let name = path
-        .file_name()
-        .map_or_else(|| "settings".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = dir.join(format!(".{name}.shiv-{}.tmp", std::process::id()));
     let permissions = fs::metadata(path).ok().map(|m| m.permissions());
-    let written = fs::File::create(&tmp)
-        .and_then(|mut f| {
-            f.write_all(contents.as_bytes())?;
-            f.sync_all()
-        })
-        .and_then(|()| match permissions {
-            Some(p) => fs::set_permissions(&tmp, p),
-            None => Ok(()),
-        })
-        .map_err(io_err("write", &tmp))
-        .and_then(|()| fs::rename(&tmp, path).map_err(io_err("replace", path)));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    crate::fs_util::write_atomic_with_permissions(path, contents.as_bytes(), permissions)
+        .map_err(io_err("write", path))
 }
 
 /// A settings file as read and the text to parse: a missing or blank file

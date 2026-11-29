@@ -17,15 +17,21 @@ pub struct ProcessView {
 /// Names (process name and argv[0] basename) of every running process.
 #[cfg(target_os = "linux")]
 pub fn process_names() -> Vec<String> {
-    process_views()
+    scan_proc_with(&mut |_, _| false)
         .into_iter()
         .flat_map(|view| view.names)
         .collect()
 }
 
-/// Every running process, with the executable path when it can be read.
 #[cfg(target_os = "linux")]
-pub fn process_views() -> Vec<ProcessView> {
+pub(crate) fn matching_process_views(
+    mut want_exe: impl FnMut(&[String], Option<&str>) -> bool,
+) -> Vec<ProcessView> {
+    scan_proc_with(&mut want_exe)
+}
+
+#[cfg(target_os = "linux")]
+fn scan_proc_with(want_exe: &mut impl FnMut(&[String], Option<&str>) -> bool) -> Vec<ProcessView> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -59,13 +65,22 @@ pub fn process_views() -> Vec<ProcessView> {
             }
             Some(argv0.into_owned())
         });
-        let exe = std::fs::read_link(dir.join("exe"));
-        views.push(ProcessView {
-            names,
-            exe: exe.as_ref().ok().cloned(),
-            exe_unreadable: exe.is_err(),
-            argv0,
-        });
+        if want_exe(&names, argv0.as_deref()) {
+            let exe = std::fs::read_link(dir.join("exe"));
+            views.push(ProcessView {
+                names,
+                exe: exe.as_ref().ok().cloned(),
+                exe_unreadable: exe.is_err(),
+                argv0,
+            });
+        } else {
+            views.push(ProcessView {
+                names,
+                exe: None,
+                exe_unreadable: false,
+                argv0,
+            });
+        }
     }
     views
 }
@@ -79,9 +94,10 @@ pub fn process_names() -> Vec<String> {
     Vec::new()
 }
 
-/// Process scanning is only implemented on Linux; other platforms report no processes.
 #[cfg(not(target_os = "linux"))]
-pub fn process_views() -> Vec<ProcessView> {
+pub(crate) fn matching_process_views(
+    mut _want_exe: impl FnMut(&[String], Option<&str>) -> bool,
+) -> Vec<ProcessView> {
     Vec::new()
 }
 

@@ -175,7 +175,9 @@ export component App inherits Window {
             CrosshairState.shown();
         }
         if (root.screen == Screen.complock || root.screen == Screen.performance) {
-            PerfState.shown();
+            if (!PerfState.on-screen) {
+                PerfState.shown();
+            }
         } else {
             PerfState.hidden();
         }
@@ -340,7 +342,7 @@ export component App inherits Window {
                     clicked => { UpdateState.restart(); }
                 }
 
-                TrackerLinksPanel { }
+                if SettingsState.tracker-ready: TrackerLinksPanel { }
 
                 LaunchPanel { }
 
@@ -371,16 +373,14 @@ export component App inherits Window {
                 visible: root.screen == Screen.browse;
             }
 
-            InstalledPage {
+            if root.screen == Screen.installed: InstalledPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == Screen.installed;
             }
 
-            CrosshairPage {
+            if root.screen == Screen.crosshair: CrosshairPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == Screen.crosshair;
             }
 
             if root.screen == Screen.complock: CompLockPage {
@@ -393,22 +393,19 @@ export component App inherits Window {
                 height: parent.height;
             }
 
-            RepairPage {
+            if root.screen == Screen.repair: RepairPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == Screen.repair;
             }
 
-            ProfilesPage {
+            if root.screen == Screen.profiles: ProfilesPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == Screen.profiles;
             }
 
-            DownloadsPage {
+            if root.screen == Screen.activity: DownloadsPage {
                 width: parent.width;
                 height: parent.height;
-                visible: root.screen == Screen.activity;
             }
 
             if root.screen == Screen.settings: SettingsPage {

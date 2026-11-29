@@ -8,17 +8,13 @@
 //! detail or history URL outside the declared origins is rejected.
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
 use crate::error::ApiError;
-use crate::http::{
-    READ_TIMEOUT, build_agent, deserialize_null_default, encode_segment, get_with_redirects,
-};
+use crate::http::{deserialize_null_default, encode_segment, get_with_redirects, shared_api_agent};
 
-const GLOBAL_TIMEOUT: Duration = Duration::from_secs(60);
 const JSON_LIMIT: u64 = 10 * 1024 * 1024;
 const MAX_CATALOG_PAGES: usize = 100;
 const HISTORY_PAGE_LIMIT: usize = 20;
@@ -41,7 +37,7 @@ impl NativeSourceClient {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            agent: build_agent(READ_TIMEOUT, Some(GLOBAL_TIMEOUT)),
+            agent: shared_api_agent(),
         }
     }
 
