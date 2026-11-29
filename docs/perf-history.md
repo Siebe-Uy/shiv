@@ -2,6 +2,23 @@
 
 > Archived baselines and probes prior to the current summary in [perf-results.md](perf-results.md).
 
+## Baselines — lea, 2026-11-25 (Nix package, main @ b4f4a23, before 0.6.0)
+
+Binary: Nix flake package (49 MB store path including `.symtab`; AppImage is the shipped Linux size gate at 21.15 MB in `v0.6.0`). Note: `dev-probe` binaries need `libxkbcommon` and `dbus.lib` on `LD_LIBRARY_PATH` (the app dlopens `libdbus-1` at runtime since `#71`).
+
+| Dimension | Measured | Gate | Holds |
+|---|---|---|---|
+| Idle RSS, catalog loaded (15 s) | 103.1 MB | < 150 MB | yes |
+| Idle RSS after 60 s more | 103.1 MB (no growth) | leak gate: ±10 % | yes |
+| Idle CPU over 60 s | 0 ticks | 0 ticks | yes |
+| Process start → first activity | warm 164–299 ms, cold 458–641 ms | < 1.5 s cold, < 600 ms warm | yes |
+| 60 s full-list scroll (25,000 px/s) | VmRSS 141.2 MB → VmHWM 150.3 MB (+6.4 %) | post-scroll within 10 % | yes |
+| Scroll frame / UI-turn budget | 0 frames or turns > 16 ms (21,821 frames, 3 runs) | < 16 ms | yes |
+| Search keystroke → list rebuilt | 9.7 ms first, 5.1–5.4 ms steady (`hazeskinmod`) | < 16 ms per keystroke | yes |
+| AppImage size | 21.15 MB (`v0.6.0`) | < 25 MB | yes |
+
+---
+
 ## Baselines — lea, 2026-11-20 (Nix package, main @ 81ea837)
 
 Machine: NixOS, Linux 7.3.0-rc6-cachyos, 8 cores, 60 GiB RAM, Wayland.
