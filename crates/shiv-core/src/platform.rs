@@ -17,7 +17,7 @@ pub struct ProcessView {
 /// Names (process name and argv[0] basename) of every running process.
 #[cfg(target_os = "linux")]
 pub fn process_names() -> Vec<String> {
-    scan_proc_with(&mut |_, _| false)
+    scan_proc_with(true, &mut |_, _| false)
         .into_iter()
         .flat_map(|view| view.names)
         .collect()
@@ -27,11 +27,25 @@ pub fn process_names() -> Vec<String> {
 pub(crate) fn matching_process_views(
     mut want_exe: impl FnMut(&[String], Option<&str>) -> bool,
 ) -> Vec<ProcessView> {
-    scan_proc_with(&mut want_exe)
+    scan_proc_with(false, &mut want_exe)
 }
 
 #[cfg(target_os = "linux")]
-fn scan_proc_with(want_exe: &mut impl FnMut(&[String], Option<&str>) -> bool) -> Vec<ProcessView> {
+fn read_proc_comm(path: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 64];
+    let n = file.read(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf[..n]);
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn scan_proc_with(
+    keep_all: bool,
+    want_exe: &mut impl FnMut(&[String], Option<&str>) -> bool,
+) -> Vec<ProcessView> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -46,11 +60,8 @@ fn scan_proc_with(want_exe: &mut impl FnMut(&[String], Option<&str>) -> bool) ->
         }
         let dir = entry.path();
         let mut names = Vec::new();
-        if let Ok(comm) = std::fs::read_to_string(dir.join("comm")) {
-            let comm = comm.trim();
-            if !comm.is_empty() {
-                names.push(comm.to_string());
-            }
+        if let Some(comm) = read_proc_comm(&dir.join("comm")) {
+            names.push(comm);
         }
         let argv0 = std::fs::read(dir.join("cmdline")).ok().and_then(|cmdline| {
             let argv0 = cmdline.split(|b| *b == 0).next()?;
@@ -73,7 +84,7 @@ fn scan_proc_with(want_exe: &mut impl FnMut(&[String], Option<&str>) -> bool) ->
                 exe_unreadable: exe.is_err(),
                 argv0,
             });
-        } else {
+        } else if keep_all {
             views.push(ProcessView {
                 names,
                 exe: None,

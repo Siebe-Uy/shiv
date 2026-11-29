@@ -982,9 +982,9 @@ struct InstallTask {
     nsfw: bool,
     hero: Option<String>,
     category: Option<String>,
-    /// Catalog `(hero, category)` by mod id: stands in for mods installed
-    /// before their sidecar recorded these.
-    kinds: HashMap<String, (Option<String>, Option<String>)>,
+    /// Catalog mods snapshot: consulted on the worker thread for installed
+    /// mods missing sidecar `(hero, category)` during conflict checks.
+    catalog: Option<Arc<Vec<ModDto>>>,
     /// A registry install records the artifact's published checksum, which
     /// the download must match before anything reaches the addons folder.
     published_sha256: Option<String>,
@@ -1001,7 +1001,7 @@ impl InstallTask {
         mod_id: String,
         file: DownloadFile,
         entry: &Entry,
-        kinds: HashMap<String, (Option<String>, Option<String>)>,
+        catalog: Arc<Vec<ModDto>>,
     ) -> Self {
         InstallTask {
             mod_id,
@@ -1014,7 +1014,7 @@ impl InstallTask {
             nsfw: entry.nsfw,
             hero: entry.hero.clone(),
             category: entry.category.clone(),
-            kinds,
+            catalog: Some(catalog),
             published_sha256: None,
             resolver: None,
             api_origins: Vec::new(),
@@ -1045,7 +1045,7 @@ impl InstallTask {
             nsfw: listing.nsfw.unwrap_or(false),
             hero: listing.hero.clone(),
             category: listing.content_type.clone(),
-            kinds: HashMap::new(),
+            catalog: None,
             published_sha256: artifact.sha256.clone(),
             resolver: artifact.resolver_url.clone(),
             api_origins: source.api_origins(),
@@ -1227,7 +1227,7 @@ fn install_downloaded_archive(
     let to_version = task.version_label.clone().or_else(|| task.version.clone());
     let source = task.source_name;
     let fresh = !updated;
-    let kinds = std::mem::take(&mut task.kinds);
+    let catalog = task.catalog.take();
     let (mod_id, name) = (task.mod_id.clone(), task.name.clone());
     let meta = ModMeta {
         mod_id: task.mod_id,
@@ -1256,6 +1256,7 @@ fn install_downloaded_archive(
     }
     if fresh {
         let mods = sidecar::group(&paths.addons);
+        let kinds = installed_catalog_kinds(&mods, catalog.as_deref());
         let with = sidecar::conflicts_with(&mods, &mod_id, |id| kinds.get(id).cloned());
         if !with.is_empty() {
             post(Update::Conflicts {
@@ -1271,6 +1272,30 @@ fn install_downloaded_archive(
         to_version,
         source,
     })
+}
+
+/// Worker body: extract `(hero, category)` only for installed mods missing sidecar `hero`.
+fn installed_catalog_kinds(
+    mods: &[sidecar::InstalledMod],
+    catalog: Option<&Vec<ModDto>>,
+) -> HashMap<String, (Option<String>, Option<String>)> {
+    let Some(catalog) = catalog else {
+        return HashMap::new();
+    };
+    let needed: HashSet<&str> = mods
+        .iter()
+        .filter_map(|m| m.sidecar.as_ref())
+        .filter(|s| s.hero.is_none())
+        .map(|s| s.mod_id.as_str())
+        .collect();
+    if needed.is_empty() {
+        return HashMap::new();
+    }
+    catalog
+        .iter()
+        .filter(|m| m.hero.is_some() && needed.contains(m.id.as_str()))
+        .map(|m| (m.id.clone(), (m.hero.clone(), m.category.clone())))
+        .collect()
 }
 
 /// Worker body: mod ids with a sidecar in `addons`; empty when the game is not found.
@@ -1459,8 +1484,8 @@ pub(crate) fn catalog_version(id: &str) -> Option<String> {
     let mut out = None;
     with_browse(|b| {
         out = b
-            .catalog_mod(id)
-            .and_then(|m| m.version().map(str::to_owned));
+            .with_catalog_mod(id, |m| m.version().map(str::to_owned))
+            .flatten();
     });
     out
 }
@@ -1470,8 +1495,8 @@ pub(crate) fn catalog_version_label(id: &str) -> Option<String> {
     let mut out = None;
     with_browse(|b| {
         out = b
-            .catalog_mod(id)
-            .and_then(|m| m.version().and_then(short_date).map(str::to_owned));
+            .with_catalog_mod(id, |m| m.version().and_then(short_date).map(str::to_owned))
+            .flatten();
     });
     out
 }
@@ -1480,9 +1505,7 @@ pub(crate) fn catalog_version_label(id: &str) -> Option<String> {
 pub(crate) fn catalog_about(id: &str) -> Option<(Option<String>, Option<String>)> {
     let mut out = None;
     with_browse(|b| {
-        out = b
-            .catalog_mod(id)
-            .map(|m| (m.author.clone(), m.description.clone()));
+        out = b.with_catalog_mod(id, |m| (m.author.clone(), m.description.clone()));
     });
     out
 }
@@ -1491,9 +1514,7 @@ pub(crate) fn catalog_about(id: &str) -> Option<(Option<String>, Option<String>)
 pub(crate) fn catalog_kind(id: &str) -> Option<(Option<String>, Option<String>)> {
     let mut out = None;
     with_browse(|b| {
-        out = b
-            .catalog_mod(id)
-            .map(|m| (m.hero.clone(), m.category.clone()));
+        out = b.with_catalog_mod(id, |m| (m.hero.clone(), m.category.clone()));
     });
     out
 }
@@ -2048,9 +2069,10 @@ impl Browse {
         dev_probe::catalog_loaded();
     }
 
-    fn catalog_mod(&self, id: &str) -> Option<ModDto> {
+    fn with_catalog_mod<R>(&self, id: &str, f: impl FnOnce(&ModDto) -> R) -> Option<R> {
         let idx = *self.catalog_index.borrow().get(id)?;
-        self.catalog.borrow().get(idx).cloned()
+        let catalog = self.catalog.borrow();
+        catalog.get(idx).map(f)
     }
 
     /// Re-run the query over the catalog and replace the list.
@@ -2300,7 +2322,7 @@ impl Browse {
     fn entry_for(&self, id: &str) -> Option<Entry> {
         self.list
             .find(id)
-            .or_else(|| self.catalog_mod(id).as_ref().map(Entry::from_dto))
+            .or_else(|| self.with_catalog_mod(id, Entry::from_dto))
             .or_else(|| {
                 registry_entries()
                     .into_iter()
@@ -2502,12 +2524,7 @@ impl Browse {
             entry.id.clone(),
             file,
             &entry,
-            self.catalog
-                .borrow()
-                .iter()
-                .filter(|m| m.hero.is_some())
-                .map(|m| (m.id.clone(), (m.hero.clone(), m.category.clone())))
-                .collect(),
+            Arc::clone(&self.catalog.borrow()),
         );
         self.spawn_install_worker(id, task, generation, cancel);
     }

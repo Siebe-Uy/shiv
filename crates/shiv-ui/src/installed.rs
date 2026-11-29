@@ -184,17 +184,26 @@ pub(crate) struct Facts {
 fn facts(addons: &Path, m: &InstalledMod) -> Facts {
     let id = key(m);
     let sourced = id.starts_with(complock::MOD_PREFIX) || registry::split_mod_id(&id).is_some();
-    let complock_id = m.vpks.iter().find_map(|v| complock::identify(&v.file));
+    let mut complock_id = None;
+    let mut is_complock_builder = false;
+    for v in &m.vpks {
+        let inspected = complock::inspect_vpk(&v.file, m.sidecar.as_ref());
+        if complock_id.is_none() {
+            complock_id = inspected.identity;
+        }
+        if inspected.builder_pak.is_some() {
+            is_complock_builder = true;
+        }
+        if complock_id.is_some() && is_complock_builder {
+            break;
+        }
+    }
     let complock_build_date = complock_id.as_ref().and_then(|i| i.build_date.clone());
     let complock_title = if sourced {
         None
     } else {
         complock_id.map(|i| i.title)
     };
-    let is_complock_builder = m
-        .vpks
-        .iter()
-        .any(|v| complock::detect_builder_pak(&v.file, m.sidecar.as_ref()).is_some());
     Facts {
         untouched: drift::files_untouched(m),
         complock_title,

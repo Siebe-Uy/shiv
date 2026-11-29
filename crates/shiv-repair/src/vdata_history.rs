@@ -163,14 +163,19 @@ enum FingerprintMode {
 
 #[allow(
     clippy::expect_used,
-    reason = "vdata-history.bin.gz is a compile-time asset verified by tests"
+    reason = "vdata-history.bin.lzma2 is a compile-time asset verified by tests"
 )]
 fn decode_embedded_vdata_history() -> VdataHistoryIndex {
     use std::io::Read as _;
 
-    let compressed: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vdata-history.bin.gz"));
-    let mut raw = Vec::with_capacity(10 * 1024 * 1024);
-    flate2::read::GzDecoder::new(compressed)
+    let packed: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vdata-history.bin.lzma2"));
+    let (header, stream) = packed
+        .split_at_checked(8)
+        .expect("embedded compressed VData history must carry an 8-byte header");
+    let raw_len = u32::from_le_bytes(header[..4].try_into().expect("4-byte len")) as usize;
+    let dict_size = u32::from_le_bytes(header[4..8].try_into().expect("4-byte dict"));
+    let mut raw = Vec::with_capacity(raw_len);
+    lzma_rust2::Lzma2Reader::new(stream, dict_size, None)
         .read_to_end(&mut raw)
         .expect("embedded compressed VData history index must decompress");
     VdataHistoryIndex::from_bytes(&raw).expect("embedded VData history index must be valid")

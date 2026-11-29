@@ -308,13 +308,17 @@ pub fn bundle_file(dir: &Path, path: &str) -> Option<PathBuf> {
 }
 
 /// The SHA-256 of a file's bytes, lowercase hex.
+#[allow(
+    clippy::large_stack_arrays,
+    reason = "64 KiB hash buffer avoids per-file heap allocation"
+)]
 fn sha256_of(path: &Path) -> Result<String, InterchangeError> {
     let mut file = File::open(path).map_err(|source| InterchangeError::Io {
         path: path.to_path_buf(),
         source,
     })?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = [0u8; 64 * 1024];
     loop {
         let n = file.read(&mut buf).map_err(|source| InterchangeError::Io {
             path: path.to_path_buf(),
@@ -503,11 +507,15 @@ pub fn export_into(
     Ok(report)
 }
 
+#[allow(
+    clippy::large_stack_arrays,
+    reason = "64 KiB copy buffer avoids per-file heap allocation"
+)]
 fn copy_and_hash(source: &Path, target: &Path) -> Result<(String, u64), String> {
     let mut reader = File::open(source).map_err(|e| format!("copying failed: {e}"))?;
     let mut writer = File::create(target).map_err(|e| format!("copying failed: {e}"))?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = [0u8; 64 * 1024];
     let mut size: u64 = 0;
     loop {
         let n = match reader.read(&mut buf) {

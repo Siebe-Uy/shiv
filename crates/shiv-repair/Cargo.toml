@@ -24,10 +24,10 @@ kv-parser = { path = "../kv-parser" }
 shiv-core = { path = "../shiv-core" }
 vpkmanager = { path = "../vpkmanager", default-features = false }
 source2-model = { path = "../source2-model", default-features = false }
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+lzma-rust2 = { version = "0.19", default-features = false, features = ["std"] }
 
 [build-dependencies]
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+lzma-rust2 = { version = "0.19", default-features = false, features = ["std", "encoder", "optimization"] }
 
 [dev-dependencies]
 source2-model = { path = "../source2-model", features = ["full"] }

@@ -1882,23 +1882,63 @@ impl BuilderPak {
     }
 }
 
-/// Detect whether `vpk` (and optional Shiv `sidecar`) is an HP Bars or
-/// Hitsound pak created by CompLock or its web builders.
+/// Combined metadata extracted from a single VPK directory parse.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VpkInspection {
+    pub identity: Option<Identity>,
+    pub builder_pak: Option<BuilderPak>,
+}
+
+/// Inspect a dir VPK once for both CompLock identity (`addoninfo.txt`) and
+/// HP Bars / Hitsound builder signatures.
 #[must_use]
-pub fn detect_builder_pak(
+pub fn inspect_vpk(
     vpk: &std::path::Path,
     sidecar: Option<&crate::sidecar::Sidecar>,
-) -> Option<BuilderPak> {
-    if let Some(sc) = sidecar {
-        if sc.mod_id == LEGACY_HITSOUND_ID {
-            return Some(BuilderPak::Hitsound);
-        }
-        if sc.mod_id == LEGACY_HPBAR_ID {
-            return Some(BuilderPak::HpBars { custom: true });
-        }
+) -> VpkInspection {
+    let legacy_builder = legacy_builder_from_sidecar(sidecar);
+    let Ok(header) = vpk_parser::VpkParser::header_from_file(vpk) else {
+        return VpkInspection {
+            identity: None,
+            builder_pak: legacy_builder,
+        };
+    };
+    let Ok(entries) = vpk_parser::VpkParser::parse_directory_with_preload_from_file(vpk) else {
+        return VpkInspection {
+            identity: None,
+            builder_pak: legacy_builder,
+        };
+    };
+    let identity = addoninfo_from_entries(vpk, &header, &entries)
+        .as_deref()
+        .and_then(parse_identity);
+    let builder_pak = legacy_builder.or_else(|| {
+        detect_builder_from_entries(vpk, &header, &entries, sidecar, identity.as_ref())
+    });
+    VpkInspection {
+        identity,
+        builder_pak,
     }
-    let header = vpk_parser::VpkParser::header_from_file(vpk).ok()?;
-    let entries = vpk_parser::VpkParser::parse_directory_with_preload_from_file(vpk).ok()?;
+}
+
+fn legacy_builder_from_sidecar(sidecar: Option<&crate::sidecar::Sidecar>) -> Option<BuilderPak> {
+    let sc = sidecar?;
+    if sc.mod_id == LEGACY_HITSOUND_ID {
+        return Some(BuilderPak::Hitsound);
+    }
+    if sc.mod_id == LEGACY_HPBAR_ID {
+        return Some(BuilderPak::HpBars { custom: true });
+    }
+    None
+}
+
+fn detect_builder_from_entries(
+    vpk: &std::path::Path,
+    header: &vpk_parser::VpkHeader,
+    entries: &[(vpk_parser::VpkEntry, Vec<u8>)],
+    sidecar: Option<&crate::sidecar::Sidecar>,
+    identity: Option<&Identity>,
+) -> Option<BuilderPak> {
     if let Some((sheet_entry, sheet_preload)) = entries.iter().find(|(e, _)| {
         e.full_path
             .eq_ignore_ascii_case("panorama/styles/unit_status_v2.vcss_c")
@@ -1907,7 +1947,7 @@ pub fn detect_builder_pak(
         const MAX_CSS_BYTES: u32 = 4 * 1024 * 1024;
         let has_custom = read_vpk_entry(
             vpk,
-            &header,
+            header,
             sheet_entry,
             sheet_preload.clone(),
             MAX_CSS_BYTES,
@@ -1921,10 +1961,7 @@ pub fn detect_builder_pak(
             return Some(BuilderPak::HpBars { custom: true });
         }
         let is_complock_hpbars = sidecar.is_some_and(|s| s.mod_id == "complock-hpbars")
-            || addoninfo_from_entries(vpk, &header, &entries)
-                .as_deref()
-                .and_then(parse_identity)
-                .is_some_and(|id| id.title.to_ascii_lowercase().contains("hp bars"));
+            || identity.is_some_and(|id| id.title.to_ascii_lowercase().contains("hp bars"));
         if is_complock_hpbars {
             return Some(BuilderPak::HpBars { custom: false });
         }
@@ -1938,6 +1975,23 @@ pub fn detect_builder_pak(
             .eq_ignore_ascii_case("sounds/hit_indicators/damage_send_default_01.vsnd_c")
     });
     (has_events && has_default_hit).then_some(BuilderPak::Hitsound)
+}
+
+/// Detect whether `vpk` (and optional Shiv `sidecar`) is an HP Bars or
+/// Hitsound pak created by CompLock or its web builders.
+#[must_use]
+pub fn detect_builder_pak(
+    vpk: &std::path::Path,
+    sidecar: Option<&crate::sidecar::Sidecar>,
+) -> Option<BuilderPak> {
+    if let Some(legacy) = legacy_builder_from_sidecar(sidecar) {
+        return Some(legacy);
+    }
+    let header = vpk_parser::VpkParser::header_from_file(vpk).ok()?;
+    let entries = vpk_parser::VpkParser::parse_directory_with_preload_from_file(vpk).ok()?;
+    let addoninfo = addoninfo_from_entries(vpk, &header, &entries);
+    let identity = addoninfo.as_deref().and_then(parse_identity);
+    detect_builder_from_entries(vpk, &header, &entries, sidecar, identity.as_ref())
 }
 
 /// What the site publishes for a CompLock pak Shiv did not install, known
@@ -2544,5 +2598,31 @@ mod tests {
         )
         .expect("write unrelated hud");
         assert_eq!(detect_builder_pak(&unrelated_hud, None), None);
+    }
+
+    #[test]
+    fn inspect_vpk_matches_identify_and_detect_builder_pak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let preset_hp = dir.path().join("preset_hp.vpk");
+        std::fs::write(
+            &preset_hp,
+            test_vpk_v1(&[
+                ("vcss_c", "panorama/styles", "unit_status_v2", b"DATA{}"),
+                (
+                    "txt",
+                    " ",
+                    "addoninfo",
+                    b"\"AddonInfo\"\n{\n\t\"addontitle\"\t\"jcStani's HP Bars - jcStani\"\n\t\"addonauthor\"\t\"jcStani\"\n\t\"buildDate\"\t\"2026-11-28\"\n}\n",
+                ),
+            ]),
+        )
+        .expect("write preset hp");
+        let inspected = inspect_vpk(&preset_hp, None);
+        assert_eq!(inspected.identity, identify(&preset_hp));
+        assert_eq!(inspected.builder_pak, detect_builder_pak(&preset_hp, None));
+        assert_eq!(
+            inspected.builder_pak,
+            Some(BuilderPak::HpBars { custom: false })
+        );
     }
 }

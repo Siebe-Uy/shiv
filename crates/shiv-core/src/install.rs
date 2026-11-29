@@ -540,6 +540,32 @@ pub fn install_with_limits_cancel(
     game_running: impl Fn() -> bool,
     limits: Limits,
     cancel: &AtomicBool,
+    permit: InstallPermit<'_>,
+) -> Result<Sidecar, InstallError> {
+    install_with_limits_cancel_source(
+        archive,
+        meta,
+        None,
+        paths,
+        game_running,
+        limits,
+        cancel,
+        permit,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal worker helper carrying optional local source name"
+)]
+fn install_with_limits_cancel_source(
+    archive: &Path,
+    meta: ModMeta,
+    source: Option<String>,
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+    limits: Limits,
+    cancel: &AtomicBool,
     _permit: InstallPermit<'_>,
 ) -> Result<Sidecar, InstallError> {
     if cancel.load(Ordering::Relaxed) {
@@ -565,7 +591,7 @@ pub fn install_with_limits_cancel(
         return Err(InstallError::Cancelled);
     }
     let staged = collect_vpks(staging.path())?;
-    place_and_record(addons_dir, &staged, meta, old)
+    place_and_record(addons_dir, &staged, meta, source, old)
 }
 
 /// Install several plain VPK files (already extracted, for example from an
@@ -671,7 +697,7 @@ fn install_files_to(
     }
     let staged = collect_vpks(staging.path())?;
     match reserved {
-        None => place_and_record(addons_dir, &staged, meta, old).map(|sidecar| SlotPlaced {
+        None => place_and_record(addons_dir, &staged, meta, None, old).map(|sidecar| SlotPlaced {
             sidecar,
             moved: Vec::new(),
             replaced: Vec::new(),
@@ -790,7 +816,7 @@ fn place_in_slots(
         Err(SidecarError::Parse { .. }) => None,
         Err(e) => return Err(e.into()),
     };
-    let sidecar = place_numbered(addons_dir, staged, &numbers, meta, old)?;
+    let sidecar = place_numbered(addons_dir, staged, &numbers, meta, None, old)?;
     Ok(SlotPlaced {
         sidecar,
         moved: relocated,
@@ -933,13 +959,14 @@ fn place_and_record(
     addons_dir: &Path,
     staged: &[StagedVpk],
     meta: ModMeta,
+    source: Option<String>,
     old: Option<Sidecar>,
 ) -> Result<Sidecar, InstallError> {
     if staged.is_empty() {
         return Err(InstallError::NoVpk);
     }
     let numbers = allocate_paks(addons_dir, staged.len())?;
-    place_numbered(addons_dir, staged, &numbers, meta, old)
+    place_numbered(addons_dir, staged, &numbers, meta, source, old)
 }
 
 /// Move `staged` in on `numbers` (one per VPK), record the sidecar, then
@@ -949,6 +976,7 @@ fn place_numbered(
     staged: &[StagedVpk],
     numbers: &[u32],
     meta: ModMeta,
+    source: Option<String>,
     old: Option<Sidecar>,
 ) -> Result<Sidecar, InstallError> {
     let mut plan: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -1003,7 +1031,7 @@ fn place_numbered(
         hero: meta.hero,
         category: meta.category,
         notes: old.as_ref().and_then(|s| s.notes.clone()),
-        source: None,
+        source,
         stamps: Some(stamps),
         unverified: None,
     };
@@ -1138,14 +1166,16 @@ pub fn install_local_with_cancel(
         hero: None,
         category: None,
     };
-    let mut sc = install_with_cancel(file, meta, paths, game_running, cancel, permit)?;
-    // Recorded so a newer copy of the same file is recognised as an update.
-    if let Some(source) = source_name(file) {
-        sc.source = Some(source);
-        // Best effort: the mod is installed; only update matching gets weaker.
-        let _ = sidecar::write(&paths.addons, &sc);
-    }
-    Ok(sc)
+    install_with_limits_cancel_source(
+        file,
+        meta,
+        source_name(file),
+        paths,
+        game_running,
+        Limits::default(),
+        cancel,
+        permit,
+    )
 }
 
 /// Remove all of a mod's VPK files (including disabled forms and chunk files when it
@@ -1552,6 +1582,10 @@ fn extract(
 
 /// Stage a bare VPK by copying it (the source stays untouched). A
 /// `pakNN_dir.vpk` brings its `pakNN_<digits>.vpk` chunk files along.
+#[allow(
+    clippy::large_stack_arrays,
+    reason = "64 KiB copy buffer avoids heap allocation"
+)]
 fn copy_vpk(
     file: &Path,
     dest: &Path,
@@ -1578,7 +1612,7 @@ fn copy_vpk(
             }
         }
     }
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = [0u8; 64 * 1024];
     for (from, n) in sources {
         if cancel.load(Ordering::Relaxed) {
             return Err(InstallError::Cancelled);

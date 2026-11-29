@@ -37,12 +37,12 @@ fn file_pak_numbers(addons: &Path) -> Result<Vec<u32>, AddonsError> {
     Ok(used)
 }
 
-pub(crate) fn occupied(addons: &Path) -> Result<BTreeSet<u32>, AddonsError> {
+fn scan_sidecars(addons: &Path) -> Result<(BTreeSet<u32>, bool), AddonsError> {
     let mut used: BTreeSet<u32> = file_pak_numbers(addons)?.into_iter().collect();
     let sidecar_dir = addons.join(sidecar::DIR);
     let entries = match fs::read_dir(&sidecar_dir) {
         Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(used),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((used, false)),
         Err(source) => {
             return Err(AddonsError::Io {
                 path: sidecar_dir,
@@ -50,21 +50,33 @@ pub(crate) fn occupied(addons: &Path) -> Result<BTreeSet<u32>, AddonsError> {
             });
         }
     };
+    let mut has_complock = false;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
             continue;
         };
+        if id.starts_with(crate::complock::MOD_PREFIX) {
+            has_complock = true;
+        }
         if let Ok(Some(sc)) = sidecar::read(addons, id) {
             used.extend(sc.vpks.iter().filter_map(|v| parse_pak(v).map(|(n, _)| n)));
         }
     }
-    Ok(used)
+    Ok((used, has_complock))
+}
+
+pub(crate) fn occupied(addons: &Path) -> Result<BTreeSet<u32>, AddonsError> {
+    Ok(scan_sidecars(addons)?.0)
 }
 
 pub(crate) fn free_slots(addons: &Path, count: usize) -> Result<Vec<u32>, AddonsError> {
-    let used = occupied(addons)?;
-    let reserved = complock_reserved_slots(addons);
+    let (used, has_complock) = scan_sidecars(addons)?;
+    let reserved = if has_complock {
+        crate::complock::last_slot().min(addons::PAK_CAPACITY)
+    } else {
+        0
+    };
     let mut free: Vec<u32> = (reserved + 1..=addons::PAK_CAPACITY)
         .chain(1..=reserved)
         .filter(|n| !used.contains(n))
@@ -77,23 +89,4 @@ pub(crate) fn free_slots(addons: &Path, count: usize) -> Result<Vec<u32>, Addons
     }
     free.sort_unstable();
     Ok(free)
-}
-
-fn complock_reserved_slots(addons_dir: &Path) -> u32 {
-    let Ok(entries) = fs::read_dir(addons_dir.join(sidecar::DIR)) else {
-        return 0;
-    };
-    let installed = entries.flatten().any(|entry| {
-        entry.file_name().to_str().is_some_and(|name| {
-            name.starts_with(crate::complock::MOD_PREFIX)
-                && Path::new(name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        })
-    });
-    if installed {
-        crate::complock::last_slot().min(addons::PAK_CAPACITY)
-    } else {
-        0
-    }
 }
