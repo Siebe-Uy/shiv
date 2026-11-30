@@ -164,6 +164,8 @@ pub(crate) struct Entry {
     pub can_reset: bool,
     /// The download that placed this mod published no checksum.
     pub unverified: bool,
+    /// Display name of the custom registry that provided `src-*` mods.
+    pub source_name: Option<String>,
 }
 
 /// The disk side of a row's drift, read on the worker: whether the files
@@ -576,17 +578,25 @@ fn current_version_text(e: &Entry) -> Option<String> {
         })
 }
 
-fn source_tag(e: &Entry) -> (SourceKind, &'static str) {
+fn source_tag(e: &Entry) -> (SourceKind, String) {
     if e.id.starts_with(complock::MOD_PREFIX)
         || complock::is_legacy_generated_id(&e.id)
         || e.facts.complock_title.is_some()
         || e.facts.is_complock_builder
     {
-        (SourceKind::Complock, "CompLock")
+        (SourceKind::Complock, "CompLock".to_owned())
     } else if e.local || !e.managed {
-        (SourceKind::Manual, "Manual")
+        (SourceKind::Manual, "Manual".to_owned())
+    } else if let Some((source_id, _)) = registry::split_mod_id(&e.id) {
+        let label = e
+            .source_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or(source_id, str::to_owned);
+        (SourceKind::CustomRegistry, label)
     } else {
-        (SourceKind::Registry, "Registry")
+        (SourceKind::Gamebanana, "GameBanana".to_owned())
     }
 }
 
@@ -659,6 +669,7 @@ fn entry(m: &InstalledMod) -> Entry {
             drift: Drift::Untracked,
             can_reset: false,
             unverified: false,
+            source_name: None,
         };
     };
     let mut paks: Vec<u32> = m.vpks.iter().filter_map(|v| v.pak).collect();
@@ -702,6 +713,7 @@ fn entry(m: &InstalledMod) -> Entry {
         drift: Drift::Untracked,
         can_reset: false,
         unverified: s.unverified == Some(true),
+        source_name: None,
     };
     out.detail = detail_line(&display_version(&out, &[], None), out.partly_enabled);
     out
@@ -745,6 +757,8 @@ struct Loaded {
     repair_stale: bool,
     /// Each mod's drift facts, in `mods` order.
     facts: Vec<Facts>,
+    /// Configured registry names (`source_id -> name`), read from `sources.json`.
+    registry_names: HashMap<String, String>,
 }
 
 /// Worker body: `addons::list` runs first: `sidecar::group` swallows an unreadable
@@ -753,11 +767,20 @@ fn load(deps: &Deps) -> Result<Loaded, String> {
     let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     addons::list(&paths.addons).map_err(|e| format!("The addons folder could not be read. {e}"))?;
     let mods = sidecar::group(&paths.addons);
+    let registry_names = registry::Registry::load(&paths)
+        .map(|reg| {
+            reg.sources()
+                .iter()
+                .map(|s| (s.source_id.clone(), s.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(Loaded {
         facts: mods.iter().map(|m| facts(&paths.addons, m)).collect(),
         mods,
         running: (deps.running)(),
         repair_stale: shiv_repair::overlay_state(&paths) == OverlayState::Stale,
+        registry_names,
     })
 }
 
@@ -1169,6 +1192,8 @@ struct Installed {
     entries: RefCell<Vec<Entry>>,
     /// What Reset reinstalls, by row id, for the rows that can reset.
     plans: RefCell<HashMap<String, ResetPlan>>,
+    /// Saved registry names (`source_id -> name`) from `sources.json`.
+    registry_names: RefCell<HashMap<String, String>>,
     generation: Cell<u64>,
     /// A re-read of the folder is running.
     refreshing: Cell<bool>,
@@ -1286,6 +1311,7 @@ pub(crate) fn attach_with(app: &App, cache: Arc<thumbs::Cache>, deps: Deps) {
         mods: RefCell::new(Vec::new()),
         entries: RefCell::new(Vec::new()),
         plans: RefCell::new(HashMap::new()),
+        registry_names: RefCell::new(HashMap::new()),
         generation: Cell::new(0),
         refreshing: Cell::new(false),
         acting: Cell::new(false),
@@ -1597,6 +1623,23 @@ fn plan_target_version(plan: &ResetPlan) -> Option<String> {
     }
 }
 
+fn apply_registry_names(
+    list: &mut [Entry],
+    saved_names: &HashMap<String, String>,
+    catalogs: &[(AddedSource, Vec<NativeListing>)],
+) {
+    for entry in list {
+        if let Some((source_id, _)) = registry::split_mod_id(&entry.id) {
+            entry.source_name = saved_names.get(&source_id).cloned().or_else(|| {
+                catalogs
+                    .iter()
+                    .find(|(s, _)| s.source_id == source_id)
+                    .map(|(s, _)| s.name.clone())
+            });
+        }
+    }
+}
+
 fn note_drift(list: &mut [Entry], pack: &complock::PackLoad) -> HashMap<String, ResetPlan> {
     let catalogs = crate::sources::catalogs();
     let mut plans = HashMap::new();
@@ -1644,7 +1687,7 @@ impl Installed {
         let (_, source_label) = source_tag(entry);
         let mut kind_parts = Vec::new();
         if !source_label.is_empty() {
-            kind_parts.push(source_label.to_owned());
+            kind_parts.push(source_label);
         } else if !entry.managed {
             kind_parts.push("Unmanaged".to_owned());
         } else if entry.local {
@@ -1714,7 +1757,7 @@ impl Installed {
             id: e.id.as_str().into(),
             name: e.name.as_str().into(),
             detail: e.detail.as_str().into(),
-            source_label: source_label.into(),
+            source_label: source_label.as_str().into(),
             source_kind,
             tag: match (e.managed, &e.notes) {
                 (false, _) => "Not installed by Shiv. Adopt it to give it a name.".into(),
@@ -1865,6 +1908,12 @@ impl Installed {
         for (entry, facts) in list.iter_mut().zip(loaded.facts) {
             entry.facts = facts;
         }
+        *self.registry_names.borrow_mut() = loaded.registry_names;
+        apply_registry_names(
+            &mut list,
+            &self.registry_names.borrow(),
+            &crate::sources::catalogs(),
+        );
         let pack = self.deps.pack.current();
         let plans = note_drift(&mut list, &pack);
         *self.plans.borrow_mut() = plans;
@@ -1895,6 +1944,11 @@ impl Installed {
             return;
         }
         let mut list = self.entries.borrow().clone();
+        apply_registry_names(
+            &mut list,
+            &self.registry_names.borrow(),
+            &crate::sources::catalogs(),
+        );
         let pack = self.deps.pack.current();
         let plans = note_drift(&mut list, &pack);
         *self.plans.borrow_mut() = plans;
@@ -2682,7 +2736,7 @@ impl Installed {
             .find(|e| e.id == id)
             .map_or_else(
                 || ("Manual".to_owned(), None),
-                |e| (source_tag(e).1.to_owned(), current_version_text(e)),
+                |e| (source_tag(e).1, current_version_text(e)),
             );
         s.set_busy(true);
         s.set_error_text("".into());
@@ -2939,7 +2993,7 @@ impl Installed {
                     detail: "Removed".to_owned(),
                     from_version: current_version_text(e),
                     to_version: None,
-                    source: Some(source_tag(e).1.to_owned()),
+                    source: Some(source_tag(e).1),
                 });
                 (i, e.name.clone(), rec)
             })
@@ -2998,7 +3052,7 @@ impl Installed {
                 (
                     e.target_version.clone(),
                     current_version_text(e),
-                    Some(source_tag(e).1.to_owned()),
+                    Some(source_tag(e).1),
                 )
             });
         let deps = self.deps.clone();
@@ -3048,12 +3102,7 @@ impl Installed {
                 } else {
                     "current version".to_owned()
                 };
-                (
-                    e.name.clone(),
-                    cur_display,
-                    cur_ver,
-                    source_tag(e).1.to_owned(),
-                )
+                (e.name.clone(), cur_display, cur_ver, source_tag(e).1)
             })
         else {
             return;
@@ -3840,15 +3889,48 @@ mod tests {
         );
 
         assert_eq!(display_version(&items[1], &[], Some(&pack)), "");
-        assert_eq!(source_tag(&items[0]), (SourceKind::Complock, "CompLock"));
-        assert_eq!(source_tag(&items[1]), (SourceKind::Registry, "Registry"));
+        assert_eq!(
+            source_tag(&items[0]),
+            (SourceKind::Complock, "CompLock".to_owned())
+        );
+        assert_eq!(
+            source_tag(&items[1]),
+            (SourceKind::CustomRegistry, "my".to_owned())
+        );
+        let gb = entries(&[InstalledMod {
+            sidecar: Some(sidecar("mod-12345", "GB Mod")),
+            vpks: vec![vpk("pak06_dir.vpk", Some(6), true)],
+        }]);
+        assert_eq!(
+            source_tag(&gb[0]),
+            (SourceKind::Gamebanana, "GameBanana".to_owned())
+        );
+        let mut custom = entries(&[InstalledMod {
+            sidecar: Some(sidecar("src-my_2dcommunity-example", "Custom Mod")),
+            vpks: vec![vpk("pak05_dir.vpk", Some(5), true)],
+        }]);
+        assert_eq!(
+            source_tag(&custom[0]),
+            (SourceKind::CustomRegistry, "my-community".to_owned())
+        );
+        custom[0].source_name = Some("Example Community".to_owned());
+        assert_eq!(
+            source_tag(&custom[0]),
+            (SourceKind::CustomRegistry, "Example Community".to_owned())
+        );
         let mut local = entries(&[InstalledMod {
             sidecar: Some(sidecar("local-1-0", "Manual Mod")),
             vpks: vec![vpk("pak09_dir.vpk", Some(9), true)],
         }]);
-        assert_eq!(source_tag(&local[0]), (SourceKind::Manual, "Manual"));
+        assert_eq!(
+            source_tag(&local[0]),
+            (SourceKind::Manual, "Manual".to_owned())
+        );
         local[0].facts.is_complock_builder = true;
-        assert_eq!(source_tag(&local[0]), (SourceKind::Complock, "CompLock"));
+        assert_eq!(
+            source_tag(&local[0]),
+            (SourceKind::Complock, "CompLock".to_owned())
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { Theme } from "theme.slint";
 import { Button, TextButton, Switch, ProgressBar, SearchField, Tooltip } from "widgets.slint";
 import { LoadState, CenteredMessage } from "browse.slint";
 
-export enum SourceKind { none, complock, registry, manual }
+export enum SourceKind { none, complock, gamebanana, custom-registry, manual }
 
 export struct InstalledRow {
     id: string,
@@ -177,7 +177,9 @@ component SourceTag inherits Rectangle {
     in property <SourceKind> kind;
 
     property <color> tone: root.kind == SourceKind.complock ? Theme.tag-complock
-        : (root.kind == SourceKind.registry ? Theme.tag-registry : Theme.tag-manual);
+        : (root.kind == SourceKind.gamebanana ? Theme.tag-gamebanana
+        : (root.kind == SourceKind.custom-registry ? Theme.tag-custom-registry
+        : Theme.tag-manual));
 
     height: 18px;
     width: tag-text.preferred-width + 2 * 7px;

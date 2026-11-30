@@ -4023,8 +4023,8 @@ mod tests {
         let row = installed.get_rows().row_data(0).expect("row");
         assert!(row.managed);
         assert_eq!(row.id.as_str(), "src-my_2dcommunity-example");
-        assert_eq!(row.source_label.as_str(), "Registry");
-        assert_eq!(row.source_kind, crate::SourceKind::Registry);
+        assert_eq!(row.source_label.as_str(), "Example Community");
+        assert_eq!(row.source_kind, crate::SourceKind::CustomRegistry);
         assert_eq!(row.detail.as_str(), "Version 1.0.0");
         assert!(!row.detail.contains("revision-1"), "{}", row.detail);
         assert!(!row.detail.contains("pak01"), "{}", row.detail);
@@ -4443,7 +4443,11 @@ mod tests {
             (r0.name.as_str(), r0.managed, r0.enabled),
             ("Test Mod", true, true)
         );
+        assert_eq!(r0.source_label.as_str(), "GameBanana");
+        assert_eq!(r0.source_kind, crate::SourceKind::Gamebanana);
         assert_eq!((r1.name.as_str(), r1.managed), ("custom.vpk", false));
+        assert_eq!(r1.source_label.as_str(), "Manual");
+        assert_eq!(r1.source_kind, crate::SourceKind::Manual);
         assert!(r1.tag.starts_with("Not installed by Shiv"), "{}", r1.tag);
         assert!(!state.get_game_running());
 
