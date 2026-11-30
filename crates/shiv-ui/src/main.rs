@@ -6112,6 +6112,9 @@ mod tests {
         let (located, running) = (paths.clone(), Arc::new(AtomicBool::new(false)));
         let flag = running.clone();
         let app = App::new().expect("app");
+        app.window()
+            .set_size(slint::LogicalSize::new(1120.0, 760.0));
+        app.set_screen(Screen::Profiles);
         profiles::attach_with(
             &app,
             profiles::Deps {
@@ -6123,6 +6126,20 @@ mod tests {
         let state = app.global::<ProfilesState>();
         assert!(run_until(&app, Duration::from_secs(5), ready));
         assert!(!state.get_set_up());
+        assert!(
+            ElementHandle::find_by_accessible_label(&app, "Turn on profiles").count() > 0,
+            "Profiles pre-setup page should be mounted"
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Export current mods\u{2026}").count(),
+            0,
+            "Export current mods button should be hidden"
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Import bundle\u{2026}").count(),
+            0,
+            "Import bundle button should be hidden"
+        );
         assert!(paths.addons.join("pak01_dir.vpk").is_file());
 
         // Non-profile fallback export works before profiles are turned on.
@@ -6152,6 +6169,19 @@ mod tests {
             ready(a) && a.global::<ProfilesState>().get_set_up()
         }));
         assert_eq!(state.get_rows().row_count(), 1);
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            ElementHandle::find_by_accessible_label(a, "Rename").count() > 0
+        }));
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Export").count(),
+            0,
+            "Per-row Export button should be hidden"
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Import bundle\u{2026}").count(),
+            0,
+            "Import bundle button should be hidden"
+        );
         assert_eq!(
             state.get_rows().row_data(0).unwrap().detail.as_str(),
             "1 mod"
