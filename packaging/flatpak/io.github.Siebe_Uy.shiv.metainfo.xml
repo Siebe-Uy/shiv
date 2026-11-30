@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.11.2" date="2026-11-30">
+      <description>
+        <p>Fix gameinfo.gi editability checks and automatic addons mounting, polish Launch dialog and top-bar layout, lock presets while CompLock is enabled, and hide unsupported Profiles on Windows.</p>
+      </description>
+    </release>
     <release version="0.11.1" date="2026-11-30">
       <description>
         <p>Hide Export/Import buttons in Profiles UI while their design is under review.</p>
