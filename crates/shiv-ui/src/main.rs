@@ -24,6 +24,7 @@ use shiv_core::game::{self, GameError, GamePaths};
 
 mod browse;
 mod cli;
+mod clipboard;
 mod conflict;
 mod crosshair;
 mod describe;
@@ -368,6 +369,7 @@ fn run() -> Result<(), slint::PlatformError> {
     // has something to show).
     sources::load();
     downloads::attach(&app);
+    clipboard::attach(&app);
     dnd::attach(&app);
     updater::attach(&app, pack.clone(), app_settings.auto_check_updates);
     pack_store::PackStore::refresh(&app.as_weak(), &pack);
@@ -661,6 +663,7 @@ mod tests {
         downloads::storm::progress_storm_flow(&app);
         activity_flow();
         settings_and_tracker_flow();
+        clipboard_url_flow();
     }
 
     fn complock_artifact_store_flow() {
@@ -7184,6 +7187,127 @@ mod tests {
         assert!(run_until(&app2, Duration::from_secs(5), move |_| {
             core_settings::load_from(&check_sidebar).nav_layout == core_settings::NavLayout::Sidebar
         }));
+    }
+
+    fn clipboard_url_flow() {
+        use std::sync::{Arc, Mutex};
+
+        let api = detail_api();
+        let deadlocker = tiny_http::Server::http("127.0.0.1:0").expect("deadlocker stub");
+        let deadlocker_url = format!("http://{}", deadlocker.server_addr().to_ip().expect("ip"));
+        std::thread::spawn(move || {
+            for req in deadlocker.incoming_requests() {
+                let resp = if req.url() == "/mods/mod_5" {
+                    tiny_http::Response::from_string(
+                        r#"{"mod":{"mod_link":"https://gamebanana.com/mods/5"}}"#,
+                    )
+                } else {
+                    tiny_http::Response::from_string("not found").with_status_code(404)
+                };
+                let _ = req.respond(resp);
+            }
+        });
+
+        let clip_text: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let reader_slot = clip_text.clone();
+        let set_clip = |value: Option<&str>| {
+            *clip_text.lock().unwrap() = value.map(str::to_owned);
+        };
+
+        let app = App::new().expect("app");
+        let _cache = browse::attach(&app, &api);
+        clipboard::attach_with(
+            &app,
+            Arc::new(move || reader_slot.lock().unwrap().clone()),
+            Some(deadlocker_url),
+        );
+        app.show().expect("show");
+
+        let ready = |a: &App| a.global::<BrowseState>().get_load_state() == LoadState::Ready;
+        assert!(run_until(&app, Duration::from_secs(20), ready));
+
+        app.set_screen(Screen::Installed);
+        assert!(!app.global::<LocalInstallState>().get_open());
+        assert!(!app.global::<BrowseState>().get_detail_open());
+
+        // Plain text and unsupported URLs do nothing.
+        for ignored in [
+            "just plain clipboard text",
+            "https://example.com/not-a-mod",
+            "https://gamebanana.com/tools/999",
+        ] {
+            set_clip(Some(ignored));
+            clipboard::window_focused();
+            run_until(&app, Duration::from_millis(80), |_| false);
+            assert_eq!(app.get_screen(), Screen::Installed, "{ignored}");
+            assert!(!app.global::<BrowseState>().get_detail_open(), "{ignored}");
+            assert!(!app.global::<LocalInstallState>().get_open(), "{ignored}");
+        }
+
+        // GameBanana mod URL opens mod details directly without opening LocalInstallDialog.
+        set_clip(Some("https://gamebanana.com/mods/5"));
+        clipboard::window_focused();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            a.global::<BrowseState>().get_detail_open()
+        }));
+        assert_eq!(app.get_screen(), Screen::Browse);
+        assert!(!app.global::<LocalInstallState>().get_open());
+        assert_eq!(
+            app.global::<BrowseState>().get_detail().name.as_str(),
+            "Gallery Mod"
+        );
+        assert!(
+            ElementHandle::find_by_accessible_label(&app, "Back")
+                .next()
+                .is_some()
+        );
+
+        // Dismiss returns to the previous screen.
+        click(&app, "Back");
+        assert!(!app.global::<BrowseState>().get_detail_open());
+        assert_eq!(app.get_screen(), Screen::Installed);
+
+        // Regaining focus with the exact same clipboard URL does not re-open details.
+        clipboard::window_focused();
+        run_until(&app, Duration::from_millis(80), |_| false);
+        assert!(!app.global::<BrowseState>().get_detail_open());
+        assert_eq!(app.get_screen(), Screen::Installed);
+
+        // Deadlocker mod URL resolves off the event loop and opens the mod details.
+        set_clip(Some("https://deadlocker.net/mod/mod_5"));
+        clipboard::window_focused();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            a.global::<BrowseState>().get_detail_open()
+        }));
+        assert_eq!(
+            app.global::<BrowseState>().get_detail().name.as_str(),
+            "Gallery Mod"
+        );
+        click(&app, "Back");
+        assert_eq!(app.get_screen(), Screen::Installed);
+
+        // Same deadlocker URL on next focus is not repeated.
+        clipboard::window_focused();
+        run_until(&app, Duration::from_millis(80), |_| false);
+        assert!(!app.global::<BrowseState>().get_detail_open());
+
+        // DMM 1-click link opens the mod details directly too.
+        set_clip(Some("dlmm:https://gamebanana.com/dl/999,mod,5"));
+        clipboard::window_focused();
+        assert!(run_until(&app, Duration::from_secs(5), |a| {
+            a.global::<BrowseState>().get_detail_open()
+        }));
+        click(&app, "Back");
+        assert_eq!(app.get_screen(), Screen::Installed);
+
+        // An open modal dialog (e.g. Install a mod) is never hijacked by focus detection.
+        app.global::<LocalInstallState>().set_open(true);
+        set_clip(Some("https://gamebanana.com/mods/6"));
+        clipboard::window_focused();
+        run_until(&app, Duration::from_millis(80), |_| false);
+        assert!(!app.global::<BrowseState>().get_detail_open());
+        assert!(app.global::<LocalInstallState>().get_open());
+        app.global::<LocalInstallState>().set_open(false);
     }
 
     #[test]

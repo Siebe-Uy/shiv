@@ -425,6 +425,7 @@ export component ModDetailPage inherits Rectangle {
 
                         VerticalLayout {
                             spacing: Theme.s1;
+                            if BrowseState.detail.version != "": Fact { label: "Version"; value: BrowseState.detail.version; }
                             if BrowseState.detail.downloads != "": Fact { label: "Downloads"; value: BrowseState.detail.downloads; }
                             if BrowseState.detail.likes != "": Fact { label: "Likes"; value: BrowseState.detail.likes; }
                             if BrowseState.detail.added != "": Fact { label: "Added"; value: BrowseState.detail.added; }

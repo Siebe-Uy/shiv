@@ -118,6 +118,7 @@ fn handle(event: &winit::event::WindowEvent) {
         WindowEvent::HoveredFile(_) => installed::drop_hover(true),
         WindowEvent::HoveredFileCancelled => installed::drop_hover(false),
         WindowEvent::DroppedFile(path) => installed::file_dropped(path.clone()),
+        WindowEvent::Focused(true) => crate::clipboard::window_focused(),
         _ => {}
     }
 }

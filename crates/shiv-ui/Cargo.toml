@@ -43,6 +43,14 @@ rfd = { version = "0.18", default-features = false, features = [
     "wayland",
 ] }
 
+# Already pulled in by i-slint-backend-winit; direct handle for focus-driven
+# clipboard URL detection (src/clipboard.rs).
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+arboard = { version = "3.7.0", default-features = false }
+
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+
 # malloc_trim and mallopt: hand freed memory (Performance, Repair, thumbnails) back to the OS.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2.191"

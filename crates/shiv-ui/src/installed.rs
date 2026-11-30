@@ -1740,6 +1740,7 @@ impl Installed {
             likes: SharedString::new(),
             added: SharedString::new(),
             updated: entry.version_label.as_deref().unwrap_or_default().into(),
+            version: SharedString::new(),
             description: description.into(),
             has_link: false,
             nsfw: entry.nsfw.unwrap_or(false),

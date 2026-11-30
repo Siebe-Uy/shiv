@@ -307,6 +307,7 @@ fn detail_info_at(m: &ModDto, now: i64) -> ModDetail {
             .and_then(|u| relative_time(u, now))
             .unwrap_or_default()
             .into(),
+        version: SharedString::default(),
         description: m
             .description
             .as_deref()
@@ -1571,6 +1572,9 @@ pub(crate) fn catalog_submission_map() -> HashMap<String, String> {
 pub(crate) fn show_detail_for_submission(remote_id: &str, audio: bool, from: Screen) -> bool {
     let mut shown = false;
     with_browse(|b| {
+        if !b.gamebanana_enabled.get() {
+            return;
+        }
         let id = b
             .catalog
             .borrow()
@@ -1583,6 +1587,37 @@ pub(crate) fn show_detail_for_submission(remote_id: &str, audio: bool, from: Scr
             shown = b.show_detail_from(&id, from);
         }
     });
+    shown
+}
+
+/// Open the detail page of a loaded custom-registry mod whose published
+/// artifact or release-history URL matches `url`, from screen `from`.
+pub(crate) fn show_detail_for_registry_url(url: &str, from: Screen) -> bool {
+    let target = url.trim();
+    if target.is_empty() {
+        return false;
+    }
+    let matched_id = registry_entries().into_iter().find_map(|(_, entries)| {
+        entries.into_iter().find_map(|entry| {
+            let install = entry.registry?;
+            let listing = &install.listing;
+            let matches_history = listing
+                .release_history_url
+                .as_deref()
+                .is_some_and(|u| u == target);
+            let matches_artifact = listing.release.as_ref().is_some_and(|rel| {
+                rel.artifacts.iter().any(|a| {
+                    a.url == target || a.resolver_url.as_deref().is_some_and(|u| u == target)
+                })
+            });
+            (matches_history || matches_artifact).then_some(entry.id)
+        })
+    });
+    let Some(id) = matched_id else {
+        return false;
+    };
+    let mut shown = false;
+    with_browse(|b| shown = b.show_detail_from(&id, from));
     shown
 }
 
@@ -1624,6 +1659,7 @@ pub(crate) fn is_updating(id: &str) -> bool {
 /// screen reloaded them.
 pub(crate) fn refresh_sources() {
     with_browse(|b| b.refresh());
+    crate::clipboard::on_catalog_loaded();
 }
 
 /// Cancel a running install (from the Downloads screen).
@@ -2087,6 +2123,7 @@ impl Browse {
             s.set_load_state(LoadState::Ready);
         });
         self.refresh();
+        crate::clipboard::on_catalog_loaded();
         #[cfg(any(debug_assertions, feature = "dev-probe"))]
         dev_probe::catalog_loaded();
     }
@@ -2826,6 +2863,12 @@ impl Browse {
             likes: SharedString::new(),
             added: SharedString::new(),
             updated: entry.updated.clone(),
+            version: listing
+                .release
+                .as_ref()
+                .and_then(|r| r.version.as_deref())
+                .unwrap_or_default()
+                .into(),
             description: listing
                 .description
                 .as_deref()
@@ -2899,11 +2942,27 @@ impl Browse {
         if self.entry_for(id).is_none() {
             return false;
         }
+        let already_open = self.weak.upgrade().is_some_and(|app| {
+            let state = app.global::<BrowseState>();
+            state.get_detail_open() && state.get_detail().id.as_str() == id
+        });
+        if already_open {
+            if let Some(app) = self.weak.upgrade() {
+                app.set_screen(Screen::Browse);
+            }
+            return true;
+        }
+        let keep_return = self.weak.upgrade().is_some_and(|app| {
+            let state = app.global::<BrowseState>();
+            from == Screen::Browse && state.get_detail_open() && state.get_has_return_screen()
+        });
         self.open_detail(id);
         if let Some(app) = self.weak.upgrade() {
             let state = app.global::<BrowseState>();
-            state.set_return_screen(from);
-            state.set_has_return_screen(true);
+            if !keep_return {
+                state.set_return_screen(from);
+                state.set_has_return_screen(true);
+            }
             app.set_screen(Screen::Browse);
         }
         true

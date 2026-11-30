@@ -41,6 +41,47 @@ pub(crate) enum LinkTarget {
     },
 }
 
+/// What a clipboard snapshot names when Shiv regains focus. Unlike the
+/// manual install dialog, arbitrary URLs and plain text are ignored; only
+/// supported mod page URLs, 1-click install links carrying a submission id,
+/// and web URLs that may match a loaded custom source are returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClipboardTarget {
+    GameBananaPage { audio: bool, remote_id: String },
+    DeadlockerPage { slug: String },
+    RegistryUrl { url: String },
+}
+
+/// Hard byte cap on clipboard strings inspected for URLs.
+pub(crate) const MAX_CLIPBOARD_BYTES: usize = 2048;
+
+/// Classify clipboard text for automatic mod-detail opening. Returns `None`
+/// for empty, oversized, multiline, plain-text, or refused clipboard content.
+pub(crate) fn classify_clipboard(text: &str) -> Option<ClipboardTarget> {
+    let t = text.trim();
+    if t.is_empty()
+        || t.len() > MAX_CLIPBOARD_BYTES
+        || t.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    match classify(t).ok()?? {
+        LinkTarget::GameBananaPage { audio, remote_id } => {
+            Some(ClipboardTarget::GameBananaPage { audio, remote_id })
+        }
+        LinkTarget::DeadlockerPage { slug } => Some(ClipboardTarget::DeadlockerPage { slug }),
+        LinkTarget::ManagerInstall {
+            audio,
+            mod_id: Some(remote_id),
+            ..
+        } => Some(ClipboardTarget::GameBananaPage { audio, remote_id }),
+        LinkTarget::Download { url } if shiv_api::is_https_or_loopback(&url) => {
+            Some(ClipboardTarget::RegistryUrl { url })
+        }
+        LinkTarget::ManagerInstall { mod_id: None, .. } | LinkTarget::Download { .. } => None,
+    }
+}
+
 /// What the pasted text names. `Ok(None)` is a local path; `Err` is a link
 /// Shiv refuses, carrying the message the dialog shows.
 pub(crate) fn classify(text: &str) -> Result<Option<LinkTarget>, String> {
@@ -430,6 +471,67 @@ mod tests {
             assert!(
                 matches!(gamebanana_submission(refused), Err(refusal) if refusal.contains("not a mod")),
                 "{refused:?} passed as a submission"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_clipboard_recognizes_supported_mod_urls_and_ignores_plain_text() {
+        assert_eq!(
+            classify_clipboard("  https://gamebanana.com/mods/723598  "),
+            Some(ClipboardTarget::GameBananaPage {
+                audio: false,
+                remote_id: "723598".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("https://www.gamebanana.com/sounds/95493"),
+            Some(ClipboardTarget::GameBananaPage {
+                audio: true,
+                remote_id: "95493".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("https://deadlocker.net/mod/mod_1770149787580"),
+            Some(ClipboardTarget::DeadlockerPage {
+                slug: "mod_1770149787580".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("dlmm:https://gamebanana.com/dl/9,mod,723598"),
+            Some(ClipboardTarget::GameBananaPage {
+                audio: false,
+                remote_id: "723598".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("https://mods.example.org/files/haze.vpk"),
+            Some(ClipboardTarget::RegistryUrl {
+                url: "https://mods.example.org/files/haze.vpk".into(),
+            })
+        );
+
+        let oversized = format!(
+            "https://gamebanana.com/mods/{}",
+            "1".repeat(MAX_CLIPBOARD_BYTES)
+        );
+        for ignored in [
+            "",
+            "   ",
+            "just some plain text",
+            "/home/kai/mod.vpk",
+            "https://gamebanana.com/mods/1\nhttps://gamebanana.com/mods/2",
+            "https://gamebanana.com/tools/22583",
+            "https://deadlocker.net/character/haze",
+            "grimoire:https://files.gamebanana.com/x.zip",
+            "dlmm:https://evil.com/x,mod,1",
+            "http://mods.example.org/files/haze.vpk",
+            oversized.as_str(),
+        ] {
+            assert_eq!(
+                classify_clipboard(ignored),
+                None,
+                "expected ignored clipboard text: {ignored:?}"
             );
         }
     }
