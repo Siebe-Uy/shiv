@@ -327,6 +327,8 @@ export component ModDetailPage inherits Rectangle {
                             color: Theme.text-muted;
                             font-size: Theme.text-md;
                             vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
                         }
                     }
                 }
@@ -522,6 +524,8 @@ export component ModDetailPage inherits Rectangle {
                                 color: Theme.text-muted;
                                 font-size: Theme.text-md;
                                 vertical-alignment: center;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
                             }
                             Button {
                                 text: "Retry";

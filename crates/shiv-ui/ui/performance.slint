@@ -645,6 +645,7 @@ component ValueField inherits Rectangle {
         spacing: Theme.s1;
         Rectangle {
             horizontal-stretch: 1;
+            min-width: 0px;
             height: Theme.control-h;
             border-radius: Theme.radius;
             border-width: 1px;
@@ -728,6 +729,7 @@ component EditorPanel inherits Rectangle {
             text: root.e.current;
             color: Theme.text-muted;
             font-size: Theme.text-sm;
+            wrap: word-wrap;
         }
 
         Rectangle { height: Theme.s1; }
@@ -1198,6 +1200,7 @@ component PerfShell inherits Rectangle {
                     text: PerfState.list-note;
                     color: Theme.text-muted;
                     font-size: Theme.text-sm;
+                    overflow: elide;
                 }
                 Rectangle {
                     vertical-stretch: 1;

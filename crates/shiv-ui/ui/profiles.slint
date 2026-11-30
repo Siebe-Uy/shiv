@@ -121,6 +121,7 @@ component ProfileRowView inherits Rectangle {
                 text: root.item.detail;
                 color: Theme.text-muted;
                 font-size: Theme.text-md;
+                overflow: elide;
             }
         }
 
@@ -256,6 +257,7 @@ export component ProfilesPage inherits Rectangle {
                     color: Theme.text;
                     font-size: Theme.text-md;
                     vertical-alignment: center;
+                    wrap: word-wrap;
                 }
             }
         }

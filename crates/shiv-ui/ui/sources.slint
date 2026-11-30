@@ -183,6 +183,7 @@ export component SourcesPage inherits Rectangle {
                     color: Theme.text;
                     font-size: Theme.text-lg;
                     font-weight: 600;
+                    wrap: word-wrap;
                 }
                 Text {
                     text: "Shiv will browse and install this source's mods. It can only download from " + SourcesState.review-origin + ", the origin the descriptor declares.";
@@ -214,6 +215,8 @@ export component SourcesPage inherits Rectangle {
                 color: Theme.text-muted;
                 font-size: Theme.text-sm;
                 vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
             }
             TextButton {
                 text: "Mod sources guide";

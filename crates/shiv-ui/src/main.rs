@@ -3451,10 +3451,49 @@ mod tests {
         assert_eq!(v.pip_gap, 6.0);
         assert_eq!(v.gap_px, 23.0, "preview gap: 11 + 2 per step above 0");
         assert_eq!(gap.accessible_value().as_deref(), Some("6"));
+        let commands = state.get_commands();
+        assert!(commands.contains("citadel_crosshair_pip_gap 6;"));
         assert!(
-            state
-                .get_commands()
-                .contains("citadel_crosshair_pip_gap 6;")
+            !commands.contains('\n'),
+            "commands string must stay unwrapped for copying: {commands}"
+        );
+        run_until(&app, Duration::from_millis(50), |_| false);
+        let win_w = app.window().size().width as f32 / app.window().scale_factor();
+        assert!(
+            win_w <= 1280.0,
+            "Crosshair page should fit at a normal window width, got {win_w}"
+        );
+        let cmd_box = ElementHandle::find_by_element_id(&app, "CrosshairPage::commands-box")
+            .next()
+            .expect("CrosshairPage::commands-box");
+        let cmd_input = ElementHandle::find_by_element_id(&app, "CrosshairPage::commands-input")
+            .next()
+            .expect("CrosshairPage::commands-input");
+        assert!(
+            cmd_box.absolute_position().x + cmd_box.size().width <= win_w + 1.0,
+            "commands box overflowed window width: pos={:?} size={:?} win_w={win_w}",
+            cmd_box.absolute_position(),
+            cmd_box.size(),
+        );
+        assert!(
+            cmd_input.size().height > 24.0,
+            "expected wrapped multi-line commands input, got height={}",
+            cmd_input.size().height,
+        );
+        let copy_btn = ElementHandle::find_by_accessible_label(&app, "Copy")
+            .next()
+            .expect("Copy button");
+        assert!(
+            copy_btn.absolute_position().x + copy_btn.size().width <= win_w + 1.0,
+            "Copy button clipped outside window: pos={:?} size={:?} win_w={win_w}",
+            copy_btn.absolute_position(),
+            copy_btn.size(),
+        );
+        copy_btn.invoke_accessible_default_action();
+        assert!(
+            ElementHandle::find_by_accessible_label(&app, "Copied")
+                .next()
+                .is_some()
         );
         assert_eq!(state.get_status().as_str(), "Changes not applied yet");
         eprintln!(

@@ -253,6 +253,7 @@ export component CrosshairPage inherits Rectangle {
             VerticalLayout {
                 spacing: 2px;
                 horizontal-stretch: 1;
+                min-width: 0px;
                 Text {
                     text: "Crosshair";
                     color: Theme.text;
@@ -380,6 +381,7 @@ export component CrosshairPage inherits Rectangle {
 
             VerticalLayout {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 spacing: Theme.s1;
 
                 Rectangle {
@@ -428,36 +430,43 @@ export component CrosshairPage inherits Rectangle {
                     }
                 }
 
-                Rectangle {
-                    height: Theme.control-h;
+                commands-box := Rectangle {
+                    min-width: 0px;
                     border-radius: Theme.radius;
                     border-width: 1px;
                     border-color: Theme.border;
                     background: Theme.raised;
+                    clip: true;
 
                     HorizontalLayout {
                         padding-left: Theme.s2;
                         padding-right: 4px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
                         spacing: Theme.s1;
                         commands-input := TextInput {
                             read-only: true;
-                            single-line: true;
+                            single-line: false;
+                            wrap: word-wrap;
+                            min-width: 0px;
                             text: CrosshairState.commands;
                             color: Theme.text-muted;
                             font-size: Theme.text-sm;
-                            vertical-alignment: center;
                             horizontal-stretch: 1;
                             selection-background-color: Theme.accent.with-alpha(0.35);
                             selection-foreground-color: Theme.text;
                             accessible-label: "Crosshair console commands";
                         }
-                        TextButton {
-                            text: root.copied-commands == CrosshairState.commands && CrosshairState.commands != ""
-                                ? "Copied" : "Copy";
-                            clicked => {
-                                commands-input.select-all();
-                                commands-input.copy();
-                                root.copied-commands = CrosshairState.commands;
+                        VerticalLayout {
+                            alignment: start;
+                            TextButton {
+                                text: root.copied-commands == CrosshairState.commands && CrosshairState.commands != ""
+                                    ? "Copied" : "Copy";
+                                clicked => {
+                                    commands-input.select-all();
+                                    commands-input.copy();
+                                    root.copied-commands = CrosshairState.commands;
+                                }
                             }
                         }
                     }
