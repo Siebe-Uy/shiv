@@ -44,6 +44,8 @@ export global CrosshairState {
     in property <string> account-label;
     // True when `crosshair_themed` is currently enabled in Steam settings.
     in property <bool> themed-warning: false;
+    // True when CompLock HUD++ is installed and enabled.
+    in property <bool> hud-installed: false;
     // Preview backdrop toggle, persisted across tab switches.
     in-out property <bool> light-backdrop: false;
     // Outcome of the last apply; "" when none.
@@ -312,6 +314,24 @@ export component CrosshairPage inherits Rectangle {
                 padding-right: Theme.s2;
                 Text {
                     text: "Themed Crosshair is currently enabled in your Steam settings. Apply crosshair to turn it off so your custom crosshair shows in game.";
+                    color: Theme.text;
+                    font-size: Theme.text-md;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if CrosshairState.hud-installed: Rectangle {
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.accent;
+            background: Theme.raised;
+            HorizontalLayout {
+                padding: Theme.s1;
+                padding-left: Theme.s2;
+                padding-right: Theme.s2;
+                Text {
+                    text: "HUD++ is installed. Disable the custom crosshair in the CompLock / HUD++ settings in game, otherwise the crosshair configured here will not be visible.";
                     color: Theme.text;
                     font-size: Theme.text-md;
                     wrap: word-wrap;

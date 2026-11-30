@@ -3390,6 +3390,47 @@ mod tests {
             Some(CrosshairConfig::default())
         );
 
+        // HUD++ detection (#102): installing complock-hud shows the CompLock
+        // crosshair hint, and disabling it hides the hint again.
+        assert!(!state.get_hud_installed());
+        std::fs::create_dir_all(&paths.addons).expect("addons");
+        let hud_vpk = paths.addons.join("pak01_dir.vpk");
+        std::fs::write(&hud_vpk, b"vpk").expect("write hud vpk");
+        shiv_core::sidecar::write(
+            &paths.addons,
+            &shiv_core::sidecar::Sidecar {
+                mod_id: "complock-hud".into(),
+                name: "CompLock HUD++".into(),
+                version: None,
+                version_label: None,
+                thumbnail_url: None,
+                vpks: vec!["pak01_dir.vpk".into()],
+                nsfw: None,
+                hero: None,
+                category: None,
+                notes: None,
+                source: None,
+                stamps: None,
+                unverified: None,
+            },
+        )
+        .expect("write hud sidecar");
+        state.invoke_shown();
+        assert!(run_until(&app, Duration::from_secs(20), idle));
+        assert!(state.get_hud_installed());
+        assert!(
+            ElementHandle::find_by_accessible_label(
+                &app,
+                "HUD++ is installed. Disable the custom crosshair in the CompLock / HUD++ settings in game, otherwise the crosshair configured here will not be visible."
+            )
+            .next()
+            .is_some()
+        );
+        std::fs::rename(&hud_vpk, paths.addons.join("pak01_dir.vpk.disabled")).expect("disable");
+        state.invoke_shown();
+        assert!(run_until(&app, Duration::from_secs(20), idle));
+        assert!(!state.get_hud_installed());
+
         // No Steam: reading and applying both say so; editing still works.
         no_steam.store(true, Ordering::Relaxed);
         state.invoke_shown();

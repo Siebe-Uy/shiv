@@ -1889,6 +1889,26 @@ pub struct VpkInspection {
     pub builder_pak: Option<BuilderPak>,
 }
 
+/// True when an enabled CompLock HUD++ pak is present in `addons`
+/// (either managed by Shiv as `complock-hud` or detected via VPK `addoninfo`).
+#[must_use]
+pub fn hud_installed(addons: &std::path::Path) -> bool {
+    let hud_mod_id = format!("{MOD_PREFIX}{HUD_ID}");
+    crate::sidecar::group(addons).into_iter().any(|m| {
+        if !m.vpks.iter().any(|v| v.enabled) {
+            return false;
+        }
+        if m.sidecar.as_ref().is_some_and(|s| s.mod_id == hud_mod_id) {
+            return true;
+        }
+        m.vpks.iter().filter(|v| v.enabled).any(|v| {
+            inspect_vpk(&v.file, m.sidecar.as_ref())
+                .identity
+                .is_some_and(|id| id.title.to_ascii_lowercase().contains("hud++"))
+        })
+    })
+}
+
 /// Inspect a dir VPK once for both CompLock identity (`addoninfo.txt`) and
 /// HP Bars / Hitsound builder signatures.
 #[must_use]
@@ -2624,5 +2644,74 @@ mod tests {
             inspected.builder_pak,
             Some(BuilderPak::HpBars { custom: false })
         );
+    }
+
+    #[test]
+    fn hud_installed_detects_enabled_managed_or_unmanaged_hudpp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let addons = dir.path().join("addons");
+        assert!(!hud_installed(&addons));
+        std::fs::create_dir_all(&addons).expect("addons");
+        assert!(!hud_installed(&addons));
+
+        let unrelated = addons.join("pak02_dir.vpk");
+        std::fs::write(
+            &unrelated,
+            test_vpk_v1(&[(
+                "txt",
+                " ",
+                "addoninfo",
+                b"\"AddonInfo\" { \"addontitle\" \"Other Mod\" }",
+            )]),
+        )
+        .expect("write unrelated");
+        assert!(!hud_installed(&addons));
+
+        // Managed complock-hud sidecar with enabled VPK -> detected.
+        let managed_vpk = addons.join("pak01_dir.vpk");
+        std::fs::write(&managed_vpk, b"vpk").expect("write managed vpk");
+        crate::sidecar::write(
+            &addons,
+            &crate::sidecar::Sidecar {
+                mod_id: "complock-hud".into(),
+                name: "CompLock HUD++".into(),
+                version: None,
+                version_label: None,
+                thumbnail_url: None,
+                vpks: vec!["pak01_dir.vpk".into()],
+                nsfw: None,
+                hero: None,
+                category: None,
+                notes: None,
+                source: None,
+                stamps: None,
+                unverified: None,
+            },
+        )
+        .expect("write sidecar");
+        assert!(hud_installed(&addons));
+
+        // Disabling the managed VPK clears detection.
+        let disabled_managed = addons.join("pak01_dir.vpk.disabled");
+        std::fs::rename(&managed_vpk, &disabled_managed).expect("disable managed");
+        assert!(!hud_installed(&addons));
+        std::fs::remove_file(&disabled_managed).expect("remove disabled");
+        std::fs::remove_file(addons.join(".shiv/complock-hud.json")).expect("remove sidecar");
+
+        // Unmanaged VPK with HUD++ addoninfo -> detected while enabled.
+        let unmanaged_hud = addons.join("pak03_dir.vpk");
+        std::fs::write(
+            &unmanaged_hud,
+            test_vpk_v1(&[(
+                "txt",
+                " ",
+                "addoninfo",
+                b"\"AddonInfo\"\n{\n\t\"addontitle\"\t\"HUD++ - HoppCX, jcStani\"\n\t\"addonauthor\"\t\"HoppCX, jcStani\"\n}\n",
+            )]),
+        )
+        .expect("write hud");
+        assert!(hud_installed(&addons));
+        std::fs::rename(&unmanaged_hud, addons.join("pak03_dir.vpk.disabled")).expect("disable");
+        assert!(!hud_installed(&addons));
     }
 }

@@ -186,6 +186,7 @@ pub(crate) fn error_text(e: &CrosshairError) -> String {
 struct LoadedState {
     config: Option<CrosshairConfig>,
     themed_enabled: bool,
+    hud_installed: bool,
     account_label: String,
     running: bool,
 }
@@ -205,12 +206,14 @@ fn account_label_from(user_dir: &std::path::Path) -> String {
 fn load(deps: &Deps) -> Loaded {
     let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     let running = (deps.running)();
+    let hud_installed = shiv_core::complock::hud_installed(&paths.addons);
     let user_dir = (deps.user_dir)().map_err(|e| error_text(&e))?;
     let account_label = account_label_from(&user_dir);
     crosshair::load_state(&paths, &user_dir)
         .map(|s| LoadedState {
             config: s.config,
             themed_enabled: s.themed_enabled,
+            hud_installed,
             account_label,
             running,
         })
@@ -374,6 +377,7 @@ impl Crosshair {
                 self.with_state(|s| {
                     s.set_game_running(state.running);
                     s.set_themed_warning(state.themed_enabled);
+                    s.set_hud_installed(state.hud_installed);
                     s.set_account_label(state.account_label.into());
                 });
                 // Keep what the user is editing: only an untouched screen
@@ -394,6 +398,7 @@ impl Crosshair {
                 self.origin.set(Origin::Unknown);
                 self.with_state(|s| {
                     s.set_themed_warning(false);
+                    s.set_hud_installed(false);
                     s.set_account_label(slint::SharedString::new());
                 });
                 self.show_result("Couldn't read your crosshair settings", &text, true);
