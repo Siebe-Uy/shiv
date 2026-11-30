@@ -608,8 +608,8 @@ mod tests {
         assert!(
             ElementHandle::find_by_accessible_label(&app, &format!("Shiv version {expected_ver}"))
                 .next()
-                .is_some(),
-            "version label in bottom-left sidebar"
+                .is_none(),
+            "version label is omitted from sidebar chrome and shown in Settings instead"
         );
 
         let failed = |a: &App| a.global::<BrowseState>().get_load_state() == LoadState::Failed;
@@ -6514,6 +6514,8 @@ mod tests {
         let detected_for_dep = detected_root.clone();
 
         let app = App::new().expect("app");
+        let expected_ver = format!("v{}", env!("CARGO_PKG_VERSION"));
+        app.set_app_version(expected_ver.as_str().into());
         app.window()
             .set_size(slint::LogicalSize::new(1120.0, 760.0));
         settings::attach_with(
@@ -6540,6 +6542,12 @@ mod tests {
             },
         );
         app.show().expect("show");
+        assert!(
+            ElementHandle::find_by_accessible_label(&app, &format!("Shiv version {expected_ver}"))
+                .next()
+                .is_none(),
+            "version label hidden outside Settings"
+        );
 
         assert!(run_until(&app, Duration::from_secs(5), |a| {
             let s = a.global::<SettingsState>();
@@ -6730,10 +6738,16 @@ mod tests {
             check_discover.load(std::sync::atomic::Ordering::SeqCst) > before_detect
         }));
 
-        // Updates card lives in Settings and lets users disable automatic startup checks.
+        // Updates card lives in Settings, displays Shiv's version, and lets users toggle auto checks.
         assert!(st.get_auto_check_updates());
         assert!(
             scroll_to_button(&app, "SettingsPage::general-scroll", "Check for updates").is_valid()
+        );
+        assert!(
+            ElementHandle::find_by_accessible_label(&app, &format!("Shiv version {expected_ver}"))
+                .next()
+                .is_some(),
+            "version label in Settings Updates card"
         );
         scroll_switch("Check for Shiv updates automatically").invoke_accessible_default_action();
         let check_updates_off = settings_path.clone();

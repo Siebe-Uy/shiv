@@ -210,25 +210,13 @@ export component App inherits Window {
                     spacing: Theme.s2;
                     alignment: stretch;
 
-                    HorizontalLayout {
-                        spacing: Theme.s1;
-                        alignment: start;
-                        Image {
-                            y: (parent.height - self.height) / 2;
-                            width: 72px;
-                            height: 28px;
-                            source: @image-url("assets/shiv-wordmark.svg");
-                            image-fit: contain;
-                            horizontal-alignment: left;
-                        }
-                        if root.app-version != "": Text {
-                            text: root.app-version;
-                            color: Theme.text-faint;
-                            font-size: Theme.text-sm;
-                            vertical-alignment: center;
-                            accessible-role: text;
-                            accessible-label: "Shiv version " + root.app-version;
-                        }
+                    Image {
+                        y: (parent.height - self.height) / 2;
+                        width: 72px;
+                        height: 28px;
+                        source: @image-url("assets/shiv-wordmark.svg");
+                        image-fit: contain;
+                        horizontal-alignment: left;
                     }
 
                     if ProfilesState.set-up: Dropdown {
@@ -374,17 +362,6 @@ export component App inherits Window {
                             source: @image-url("assets/shiv-wordmark.svg");
                             image-fit: contain;
                             horizontal-alignment: left;
-                        }
-
-                        if root.app-version != "": Text {
-                            x: parent.width - Theme.s2 - self.width;
-                            y: (parent.height - self.height) / 2 + 4px;
-                            text: root.app-version;
-                            color: Theme.text-faint;
-                            font-size: Theme.text-sm;
-                            horizontal-alignment: right;
-                            accessible-role: text;
-                            accessible-label: "Shiv version " + root.app-version;
                         }
                     }
 
@@ -557,6 +534,7 @@ export component App inherits Window {
                 if root.screen == Screen.settings: SettingsPage {
                     width: parent.width;
                     height: parent.height;
+                    app-version: root.app-version;
                 }
             }
         }

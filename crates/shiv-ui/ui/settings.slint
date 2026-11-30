@@ -250,6 +250,7 @@ component TrackerToggleRow inherits HorizontalLayout {
 }
 
 export component SettingsPage inherits Rectangle {
+    in property <string> app-version;
     background: Theme.bg;
 
     VerticalLayout {
@@ -412,11 +413,23 @@ export component SettingsPage inherits Rectangle {
                     VerticalLayout {
                         padding: Theme.s2;
                         spacing: Theme.s1;
-                        Text {
-                            text: "Updates";
-                            color: Theme.text;
-                            font-size: Theme.text-lg;
-                            font-weight: 600;
+                        HorizontalLayout {
+                            spacing: Theme.s1;
+                            Text {
+                                text: "Updates";
+                                color: Theme.text;
+                                font-size: Theme.text-lg;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                            }
+                            if root.app-version != "": Text {
+                                text: root.app-version;
+                                color: Theme.text-muted;
+                                font-size: Theme.text-sm;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                                accessible-label: "Shiv version " + root.app-version;
+                            }
                         }
                         VisibilityRow {
                             label: "Check for Shiv updates automatically";
