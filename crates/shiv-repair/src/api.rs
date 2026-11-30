@@ -30,7 +30,7 @@ use crate::localization_overlay::vdata_compatibility::{
 };
 use crate::localization_overlay::{
     self, GameIndex, LocalizationModInput, LocalizationOverlayAnalysis,
-    LocalizationOverlayApplyResult, LocalizationOverlayPlan, OVERLAY_VPK_NAME,
+    LocalizationOverlayApplyResult, LocalizationOverlayPlan, OVERLAY_VPK_NAME, StandaloneMod,
 };
 use crate::mod_health::{
     self, CompatibilityChoice, FixModsStatus, ModFindings, ModHealthSource, ModHealthStatus,
@@ -52,7 +52,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 /// Increment when repair rules or output change, so packages count as stale.
@@ -699,23 +699,135 @@ fn review_notes(analysis: &LocalizationOverlayAnalysis) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // analyze / apply
 
-fn check_mod(
+const MAX_ANALYSIS_WORKERS: usize = 2;
+
+enum ObservedMod {
+    Uncovered,
+    Standalone(ModId, StandaloneMod),
+}
+
+fn observe_mod(
     game: &Arc<GameIndex>,
     m: &Installed,
     observed: &mut VdataHistoryIndex,
     version: Option<u32>,
     recorded: &mut BTreeSet<String>,
-) -> Result<(ModFindings, Vec<String>), RepairError> {
+) -> Result<ObservedMod, RepairError> {
     let input = m.input();
     if !localization_overlay::has_checkable_resources(&input)? {
-        return Ok((ModFindings::uncovered(), Vec::new()));
+        return Ok(ObservedMod::Uncovered);
     }
-    let (plan, _) =
-        LocalizationOverlayPlan::build_standalone(game, input, observed, version, recorded)?;
-    Ok((
-        ModFindings::from_analysis(&plan.analysis, &m.id, true),
-        changes(&plan.analysis, &m.id),
-    ))
+    let (standalone, _) = StandaloneMod::observe(game, input, observed, version, recorded)?;
+    Ok(ObservedMod::Standalone(m.id.clone(), standalone))
+}
+
+type ModCheckOutcome = Result<(ModFindings, Vec<String>), RepairError>;
+
+fn analyse_observed(
+    item: Result<ObservedMod, RepairError>,
+    observed: &VdataHistoryIndex,
+) -> ModCheckOutcome {
+    match item? {
+        ObservedMod::Uncovered => Ok((ModFindings::uncovered(), Vec::new())),
+        ObservedMod::Standalone(id, standalone) => {
+            let plan = standalone.analyse(observed)?;
+            Ok((
+                ModFindings::from_analysis(&plan.analysis, &id, true),
+                changes(&plan.analysis, &id),
+            ))
+        }
+    }
+}
+
+fn analyse_queue(
+    queue: &Mutex<std::iter::Enumerate<std::vec::IntoIter<Result<ObservedMod, RepairError>>>>,
+    observed: &VdataHistoryIndex,
+    mut emit: impl FnMut(usize, ModCheckOutcome) -> bool,
+) {
+    loop {
+        let next = queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next();
+        let Some((index, item)) = next else {
+            break;
+        };
+        if !emit(index, analyse_observed(item, observed)) {
+            break;
+        }
+    }
+}
+
+fn analyse_mods(
+    observing: Vec<Result<ObservedMod, RepairError>>,
+    observed: &VdataHistoryIndex,
+) -> Vec<ModCheckOutcome> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(MAX_ANALYSIS_WORKERS);
+    analyse_on(workers, observing, observed)
+}
+
+fn analyse_on(
+    workers: usize,
+    observing: Vec<Result<ObservedMod, RepairError>>,
+    observed: &VdataHistoryIndex,
+) -> Vec<ModCheckOutcome> {
+    let count = observing.len();
+    if workers <= 1 || count <= 1 {
+        return observing
+            .into_iter()
+            .map(|item| analyse_observed(item, observed))
+            .collect();
+    }
+    let queue = Mutex::new(observing.into_iter().enumerate());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut slots: Vec<Option<ModCheckOutcome>> =
+        std::iter::repeat_with(|| None).take(count).collect();
+    std::thread::scope(|scope| {
+        let mut started = 0usize;
+        for _ in 0..workers.min(count) {
+            let sender = sender.clone();
+            let queue = &queue;
+            let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
+                analyse_queue(queue, observed, |index, outcome| {
+                    sender.send((index, outcome)).is_ok()
+                });
+            });
+            match worker {
+                Ok(_) => started += 1,
+                Err(error) => {
+                    log::warn!("Could not start a repair analysis worker: {error}");
+                    break;
+                }
+            }
+        }
+        drop(sender);
+        if started == 0 {
+            analyse_queue(&queue, observed, |index, outcome| {
+                if let Some(slot) = slots.get_mut(index) {
+                    *slot = Some(outcome);
+                }
+                true
+            });
+        } else {
+            for (index, outcome) in receiver {
+                if let Some(slot) = slots.get_mut(index) {
+                    *slot = Some(outcome);
+                }
+            }
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.unwrap_or_else(|| {
+                Err(RepairError::InvalidInput(
+                    "repair analysis worker stopped before reporting a result".into(),
+                ))
+            })
+        })
+        .collect()
 }
 
 /// Checks every installed mod, enabled or not, on its own against the
@@ -785,10 +897,16 @@ fn analyze_installed(
     // Decoded once for all mods here and freed when the check returns.
     let _embedded = VdataHistoryIndex::embedded();
     let mut recorded = BTreeSet::new();
+    // Learn every mod's game tables sequentially before parallel analyses borrow `observed`.
+    let observing: Vec<_> = installed
+        .iter()
+        .map(|m| observe_mod(&game, m, &mut observed, version, &mut recorded))
+        .collect();
+    let outcomes = analyse_mods(observing, &observed);
     let checked_at = rfc3339_utc_now();
     let mut out = Vec::with_capacity(installed.len());
-    for m in installed {
-        match check_mod(&game, m, &mut observed, version, &mut recorded) {
+    for (m, outcome) in installed.iter().zip(outcomes) {
+        match outcome {
             Ok((findings, changes)) => {
                 let choice = if applied.contains(&m.id) {
                     CompatibilityChoice::Enabled
@@ -2178,5 +2296,47 @@ mod tests {
         assert!(report_after.can_undo);
         assert!(report_after.has_package);
         assert_eq!(only(&report_after.mods).status, RepairStatus::Fixed);
+    }
+
+    #[test]
+    fn parallel_analysis_matches_sequential_order_and_results() {
+        let fx = fixture();
+        let game = Arc::new(GameIndex::open(&citadel(&fx.paths)).unwrap());
+        let mods = installed(&fx.paths.addons).unwrap();
+        assert_eq!(mods.len(), 1);
+
+        let build_batch = || {
+            let mut observed = VdataHistoryIndex::default();
+            let mut recorded = BTreeSet::new();
+            let first = observe_mod(&game, &mods[0], &mut observed, Some(100), &mut recorded);
+            let second = Ok(ObservedMod::Uncovered);
+            let third = Err(RepairError::InvalidInput("synthetic error".into()));
+            let fourth = observe_mod(&game, &mods[0], &mut observed, Some(100), &mut recorded);
+            (vec![first, second, third, fourth], observed)
+        };
+
+        let summarize =
+            |outcomes: Vec<ModCheckOutcome>| -> Vec<Result<(ModFindings, Vec<String>), String>> {
+                outcomes
+                    .into_iter()
+                    .map(|r| r.map_err(|e| e.to_string()))
+                    .collect()
+            };
+
+        let (batch_seq, obs_seq) = build_batch();
+        let seq = summarize(analyse_on(1, batch_seq, &obs_seq));
+
+        let (batch_par, obs_par) = build_batch();
+        let par = summarize(analyse_on(2, batch_par, &obs_par));
+
+        let (batch_zero, obs_zero) = build_batch();
+        let zero = summarize(analyse_on(0, batch_zero, &obs_zero));
+
+        assert_eq!(par, seq);
+        assert_eq!(zero, seq);
+        assert!(matches!(&par[0], Ok((_, ch)) if !ch.is_empty()));
+        assert!(matches!(&par[1], Ok((f, ch)) if *f == ModFindings::uncovered() && ch.is_empty()));
+        assert!(matches!(&par[2], Err(msg) if msg.contains("synthetic error")));
+        assert!(matches!(&par[3], Ok((_, ch)) if !ch.is_empty()));
     }
 }
