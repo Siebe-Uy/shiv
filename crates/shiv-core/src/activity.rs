@@ -63,6 +63,13 @@ pub struct ActivityEntry {
     pub to_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Logical target identifier (mod id, `"gameinfo.gi"`, `"repair"`) used to
+    /// mark older entries superseded when a later action replaces the same target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Folder path associated with this action (clickable in Activity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// Current Unix timestamp in seconds.
@@ -88,6 +95,45 @@ pub fn format_relative(timestamp: u64, now: u64) -> String {
         format!("{}h ago", elapsed / 3600)
     } else {
         format!("{}d ago", elapsed / 86_400)
+    }
+}
+
+/// Format an entry's Unix timestamp with explicit UTC date/time and relative age.
+#[must_use]
+pub fn format_timestamp(timestamp: u64, now: u64) -> String {
+    if timestamp == 0 {
+        return String::new();
+    }
+    let dt = crate::timestamp::display_utc(timestamp);
+    let rel = format_relative(timestamp, now);
+    if rel.is_empty() {
+        dt
+    } else {
+        format!("{dt} \u{b7} {rel}")
+    }
+}
+
+/// Canonical superseding key for an Activity item. Failed and cancelled entries
+/// never supersede earlier entries and are never marked superseded.
+#[must_use]
+pub fn superseding_key(kind: ActivityKind, target: Option<&str>, title: &str) -> Option<String> {
+    let key = |prefix: &str, default: &str| {
+        let raw = target
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default);
+        format!("{prefix}:{}", raw.to_ascii_lowercase())
+    };
+    match kind {
+        ActivityKind::Failed | ActivityKind::Cancelled => None,
+        ActivityKind::SettingsApplied => Some(key("settings", "gameinfo.gi")),
+        ActivityKind::Repaired => Some(key("repair", "repair")),
+        ActivityKind::Installed
+        | ActivityKind::Updated
+        | ActivityKind::Replaced
+        | ActivityKind::Removed
+        | ActivityKind::Reset
+        | ActivityKind::Restored => Some(key("mod", title)),
     }
 }
 
@@ -143,6 +189,8 @@ mod tests {
             from_version: (i == 0).then(|| "1.0.0".to_owned()),
             to_version: (i == 0).then(|| "1.1.0".to_owned()),
             source: Some("Registry".to_owned()),
+            target: Some(format!("mod-{i}")),
+            folder: None,
         }
     }
 
@@ -178,5 +226,41 @@ mod tests {
         assert_eq!(format_relative(base - 120, base), "2m ago");
         assert_eq!(format_relative(base - 7200, base), "2h ago");
         assert_eq!(format_relative(base - 172_800, base), "2d ago");
+        assert_eq!(format_timestamp(0, base), "");
+        let ts = format_timestamp(base, base);
+        assert!(
+            ts.contains("2023-11-14") && ts.contains("UTC") && ts.contains("Just now"),
+            "{ts}"
+        );
+    }
+
+    #[test]
+    fn legacy_json_without_target_or_folder_deserializes_and_supersedes() {
+        let legacy = r#"[{
+            "id": "act-1",
+            "timestamp": 1700000000,
+            "kind": "installed",
+            "title": "Cool Mod",
+            "detail": "Installed"
+        }]"#;
+        let entries: Vec<ActivityEntry> = serde_json::from_str(legacy).unwrap();
+        assert_eq!(entries[0].target, None);
+        assert_eq!(entries[0].folder, None);
+        assert_eq!(
+            superseding_key(ActivityKind::Installed, None, "Cool Mod"),
+            Some("mod:cool mod".to_owned())
+        );
+        assert_eq!(
+            superseding_key(ActivityKind::Replaced, Some("m1"), "Cool Mod"),
+            Some("mod:m1".to_owned())
+        );
+        assert_eq!(
+            superseding_key(ActivityKind::Failed, Some("m1"), "Cool Mod"),
+            None
+        );
+        assert_eq!(
+            superseding_key(ActivityKind::Cancelled, Some("m1"), "Cool Mod"),
+            None
+        );
     }
 }

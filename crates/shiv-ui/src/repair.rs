@@ -307,23 +307,25 @@ enum Action {
     Remove,
 }
 
-type Outcome = Result<(String, Vec<String>), String>;
+type Outcome = Result<(String, Vec<String>, PathBuf), String>;
 
 /// Worker body: run a mutating Repair operation (`apply`, `restore_last`, or `remove_package`).
 fn run_action(deps: &Deps, action: &Action, names: &[(ModId, String)]) -> Outcome {
     let paths: GamePaths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     let running = deps.running.clone();
-    match action {
+    let addons = paths.addons.clone();
+    let (title, lines) = match action {
         Action::Apply(ids) => shiv_repair::apply_with(&paths, ids, move || running())
             .map(|report| apply_result(&report, names))
-            .map_err(|e| error_text(&e)),
+            .map_err(|e| error_text(&e))?,
         Action::Undo => shiv_repair::restore_last_with(&paths, move || running())
             .map(|report| undo_result(&report))
-            .map_err(|e| error_text(&e)),
+            .map_err(|e| error_text(&e))?,
         Action::Remove => shiv_repair::remove_package_with(&paths, move || running())
             .map(|report| remove_result(&report))
-            .map_err(|e| error_text(&e)),
-    }
+            .map_err(|e| error_text(&e))?,
+    };
+    Ok((title, lines, addons))
 }
 
 struct Repair {
@@ -559,18 +561,21 @@ impl Repair {
         activity_kind: shiv_core::activity::ActivityKind,
         result: Outcome,
     ) {
-        if let Ok((title, _)) = &result {
+        if let Ok((title, _, addons_dir)) = &result {
             crate::downloads::record(
                 activity_kind,
                 "Mod repair",
                 title,
-                None,
-                None,
-                Some("Repair"),
+                crate::downloads::ActivityMeta {
+                    source: Some("Repair"),
+                    target: Some("repair"),
+                    folder: Some(addons_dir),
+                    ..crate::downloads::ActivityMeta::default()
+                },
             );
         }
         self.show_result(Some(match result {
-            Ok((title, lines)) => (title, lines, false),
+            Ok((title, lines, _)) => (title, lines, false),
             Err(text) => (failed_title.to_owned(), vec![text], true),
         }));
         self.with_state(|s| s.set_busy(false));

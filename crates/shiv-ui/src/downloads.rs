@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,17 @@ impl TransferRows for VecModelRows {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct ActivityMeta<'a> {
+    pub from_version: Option<&'a str>,
+    pub to_version: Option<&'a str>,
+    pub source: Option<&'a str>,
+    pub target: Option<&'a str>,
+    pub folder: Option<&'a Path>,
+}
+
+pub(crate) type FolderOpener = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
 #[derive(Clone)]
 struct Item {
     id: String,
@@ -101,6 +113,8 @@ struct Item {
     from_version: Option<String>,
     to_version: Option<String>,
     source: Option<String>,
+    target: Option<String>,
+    folder: Option<String>,
     retryable: bool,
 }
 
@@ -111,6 +125,17 @@ struct Downloads {
     persist_path: Option<PathBuf>,
     writer: crate::SerialWriter,
     cleared: Cell<bool>,
+    folder_opener: RefCell<FolderOpener>,
+}
+
+#[cfg(test)]
+pub(crate) fn set_folder_opener(f: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static) {
+    with_downloads(|d| *d.folder_opener.borrow_mut() = Arc::new(f));
+}
+
+#[cfg(test)]
+pub(crate) fn reset_folder_opener() {
+    with_downloads(|d| *d.folder_opener.borrow_mut() = Arc::new(crate::open_system_folder));
 }
 
 thread_local! {
@@ -146,10 +171,12 @@ fn attach_with_path(app: &App, rows: &Rc<dyn TransferRows>, persist_path: Option
         persist_path: persist_path.clone(),
         writer: crate::SerialWriter::new(),
         cleared: Cell::new(false),
+        folder_opener: RefCell::new(Arc::new(crate::open_system_folder)),
     });
     let state = app.global::<DownloadsState>();
     state.set_rows(model);
     state.set_active_count(0);
+    state.set_banner_text(slint::SharedString::new());
     DOWNLOADS.with(|c| *c.borrow_mut() = Some(controller));
     state.on_cancel(|id| {
         let id = id.as_str();
@@ -174,6 +201,10 @@ fn attach_with_path(app: &App, rows: &Rc<dyn TransferRows>, persist_path: Option
         }
     });
     state.on_clear_finished(|| with_downloads(|d| d.clear_finished()));
+    state.on_open_folder(|id| with_downloads(|d| d.open_folder(id.as_str())));
+    state.on_dismiss_banner(|| {
+        with_downloads(|d| d.set_banner(""));
+    });
     if let Some(path) = persist_path {
         let weak = app.as_weak();
         let _ = crate::spawn_worker(
@@ -211,16 +242,14 @@ pub(crate) fn installing(id: &str) {
 }
 
 pub(crate) fn finished(id: &str, outcome: Outcome) {
-    finished_with(id, outcome, None, None, None, None);
+    finished_with(id, outcome, None, ActivityMeta::default());
 }
 
 pub(crate) fn finished_with(
     id: &str,
     outcome: Outcome,
     kind: Option<ActivityKind>,
-    from_version: Option<&str>,
-    to_version: Option<&str>,
-    source: Option<&str>,
+    meta: ActivityMeta<'_>,
 ) {
     with_downloads(|d| {
         let (phase, resolved_kind, detail) = match outcome {
@@ -230,7 +259,7 @@ pub(crate) fn finished_with(
                 (
                     DownloadPhase::Done,
                     resolved,
-                    format_activity_detail(verb, from_version, to_version, source),
+                    format_activity_detail(verb, meta.from_version, meta.to_version, meta.source),
                 )
             }
             Outcome::DoneUnverified => {
@@ -239,7 +268,7 @@ pub(crate) fn finished_with(
                 (
                     DownloadPhase::Done,
                     resolved,
-                    format_activity_detail(&verb, from_version, to_version, source),
+                    format_activity_detail(&verb, meta.from_version, meta.to_version, meta.source),
                 )
             }
             Outcome::Cancelled => (
@@ -250,7 +279,7 @@ pub(crate) fn finished_with(
             Outcome::Failed(text) => (
                 DownloadPhase::Failed,
                 ActivityKind::Failed,
-                format_activity_detail(&text, None, None, source),
+                format_activity_detail(&text, None, None, meta.source),
             ),
         };
         d.finish_item(
@@ -258,24 +287,19 @@ pub(crate) fn finished_with(
             phase,
             resolved_kind,
             detail,
-            from_version.map(str::to_owned),
-            to_version.map(str::to_owned),
-            source.map(str::to_owned),
+            meta.from_version.map(str::to_owned),
+            meta.to_version.map(str::to_owned),
+            meta.source.map(str::to_owned),
+            meta.target.map(str::to_owned),
+            meta.folder.map(|p| p.to_string_lossy().into_owned()),
         );
     });
 }
 
 /// Record a non-transfer action directly into the persistent Activity log.
-pub(crate) fn record(
-    kind: ActivityKind,
-    title: &str,
-    detail: &str,
-    from_version: Option<&str>,
-    to_version: Option<&str>,
-    source: Option<&str>,
-) {
+pub(crate) fn record(kind: ActivityKind, title: &str, detail: &str, meta: ActivityMeta<'_>) {
     with_downloads(|d| {
-        d.record_entry(kind, title, detail, from_version, to_version, source);
+        d.record_entry(kind, title, detail, meta);
     });
 }
 
@@ -388,13 +412,39 @@ fn is_active(phase: DownloadPhase) -> bool {
     )
 }
 
-fn transfer_row_of(i: &Item) -> TransferRow {
-    let (kind_label, when) = if is_active(i.phase) {
-        (String::new(), String::new())
+fn folder_label(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let slashed = trimmed.replace('\\', "/");
+    if let Some(pos) = slashed.rfind("/addons/") {
+        return slashed[pos + 1..].to_owned();
+    }
+    if slashed.ends_with("/addons") {
+        return "addons".to_owned();
+    }
+    if slashed.ends_with("/game/citadel") {
+        return "game/citadel".to_owned();
+    }
+    let parts: Vec<&str> = slashed.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() >= 2 {
+        format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
     } else {
+        parts.first().copied().unwrap_or(trimmed).to_owned()
+    }
+}
+
+fn transfer_row_of(i: &Item, superseded: bool) -> TransferRow {
+    let (kind_label, when, folder_label_text, folder_tip) = if is_active(i.phase) {
+        (String::new(), String::new(), String::new(), String::new())
+    } else {
+        let folder = i.folder.as_deref().unwrap_or("");
         (
             i.kind.label().to_owned(),
-            activity::format_relative(i.timestamp, activity::now_secs()),
+            activity::format_timestamp(i.timestamp, activity::now_secs()),
+            folder_label(folder),
+            folder.to_owned(),
         )
     };
     TransferRow {
@@ -405,6 +455,9 @@ fn transfer_row_of(i: &Item) -> TransferRow {
         detail: i.detail.as_str().into(),
         kind_label: kind_label.into(),
         when: when.into(),
+        superseded,
+        folder_label: folder_label_text.into(),
+        folder_tip: folder_tip.into(),
         retryable: i.retryable,
     }
 }
@@ -467,6 +520,8 @@ impl Downloads {
                     from_version: entry.from_version,
                     to_version: entry.to_version,
                     source: entry.source,
+                    target: entry.target,
+                    folder: entry.folder,
                     retryable: false,
                 });
             }
@@ -495,6 +550,8 @@ impl Downloads {
                 from_version: i.from_version.clone(),
                 to_version: i.to_version.clone(),
                 source: i.source.clone(),
+                target: i.target.clone(),
+                folder: i.folder.clone(),
             })
             .collect();
         let _ = self.writer.spawn_save(
@@ -528,6 +585,8 @@ impl Downloads {
                     from_version: None,
                     to_version: None,
                     source: None,
+                    target: None,
+                    folder: None,
                     retryable: true,
                 },
             );
@@ -537,15 +596,7 @@ impl Downloads {
         crate::installed::transfer_changed(id);
     }
 
-    fn record_entry(
-        &self,
-        kind: ActivityKind,
-        title: &str,
-        detail: &str,
-        from_version: Option<&str>,
-        to_version: Option<&str>,
-        source: Option<&str>,
-    ) {
+    fn record_entry(&self, kind: ActivityKind, title: &str, detail: &str, meta: ActivityMeta<'_>) {
         let phase = match kind {
             ActivityKind::Failed => DownloadPhase::Failed,
             ActivityKind::Cancelled => DownloadPhase::Cancelled,
@@ -565,12 +616,14 @@ impl Downloads {
             total: None,
             speed: 0.0,
             sample: (Instant::now(), 0),
-            detail: format_activity_detail(detail, from_version, to_version, source),
+            detail: format_activity_detail(detail, meta.from_version, meta.to_version, meta.source),
             kind,
             timestamp: activity::now_secs(),
-            from_version: from_version.map(str::to_owned),
-            to_version: to_version.map(str::to_owned),
-            source: source.map(str::to_owned),
+            from_version: meta.from_version.map(str::to_owned),
+            to_version: meta.to_version.map(str::to_owned),
+            source: meta.source.map(str::to_owned),
+            target: meta.target.map(str::to_owned),
+            folder: meta.folder.map(|p| p.to_string_lossy().into_owned()),
             retryable: false,
         };
         {
@@ -622,7 +675,7 @@ impl Downloads {
             .total
             .map_or(-1.0, |t| (done as f64 / t as f64).clamp(0.0, 1.0) as f32);
         item.detail = progress_text(done, item.total, item.speed);
-        Some((index, transfer_row_of(item)))
+        Some((index, transfer_row_of(item, false)))
     }
 
     fn progress(&self, id: &str, done: u64, total: Option<u64>, now: Instant) {
@@ -667,18 +720,22 @@ impl Downloads {
         from_version: Option<String>,
         to_version: Option<String>,
         source: Option<String>,
+        target: Option<String>,
+        folder: Option<String>,
     ) {
         let outcome = {
             let mut items = self.items.borrow_mut();
             let Some(index) = items.iter().position(|i| i.id == id) else {
                 return;
             };
-            let item = &mut items[index];
+            let item_name = items[index].name.clone();
             // A late event for a row that already ended (a cancel races the
             // worker's own finish) must not overwrite the outcome.
-            if !is_active(item.phase) && phase != DownloadPhase::Done {
+            if !is_active(items[index].phase) && phase != DownloadPhase::Done {
                 return;
             }
+            let sup_key = activity::superseding_key(kind, target.as_deref(), &item_name);
+            let item = &mut items[index];
             item.phase = phase;
             item.kind = kind;
             item.detail = detail;
@@ -686,11 +743,26 @@ impl Downloads {
             item.from_version = from_version;
             item.to_version = to_version;
             item.source = source;
+            item.target = target;
+            item.folder = folder;
             if phase == DownloadPhase::Done {
                 item.progress = 1.0;
                 item.retryable = false;
             }
-            if trim_history(&mut items) {
+            let superseded_other = sup_key.as_ref().is_some_and(|key| {
+                items.iter().enumerate().any(|(other_idx, other)| {
+                    other_idx > index
+                        && !is_active(other.phase)
+                        && activity::superseding_key(
+                            other.kind,
+                            other.target.as_deref(),
+                            &other.name,
+                        )
+                        .as_deref()
+                            == Some(key.as_str())
+                })
+            });
+            if trim_history(&mut items) || superseded_other {
                 PhaseOutcome::List
             } else {
                 PhaseOutcome::Row(index)
@@ -707,6 +779,43 @@ impl Downloads {
         self.save_history();
     }
 
+    fn set_banner(&self, text: &str) {
+        if let Some(app) = self.weak.upgrade() {
+            app.global::<DownloadsState>().set_banner_text(text.into());
+        }
+    }
+
+    fn open_folder(&self, id: &str) {
+        let Some(folder) = self
+            .items
+            .borrow()
+            .iter()
+            .find(|i| i.id == id)
+            .and_then(|i| i.folder.as_deref())
+            .filter(|f| !f.trim().is_empty())
+            .map(PathBuf::from)
+        else {
+            return;
+        };
+        self.set_banner("");
+        let opener = self.folder_opener.borrow().clone();
+        let weak = self.weak.clone();
+        let started = crate::spawn_worker(
+            "shiv-activity-folder",
+            move || opener(&folder),
+            move |result| {
+                if let Err(text) = result.and_then(|r| r) {
+                    let _ = weak.upgrade_in_event_loop(move |_| {
+                        with_downloads(|d| d.set_banner(&format!("Could not open folder: {text}")));
+                    });
+                }
+            },
+        );
+        if !started {
+            self.set_banner("Could not start a background thread.");
+        }
+    }
+
     fn clear_finished(&self) {
         self.cleared.set(true);
         self.items.borrow_mut().retain(|i| is_active(i.phase));
@@ -716,11 +825,41 @@ impl Downloads {
     }
 
     fn transfer_rows(&self) -> Vec<TransferRow> {
-        self.items.borrow().iter().map(transfer_row_of).collect()
+        let items = self.items.borrow();
+        let mut seen = HashSet::new();
+        items
+            .iter()
+            .map(|i| {
+                let superseded = !is_active(i.phase)
+                    && activity::superseding_key(i.kind, i.target.as_deref(), &i.name)
+                        .is_some_and(|key| !seen.insert(key));
+                transfer_row_of(i, superseded)
+            })
+            .collect()
     }
 
     fn transfer_row(&self, index: usize) -> TransferRow {
-        transfer_row_of(&self.items.borrow()[index])
+        let items = self.items.borrow();
+        let target_item = &items[index];
+        let superseded = !is_active(target_item.phase)
+            && activity::superseding_key(
+                target_item.kind,
+                target_item.target.as_deref(),
+                &target_item.name,
+            )
+            .is_some_and(|key| {
+                items[..index].iter().any(|earlier| {
+                    !is_active(earlier.phase)
+                        && activity::superseding_key(
+                            earlier.kind,
+                            earlier.target.as_deref(),
+                            &earlier.name,
+                        )
+                        .as_deref()
+                            == Some(key.as_str())
+                })
+            });
+        transfer_row_of(target_item, superseded)
     }
 
     #[allow(
@@ -769,6 +908,20 @@ mod tests {
             format_activity_detail("Applied 3 changes to gameinfo.gi", None, None, None),
             "Applied 3 changes to gameinfo.gi"
         );
+    }
+
+    #[test]
+    fn folder_labels_show_concise_game_relative_paths() {
+        assert_eq!(folder_label(""), "");
+        assert_eq!(
+            folder_label("/games/Deadlock/game/citadel/addons"),
+            "addons"
+        );
+        assert_eq!(
+            folder_label("/games/Deadlock/game/citadel/addons/.shiv/backups/m1"),
+            "addons/.shiv/backups/m1"
+        );
+        assert_eq!(folder_label("/games/Deadlock/game/citadel"), "game/citadel");
     }
 }
 

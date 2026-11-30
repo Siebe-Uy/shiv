@@ -6,6 +6,7 @@
 //! (no shell), as for the Steam launch.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -21,6 +22,8 @@ const MAX_LEN: usize = 2048;
 pub enum LinkError {
     #[error("only https links are opened")]
     NotHttps,
+    #[error("not an existing folder: {0}")]
+    NotDirectory(PathBuf),
     #[error("could not run {program}: {source}")]
     Spawn {
         program: String,
@@ -82,6 +85,55 @@ pub fn open_web_link_with(
         return Err(LinkError::NotHttps);
     }
     let cmd = command(url);
+    run_opener_cmd(cmd, run)
+}
+
+/// Open an existing absolute folder `path` in the OS file manager. Blocks for
+/// up to 10 s; call it from a worker.
+///
+/// # Errors
+///
+/// As [`open_folder_with`].
+pub fn open_folder(path: &Path) -> Result<(), LinkError> {
+    open_folder_with(path, |cmd| launch::run_opener(cmd, OPENER_WAIT))
+}
+
+/// [`open_folder`] with an injectable runner, so tests open nothing.
+///
+/// # Errors
+///
+/// [`LinkError::NotDirectory`] when `path` is relative, missing, or not a
+/// directory; [`LinkError::Spawn`] when the opener cannot be started;
+/// [`LinkError::OpenerFailed`] when it exits reporting failure.
+pub fn open_folder_with(
+    path: &Path,
+    run: impl FnOnce(Command) -> io::Result<OpenerOutcome>,
+) -> Result<(), LinkError> {
+    if !path.is_absolute() {
+        return Err(LinkError::NotDirectory(path.to_path_buf()));
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Err(LinkError::NotDirectory(path.to_path_buf()));
+    };
+    if !meta.is_dir() {
+        return Err(LinkError::NotDirectory(path.to_path_buf()));
+    }
+    let canonical =
+        std::fs::canonicalize(path).map_err(|_| LinkError::NotDirectory(path.to_path_buf()))?;
+    let (program, args) = platform::uri_opener();
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .arg(&canonical)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    run_opener_cmd(cmd, run)
+}
+
+fn run_opener_cmd(
+    cmd: Command,
+    run: impl FnOnce(Command) -> io::Result<OpenerOutcome>,
+) -> Result<(), LinkError> {
     let program = cmd.get_program().to_string_lossy().into_owned();
     match run(cmd) {
         Err(source) => Err(LinkError::Spawn { program, source }),
@@ -169,5 +221,42 @@ mod tests {
             )))
         });
         assert!(matches!(failed, Err(LinkError::OpenerFailed { .. })));
+    }
+
+    #[test]
+    fn open_folder_validates_existing_absolute_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("mod.vpk");
+        std::fs::write(&file, b"x").expect("write");
+
+        assert!(matches!(
+            open_folder_with(Path::new("relative/dir"), |_| panic!("must not run")),
+            Err(LinkError::NotDirectory(_))
+        ));
+        assert!(matches!(
+            open_folder_with(&dir.path().join("missing"), |_| panic!("must not run")),
+            Err(LinkError::NotDirectory(_))
+        ));
+        assert!(matches!(
+            open_folder_with(&file, |_| panic!("must not run")),
+            Err(LinkError::NotDirectory(_))
+        ));
+
+        let mut seen = None;
+        open_folder_with(dir.path(), |cmd| {
+            seen = Some(
+                cmd.get_args()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            );
+            Ok(OpenerOutcome::StillRunning)
+        })
+        .expect("opened dir");
+        let args = seen.expect("runner called");
+        let canon = std::fs::canonicalize(dir.path()).expect("canon");
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some(canon.to_string_lossy().as_ref())
+        );
     }
 }

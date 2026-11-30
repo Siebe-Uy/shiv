@@ -800,7 +800,7 @@ fn run_reset(
     name: &str,
     plan: &ResetPlan,
     ask: impl Fn(&[install::SlotOccupant]) -> Option<install::SlotChoice>,
-) -> Result<String, String> {
+) -> Result<(String, PathBuf), String> {
     let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     if (deps.running)() {
         return Err(GAME_RUNNING_TEXT.into());
@@ -860,7 +860,7 @@ fn run_reset(
     if unverified {
         let _ = sidecar::mark_unverified(&paths.addons, id);
     }
-    Ok(note.into_inner())
+    Ok((note.into_inner(), paths.addons))
 }
 
 #[allow(
@@ -1023,12 +1023,22 @@ fn inspect_restore(deps: &Deps, id: &str) -> Result<String, String> {
     Ok(format_backup_label(&backup.sidecar, &backup.dir))
 }
 
-fn run_restore(deps: &Deps, id: &str, name: &str, backup_label: &str) -> Result<String, String> {
+fn run_restore(
+    deps: &Deps,
+    id: &str,
+    name: &str,
+    backup_label: &str,
+) -> Result<(String, PathBuf), String> {
     let paths = (deps.locate)().map_err(|e| game_error_text(&e))?;
     let running = deps.running.clone();
     let guard = install::InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
     reset::restore_previous(&paths, id, || running(), guard.permit())
-        .map(|_| format!("Restored {name} to {backup_label}. Current files were kept as a backup."))
+        .map(|_| {
+            (
+                format!("Restored {name} to {backup_label}. Current files were kept as a backup."),
+                paths.addons,
+            )
+        })
         .map_err(|e| match e {
             ResetError::GameRunning => GAME_RUNNING_TEXT.into(),
             other => format!("Could not restore {name}. {other}"),
@@ -1112,6 +1122,12 @@ fn run_action(
 /// before the download so it is not wasted, progress reports percent steps
 /// (per MB when the size is unknown), and the install takes the same lock
 /// so two installs never allocate pak slots against each other.
+struct LinkDone {
+    banner: String,
+    mod_id: String,
+    addons_dir: PathBuf,
+}
+
 fn run_link_install(
     client: &Client,
     deps: &Deps,
@@ -1120,7 +1136,7 @@ fn run_link_install(
     name: &str,
     cancel: &AtomicBool,
     mut report: impl FnMut(LinkUpdate),
-) -> Result<String, LinkFailure> {
+) -> Result<LinkDone, LinkFailure> {
     let paths = (deps.locate)().map_err(|e| link_fail(game_error_text(&e)))?;
     let running = deps.running.clone();
     if running() {
@@ -1175,7 +1191,11 @@ fn run_link_install(
         InstallError::Cancelled => LinkFailure::Cancelled,
         other => link_fail(install_error_text(&other)),
     })?;
-    Ok(format!("Installed {} as {}.", sc.name, sc.vpks.join(", ")))
+    Ok(LinkDone {
+        banner: format!("Installed {} as {}.", sc.name, sc.vpks.join(", ")),
+        mod_id: sc.mod_id,
+        addons_dir: paths.addons,
+    })
 }
 
 /// Wrap a worker-side message as a link-install failure.
@@ -1229,6 +1249,8 @@ struct ActivityRecord {
     from_version: Option<String>,
     to_version: Option<String>,
     source: Option<String>,
+    target: Option<String>,
+    folder: Option<PathBuf>,
 }
 
 impl ActivityRecord {
@@ -1237,9 +1259,13 @@ impl ActivityRecord {
             self.kind,
             &self.title,
             &self.detail,
-            self.from_version.as_deref(),
-            self.to_version.as_deref(),
-            self.source.as_deref(),
+            crate::downloads::ActivityMeta {
+                from_version: self.from_version.as_deref(),
+                to_version: self.to_version.as_deref(),
+                source: self.source.as_deref(),
+                target: self.target.as_deref(),
+                folder: self.folder.as_deref(),
+            },
         );
     }
 }
@@ -2294,6 +2320,8 @@ impl Installed {
                     from_version: None,
                     to_version: sc.version_label.or(sc.version),
                     source: Some("Manual".to_owned()),
+                    target: Some(sc.mod_id),
+                    folder: Some(paths.addons),
                 };
                 Ok((banner, rec))
             },
@@ -2544,7 +2572,7 @@ impl Installed {
 
     /// A link worker answered. A stale generation (the row was retried
     /// meanwhile) is ignored, except for an install that made it to disk.
-    fn link_finished(&self, id: &str, generation: u64, result: Result<String, LinkFailure>) {
+    fn link_finished(&self, id: &str, generation: u64, result: Result<LinkDone, LinkFailure>) {
         let name = self.links.borrow().get(id).map(|j| j.name.clone());
         let Some(name) = name else {
             return;
@@ -2568,16 +2596,19 @@ impl Installed {
             j.stopping = false;
         }
         match result {
-            Ok(banner) => {
+            Ok(done) => {
                 crate::downloads::finished_with(
                     id,
                     crate::downloads::Outcome::Done,
                     Some(ActivityKind::Installed),
-                    None,
-                    None,
-                    Some("Manual"),
+                    crate::downloads::ActivityMeta {
+                        source: Some("Manual"),
+                        target: Some(&done.mod_id),
+                        folder: Some(&done.addons_dir),
+                        ..crate::downloads::ActivityMeta::default()
+                    },
                 );
-                self.with_state(|s| s.set_banner_text(banner.into()));
+                self.with_state(|s| s.set_banner_text(done.banner.into()));
                 self.acted(Ok(()));
             }
             Err(LinkFailure::Cancelled) => {
@@ -2585,9 +2616,10 @@ impl Installed {
                     id,
                     crate::downloads::Outcome::Cancelled,
                     None,
-                    None,
-                    None,
-                    Some("Manual"),
+                    crate::downloads::ActivityMeta {
+                        source: Some("Manual"),
+                        ..crate::downloads::ActivityMeta::default()
+                    },
                 );
             }
             Err(LinkFailure::Failed(text)) => {
@@ -2595,9 +2627,10 @@ impl Installed {
                     id,
                     crate::downloads::Outcome::Failed(text.clone()),
                     None,
-                    None,
-                    None,
-                    Some("Manual"),
+                    crate::downloads::ActivityMeta {
+                        source: Some("Manual"),
+                        ..crate::downloads::ActivityMeta::default()
+                    },
                 );
                 self.with_state(|s| {
                     s.set_banner_text(format!("Could not install {name}. {text}").into());
@@ -2773,6 +2806,11 @@ impl Installed {
                     "Updated {name} in {}. The old file is in addons/{backup}.",
                     r.sidecar.vpks.join(", ")
                 );
+                let backup_folder = if r.backup.is_dir() {
+                    Some(r.backup.clone())
+                } else {
+                    r.backup.parent().map(Path::to_path_buf)
+                };
                 let rec = ActivityRecord {
                     kind: ActivityKind::Replaced,
                     title: name,
@@ -2780,6 +2818,8 @@ impl Installed {
                     from_version,
                     to_version,
                     source: Some(source),
+                    target: Some(r.sidecar.mod_id),
+                    folder: backup_folder.or(Some(paths.addons)),
                 };
                 Ok((banner, rec))
             },
@@ -2983,10 +3023,15 @@ impl Installed {
         if self.weak.upgrade().is_none() || self.refreshing.get() || self.acting.get() {
             return;
         }
+        let mods = self.mods.borrow().clone();
         let found = {
             let entries = self.entries.borrow();
             entries.iter().position(|e| e.id == id).map(|i| {
                 let e = &entries[i];
+                let folder = mods
+                    .get(i)
+                    .and_then(|m| m.vpks.first())
+                    .and_then(|v| v.file.parent().map(Path::to_path_buf));
                 let rec = matches!(action, Action::Uninstall).then(|| ActivityRecord {
                     kind: ActivityKind::Removed,
                     title: e.name.clone(),
@@ -2994,6 +3039,8 @@ impl Installed {
                     from_version: current_version_text(e),
                     to_version: None,
                     source: Some(source_tag(e).1),
+                    target: Some(e.id.clone()),
+                    folder,
                 });
                 (i, e.name.clone(), rec)
             })
@@ -3001,7 +3048,6 @@ impl Installed {
         let Some((index, name, uninstall_rec)) = found else {
             return;
         };
-        let mods = self.mods.borrow().clone();
         self.set_flags(None, Some(true));
         // The confirmation is consumed only once the action is accepted.
         self.with_state(|s| s.set_confirm_id(SharedString::new()));
@@ -3059,7 +3105,7 @@ impl Installed {
         let id = id.to_owned();
         let weak = self.weak.clone();
         self.run_job(&id.clone(), move |name| {
-            let note = run_reset(&deps, &id, name, &plan, |occupants| {
+            let (note, addons_dir) = run_reset(&deps, &id, name, &plan, |occupants| {
                 crate::conflict::ask_slots(&weak, occupants)
             })?;
             let banner = plan_result_banner(name, as_update, target.as_deref(), &note);
@@ -3078,6 +3124,8 @@ impl Installed {
                 from_version,
                 to_version: target,
                 source,
+                target: Some(id),
+                folder: Some(addons_dir),
             };
             Ok((banner, Some(rec)))
         });
@@ -3181,7 +3229,7 @@ impl Installed {
         let deps = self.deps.clone();
         let mod_id = target.id.clone();
         self.run_job(&target.id, move |mod_name| {
-            let banner = run_restore(&deps, &mod_id, mod_name, &target.backup)?;
+            let (banner, addons_dir) = run_restore(&deps, &mod_id, mod_name, &target.backup)?;
             let rec = ActivityRecord {
                 kind: ActivityKind::Restored,
                 title: mod_name.to_owned(),
@@ -3189,6 +3237,8 @@ impl Installed {
                 from_version: target.current_version,
                 to_version: Some(target.backup),
                 source: Some(target.source),
+                target: Some(mod_id),
+                folder: Some(addons_dir),
             };
             Ok((banner, Some(rec)))
         });

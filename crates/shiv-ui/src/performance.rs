@@ -226,6 +226,7 @@ struct PackDone {
     was_installed: bool,
     from_version: Option<String>,
     to_version: Option<String>,
+    addons_dir: PathBuf,
 }
 
 /// What a pack-install worker reports while it runs.
@@ -329,6 +330,7 @@ fn run_pack_install(
             was_installed,
             from_version,
             to_version,
+            addons_dir: paths.addons,
         });
     }
     report(PackUpdate::Installing);
@@ -349,6 +351,7 @@ fn run_pack_install(
         was_installed,
         from_version,
         to_version,
+        addons_dir: paths.addons,
     })
 }
 
@@ -2696,9 +2699,13 @@ impl Perf {
                                 id,
                                 crate::downloads::Outcome::Done,
                                 kind,
-                                done.from_version.as_deref(),
-                                done.to_version.as_deref(),
-                                Some("CompLock"),
+                                crate::downloads::ActivityMeta {
+                                    from_version: done.from_version.as_deref(),
+                                    to_version: done.to_version.as_deref(),
+                                    source: Some("CompLock"),
+                                    target: Some(id),
+                                    folder: Some(&done.addons_dir),
+                                },
                             );
                         }
                         self.pack_installed
@@ -2923,9 +2930,12 @@ impl Perf {
                     shiv_core::activity::ActivityKind::SettingsApplied,
                     "Performance settings",
                     &format!("Applied {what} to gameinfo.gi"),
-                    None,
-                    None,
-                    Some("Performance"),
+                    crate::downloads::ActivityMeta {
+                        source: Some("Performance"),
+                        target: Some("gameinfo.gi"),
+                        folder: original.parent(),
+                        ..crate::downloads::ActivityMeta::default()
+                    },
                 );
             }
             Err((text, running)) => {

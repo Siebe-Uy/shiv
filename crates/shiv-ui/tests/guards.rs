@@ -495,14 +495,17 @@ impl<'s> Walker<'s> {
                 }
             }
             "link" if colons => {
-                if self.source[end + 2..].starts_with("open_web_link(") {
+                let rest = &self.source[end + 2..];
+                if rest.starts_with("open_web_link(") || rest.starts_with("open_folder(") {
                     self.blocker(start, FILE_RULE);
                 }
             }
-            "open_web_link" if call && !after_dot && !preceded_by_colons => {
+            "open_web_link" | "open_folder"
+                if call && !after_dot && !preceded_by_colons && !is_decl_name =>
+            {
                 self.blocker(start, FILE_RULE);
             }
-            "locate_game" | "game_running" | "open_system_link"
+            "locate_game" | "game_running" | "open_system_link" | "open_system_folder"
                 if call && !after_dot && !is_decl_name =>
             {
                 self.blocker(start, FILE_RULE);

@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak as RcWeak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -1110,6 +1110,7 @@ struct InstalledDone {
     from_version: Option<String>,
     to_version: Option<String>,
     source: String,
+    addons_dir: PathBuf,
 }
 
 enum Update {
@@ -1286,6 +1287,7 @@ fn install_downloaded_archive(
         from_version,
         to_version,
         source,
+        addons_dir: paths.addons.clone(),
     })
 }
 
@@ -2679,9 +2681,13 @@ impl Browse {
                             id,
                             outcome,
                             kind,
-                            done.from_version.as_deref(),
-                            done.to_version.as_deref(),
-                            Some(&done.source),
+                            crate::downloads::ActivityMeta {
+                                from_version: done.from_version.as_deref(),
+                                to_version: done.to_version.as_deref(),
+                                source: Some(&done.source),
+                                target: Some(id),
+                                folder: Some(&done.addons_dir),
+                            },
                         );
                     }
                     Err(Failure::Cancelled) => {

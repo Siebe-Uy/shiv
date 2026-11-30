@@ -16,6 +16,14 @@ struct UtcMoment {
 }
 
 impl UtcMoment {
+    /// `2026-11-19 12:25 UTC`.
+    fn display_utc(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+            self.year, self.month, self.day, self.hour, self.minute
+        )
+    }
+
     /// `2026-11-19T12:25:01Z`.
     fn iso8601(&self) -> String {
         format!(
@@ -60,6 +68,12 @@ pub fn compact_utc_now() -> String {
 /// `createdAt`.
 pub(crate) fn iso8601_utc(seconds: u64) -> String {
     utc_fields(seconds, 0).iso8601()
+}
+
+/// `2026-11-19 12:25 UTC` from Unix seconds: compact human-readable timestamp
+/// for Activity rows.
+pub(crate) fn display_utc(seconds: u64) -> String {
+    utc_fields(seconds, 0).display_utc()
 }
 
 /// The current instant; a clock that reads before 1970 reports the epoch.
@@ -111,6 +125,7 @@ mod tests {
     #[test]
     fn epoch_renders_as_1970() {
         assert_eq!(iso8601_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(display_utc(0), "1970-01-01 00:00 UTC");
         let epoch = utc_fields(0, 0);
         assert_eq!(epoch.rfc3339(), "1970-01-01T00:00:00.000000000Z");
         assert_eq!(epoch.compact(), "19700101T000000000000000Z");

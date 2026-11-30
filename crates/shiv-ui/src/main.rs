@@ -253,6 +253,11 @@ pub(crate) fn open_system_link(url: &str) -> Result<(), String> {
     shiv_core::link::open_web_link(url).map_err(|e| e.to_string())
 }
 
+/// Worker body: open an existing local folder in the OS file manager.
+pub(crate) fn open_system_folder(path: &std::path::Path) -> Result<(), String> {
+    shiv_core::link::open_folder(path).map_err(|e| e.to_string())
+}
+
 /// Trigger the initial load/refresh hook for the currently active `Screen`.
 pub(crate) fn refresh_screen(app: &App) {
     match app.get_screen() {
@@ -6302,58 +6307,125 @@ mod tests {
                 .is_some()
         );
 
+        let backup_dir = dir
+            .path()
+            .join("Deadlock/game/citadel/addons/.shiv/backups/custom-skin");
+        std::fs::create_dir_all(&backup_dir).expect("backup dir");
+
         downloads::record(
             ActivityKind::Installed,
             "Sound Pack",
             "Installed",
-            None,
-            Some("2026-10-01"),
-            Some("CompLock"),
+            downloads::ActivityMeta {
+                to_version: Some("2026-10-01"),
+                source: Some("CompLock"),
+                target: Some("complock-sound"),
+                ..downloads::ActivityMeta::default()
+            },
         );
         downloads::record(
             ActivityKind::Updated,
             "Mini HUD",
             "Updated",
-            Some("1.0.0"),
-            Some("1.1.0"),
-            Some("Registry"),
+            downloads::ActivityMeta {
+                from_version: Some("1.0.0"),
+                to_version: Some("1.1.0"),
+                source: Some("GameBanana"),
+                target: Some("mini-hud"),
+                ..downloads::ActivityMeta::default()
+            },
         );
         downloads::record(
             ActivityKind::Replaced,
             "Custom Skin",
             "Replaced (backup in addons/old.vpk)",
-            Some("0.9"),
-            Some("1.0"),
-            Some("Manual"),
+            downloads::ActivityMeta {
+                from_version: Some("0.9"),
+                to_version: Some("1.0"),
+                source: Some("Manual"),
+                target: Some("custom-skin"),
+                folder: Some(&backup_dir),
+            },
+        );
+        downloads::record(
+            ActivityKind::Replaced,
+            "Custom Skin",
+            "Replaced (backup in addons/new.vpk)",
+            downloads::ActivityMeta {
+                from_version: Some("1.0"),
+                to_version: Some("1.1"),
+                source: Some("Manual"),
+                target: Some("custom-skin"),
+                folder: Some(&backup_dir),
+            },
         );
         downloads::record(
             ActivityKind::Restored,
             "Menu Audio",
             "Restored",
-            Some("2026-11-22"),
-            Some("2026-10-01"),
-            Some("CompLock"),
+            downloads::ActivityMeta {
+                from_version: Some("2026-11-22"),
+                to_version: Some("2026-10-01"),
+                source: Some("CompLock"),
+                target: Some("menu-audio"),
+                ..downloads::ActivityMeta::default()
+            },
         );
 
         let rows = app.global::<DownloadsState>().get_rows();
-        assert_eq!(rows.row_count(), 4);
+        assert_eq!(rows.row_count(), 5);
         let row0 = rows.row_data(0).expect("row0");
         assert_eq!(row0.name, "Menu Audio");
         assert_eq!(row0.kind_label, "Restored");
-        assert!(!row0.when.is_empty());
+        assert!(!row0.superseded);
+        assert!(
+            row0.when.contains("UTC") && row0.when.contains(':') && row0.when.contains('-'),
+            "unexpected timestamp format: {}",
+            row0.when
+        );
         assert_eq!(
             row0.detail,
             "CompLock \u{b7} 2026-11-22 \u{2192} 2026-10-01 \u{b7} Restored"
         );
-        let row2 = rows.row_data(2).expect("row2");
-        assert_eq!(row2.name, "Mini HUD");
-        assert_eq!(row2.kind_label, "Updated");
+        let newest_skin = rows.row_data(1).expect("newest skin");
+        assert_eq!(newest_skin.name, "Custom Skin");
+        assert!(!newest_skin.superseded);
         assert_eq!(
-            row2.detail,
-            "Registry \u{b7} 1.0.0 \u{2192} 1.1.0 \u{b7} Updated"
+            newest_skin.folder_label.as_str(),
+            "addons/.shiv/backups/custom-skin"
+        );
+        let older_skin = rows.row_data(2).expect("older skin");
+        assert_eq!(older_skin.name, "Custom Skin");
+        assert!(older_skin.superseded);
+        let row3 = rows.row_data(3).expect("row3");
+        assert_eq!(row3.name, "Mini HUD");
+        assert_eq!(row3.kind_label, "Updated");
+        assert_eq!(
+            row3.detail,
+            "GameBanana \u{b7} 1.0.0 \u{2192} 1.1.0 \u{b7} Updated"
         );
 
+        let opened_folders =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
+        let folder_sink = opened_folders.clone();
+        downloads::set_folder_opener(move |p| {
+            folder_sink.lock().expect("lock").push(p.to_path_buf());
+            Ok(())
+        });
         run_until(&app, Duration::from_millis(100), |_| false);
+        let folder_btn = ElementHandle::find_by_accessible_label(
+            &app,
+            "Open folder addons/.shiv/backups/custom-skin",
+        )
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("clickable folder button");
+        folder_btn.invoke_accessible_default_action();
+        let expected_folder = backup_dir.clone();
+        let check_opened = opened_folders.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            check_opened.lock().expect("lock").as_slice() == [expected_folder.as_path()]
+        }));
+        downloads::reset_folder_opener();
         assert!(
             ElementHandle::find_by_accessible_label(&app, "No activity yet")
                 .next()
@@ -6379,13 +6451,19 @@ mod tests {
         downloads::attach(&app2);
         app2.show().expect("show2");
         assert!(run_until(&app2, Duration::from_secs(5), |a| {
-            a.global::<DownloadsState>().get_rows().row_count() == 4
+            a.global::<DownloadsState>().get_rows().row_count() == 5
         }));
         let reloaded = app2.global::<DownloadsState>().get_rows();
         assert_eq!(reloaded.row_data(0).expect("row0").name, "Menu Audio");
+        assert!(!reloaded.row_data(1).expect("row1").superseded);
+        assert!(reloaded.row_data(2).expect("row2").superseded);
         assert_eq!(
-            reloaded.row_data(2).expect("row2").detail,
-            "Registry \u{b7} 1.0.0 \u{2192} 1.1.0 \u{b7} Updated"
+            reloaded.row_data(2).expect("row2").folder_label.as_str(),
+            "addons/.shiv/backups/custom-skin"
+        );
+        assert_eq!(
+            reloaded.row_data(3).expect("row3").detail,
+            "GameBanana \u{b7} 1.0.0 \u{2192} 1.1.0 \u{b7} Updated"
         );
 
         let tab2 = ElementHandle::find_by_accessible_label(&app2, "Activity")
