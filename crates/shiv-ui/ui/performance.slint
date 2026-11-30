@@ -136,6 +136,8 @@ export global PerfState {
     // Line under the title: catalog revision and the file's state.
     in property <string> status;
     in property <[PerfTier]> tiers;
+    // An enabled CompLock mod is installed: presets stay visible but do not apply.
+    in property <bool> presets-locked: false;
     // Index of the staged preset; -1 for none.
     in property <int> active-tier: -1;
     in property <PerfComplock> complock;
@@ -853,7 +855,7 @@ component PerfShell inherits Rectangle {
             VerticalLayout {
                 spacing: 2px;
                 Text {
-                    text: root.complock-view ? "CompLock" : "Performance";
+                    text: root.complock-view ? "CompLock" : "Gameinfo.gi";
                     color: Theme.text;
                     font-size: Theme.text-xl;
                     font-weight: 600;
@@ -977,7 +979,7 @@ component PerfShell inherits Rectangle {
                         spacing: Theme.s1;
                         for tier[i] in PerfState.tiers: PresetChip {
                             label: tier.label;
-                            available: tier.available;
+                            available: tier.available && !PerfState.presets-locked;
                             active: PerfState.active-tier == i;
                             clicked => { PerfState.pick-tier(i); }
                         }
@@ -992,8 +994,10 @@ component PerfShell inherits Rectangle {
                                 : (PerfState.complock-applied && PerfState.active-tier < 0
                                     ? "Active in gameinfo.gi \u{b7} " + PerfState.complock.subtitle
                                     : "Stages CompLock engine settings. Nothing is written until you apply."))
-                            : (PerfState.active-tier >= 0 ? PerfState.tiers[PerfState.active-tier].name
-                                : "A preset stages a whole config. Nothing is written until you apply.");
+                            : (PerfState.presets-locked
+                                ? "CompLock recommends using its own settings."
+                                : (PerfState.active-tier >= 0 ? PerfState.tiers[PerfState.active-tier].name
+                                    : "A preset stages a whole config. Nothing is written until you apply."));
                         color: Theme.text-muted;
                         font-size: Theme.text-sm;
                         overflow: elide;

@@ -182,6 +182,25 @@ dispatching `release.yml`. Enforced by
 `scripts/test_data_release.py`, and the `.github/workflows/complock-watch.yml`
 `simulate` (`needs-shiv`, `bad-crc`, `missing-pak`) workflow dispatch paths.
 
+## A read-only `gameinfo.gi` is the attribute, not a failed open
+
+`perf::edit_error` is the answer both the health check and the editor use,
+and it does not write. `FILE_ATTRIBUTE_READONLY` (and a Unix mode with no
+write bits) is a refusal: the Windows runner's `MoveFileEx` returns access
+denied for that file, and the attribute is left set. A write open that fails
+with `ERROR_SHARING_VIOLATION` (32) is not a refusal — another handle shared
+delete but not write, and the editor's sibling rename still replaces the
+file. Any other open error is returned unchanged, so a check does not rename
+a file it was not allowed to write. `fix_addons_mount` resolves a symlink
+before that replace, keeps the mode, and refreshes `gameinfo.gi.shiv-orig`
+when the file is a reset. Pinned by
+`the_readonly_attribute_is_reported_and_left_unchanged`,
+`a_share_delete_handle_is_not_a_read_only_gameinfo`,
+`apply_refuses_a_readonly_attribute_without_changing_the_file`,
+`a_share_delete_handle_blocks_the_write_open_but_not_the_replace`,
+`a_symlink_is_edited_at_its_target_and_keeps_its_mode`, and
+`a_steam_reset_refreshes_the_original_backup`.
+
 ## A second pair of eyes for every feature
 
 Every feature PR gets two review passes (core logic / trust boundaries, and

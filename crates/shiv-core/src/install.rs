@@ -1049,7 +1049,33 @@ fn place_numbered(
             }
         }
     }
+    ensure_addons_mounted(addons_dir);
     Ok(new_sidecar)
+}
+
+/// Mount `citadel/addons` once a mod is on disk. Idempotent. A missing or
+/// unreadable `gameinfo.gi`, or a vanilla session, leaves the installed mod
+/// in place; the health check still reports a missing mount.
+fn ensure_addons_mounted(addons: &Path) {
+    let Some(paths) = game_paths_of_addons(addons) else {
+        return;
+    };
+    let _ = crate::mount::fix_addons_mount(&paths);
+}
+
+fn game_paths_of_addons(addons: &Path) -> Option<GamePaths> {
+    let citadel = addons.parent()?;
+    let game = citadel.parent()?;
+    if !citadel
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("citadel"))
+        || !game
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("game"))
+    {
+        return None;
+    }
+    Some(GamePaths::from_root(game.parent()?.to_path_buf()))
 }
 
 fn replaced_files_kept(addons_dir: &Path, old: &Sidecar, kept: &[String]) -> bool {
@@ -2271,6 +2297,7 @@ pub fn replace_local_with(
         swap.undo(&backup);
         return Err(e.into());
     }
+    ensure_addons_mounted(addons_dir);
     Ok(Replaced {
         sidecar: sc,
         backup,

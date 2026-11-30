@@ -592,6 +592,17 @@ impl CatalogCache {
     }
 }
 
+static GAMEINFO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serialize read-modify-replace operations on `gameinfo.gi` across the
+/// installer, performance editor, mount repair, and vanilla launcher.
+/// Never acquire `install::INSTALL_LOCK` while holding this guard.
+pub(crate) fn lock_gameinfo() -> std::sync::MutexGuard<'static, ()> {
+    GAMEINFO_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn parse_options() -> ParseOptions {
     // Source 2 reads backslashes literally in gameinfo.gi.
     ParseOptions {
@@ -602,12 +613,7 @@ fn parse_options() -> ParseOptions {
 
 /// A symlinked file is read and written through to its target.
 fn resolve(path: &Path) -> Result<PathBuf, PerfError> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            fs::canonicalize(path).map_err(io_err("resolve", path))
-        }
-        _ => Ok(path.to_path_buf()),
-    }
+    crate::fs_util::resolve_file(path).map_err(io_err("resolve", path))
 }
 
 fn read_text(path: &Path) -> Result<String, PerfError> {
@@ -682,6 +688,7 @@ pub fn read_current(paths: &GamePaths) -> Result<Vec<ConfigEntry>, PerfError> {
 /// [`PerfError::Entry`] when a requested path cannot be written as asked;
 /// [`PerfError::Io`] when the backup or replacement fails.
 pub fn apply(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError> {
+    let _guard = lock_gameinfo();
     if crate::vanilla::is_active(paths) {
         return Err(PerfError::VanillaActive);
     }
@@ -691,36 +698,111 @@ pub fn apply(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError
     if edited == text {
         return Ok(());
     }
-    let meta = fs::metadata(&path).map_err(io_err("read", &path))?;
-    // A rename would replace a read-only file anyway, so check first. The
-    // open (without truncating) also catches a file owned by someone else.
-    if meta.permissions().readonly() {
-        return Err(PerfError::ReadOnly(path));
-    }
-    if let Err(e) = fs::OpenOptions::new().append(true).open(&path) {
-        return Err(if e.kind() == io::ErrorKind::PermissionDenied {
+    if let Some(error) = edit_error(&path) {
+        return Err(if error.kind() == io::ErrorKind::PermissionDenied {
             PerfError::ReadOnly(path)
         } else {
-            io_err("open", &path)(e)
+            io_err("open", &path)(error)
         });
     }
-    let original = sibling(&path, ORIGINAL_SUFFIX);
-    let written = load_gameinfo_record(&paths.addons).map(|r| r.stamp);
-    let state = classify_gameinfo(&text, &edited, written);
-    if !original.exists() || state == GameinfoState::Reset {
-        write_atomic(&original, text.as_bytes(), Some(meta.permissions()))?;
-    }
-    write_atomic(
-        &sibling(&path, BACKUP_SUFFIX),
-        text.as_bytes(),
-        Some(meta.permissions()),
-    )?;
-    write_atomic(&path, edited.as_bytes(), Some(meta.permissions()))?;
+    let meta = fs::metadata(&path).map_err(io_err("read", &path))?;
+    let permissions = meta.permissions();
+    backup_gameinfo(paths, &path, &text, &edited, &permissions)
+        .map_err(io_err("replace", &path))?;
+    write_atomic(&path, edited.as_bytes(), Some(permissions.clone()))?;
     if let Err(err) = store_gameinfo_record(&paths.addons, &edited, &edited) {
-        let _ = write_atomic(&path, text.as_bytes(), Some(meta.permissions()));
+        let _ = write_atomic(&path, text.as_bytes(), Some(permissions));
         return Err(err);
     }
     Ok(())
+}
+
+/// Write `.shiv-orig` (when absent or when the file on disk is a
+/// [`GameinfoState::Reset`]) and rolling `.bak` beside `resolved_path`.
+pub(crate) fn backup_gameinfo(
+    paths: &GamePaths,
+    resolved_path: &Path,
+    text: &str,
+    edited: &str,
+    permissions: &fs::Permissions,
+) -> io::Result<()> {
+    let original = sibling(resolved_path, ORIGINAL_SUFFIX);
+    let written = load_gameinfo_record(&paths.addons).map(|r| r.stamp);
+    let state = classify_gameinfo(text, edited, written);
+    if !original.exists() || state == GameinfoState::Reset {
+        crate::fs_util::write_atomic_with_permissions(
+            &original,
+            text.as_bytes(),
+            Some(permissions.clone()),
+        )?;
+    }
+    crate::fs_util::write_atomic_with_permissions(
+        &sibling(resolved_path, BACKUP_SUFFIX),
+        text.as_bytes(),
+        Some(permissions.clone()),
+    )
+}
+
+/// Why `path` cannot be replaced the way [`apply`] writes it, or `None` when
+/// the replace can proceed. This does not write.
+///
+/// `FILE_ATTRIBUTE_READONLY` (and a Unix mode with no write bits) makes that
+/// replace return access denied, so it is reported and left set.
+///
+/// On Windows, a `GENERIC_WRITE` open can still fail with
+/// `ERROR_SHARING_VIOLATION` when the attribute is clear because another handle
+/// (such as Steam or the game) opened the file with
+/// `FILE_SHARE_READ | FILE_SHARE_DELETE` and without `FILE_SHARE_WRITE`.
+/// In that case, an atomic sibling rename can still succeed if `DELETE` access
+/// is allowed and the parent directory accepts new temp files, without touching
+/// `path`.
+pub(crate) fn edit_error(path: &Path) -> Option<io::Error> {
+    let resolved = match crate::fs_util::resolve_file(path) {
+        Ok(p) => p,
+        Err(error) => return Some(error),
+    };
+    let meta = match fs::metadata(&resolved) {
+        Ok(meta) => meta,
+        Err(error) => return Some(error),
+    };
+    if meta.permissions().readonly() {
+        return Some(io::Error::new(io::ErrorKind::PermissionDenied, "read-only"));
+    }
+    match fs::OpenOptions::new().append(true).open(&resolved) {
+        Ok(_) => None,
+        Err(error) => sharing_replace_error(&resolved, error),
+    }
+}
+
+#[cfg(not(windows))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "matches the Windows sharing-violation probe which returns None when rename can proceed"
+)]
+fn sharing_replace_error(_path: &Path, error: io::Error) -> Option<io::Error> {
+    Some(error)
+}
+
+#[cfg(windows)]
+fn sharing_replace_error(path: &Path, error: io::Error) -> Option<io::Error> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+
+    if error.raw_os_error() != Some(ERROR_SHARING_VIOLATION) {
+        return Some(error);
+    }
+    if let Err(del_err) = fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(path)
+    {
+        return Some(del_err);
+    }
+    crate::fs_util::probe_writable_dir(path).err()
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {

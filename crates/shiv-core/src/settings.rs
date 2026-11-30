@@ -45,7 +45,7 @@ impl StartupScreen {
             Self::Installed => "Installed",
             Self::Crosshair => "Crosshair",
             Self::Complock => "CompLock",
-            Self::Performance => "Performance",
+            Self::Performance => "Gameinfo.gi",
             Self::Repair => "Repair",
             Self::Profiles => "Profiles",
             Self::Activity => "Activity",
@@ -172,7 +172,9 @@ impl AppSettings {
             StartupScreen::Complock => !self.hidden.complock,
             StartupScreen::Performance => !self.hidden.performance,
             StartupScreen::Repair => !self.hidden.repair,
-            StartupScreen::Profiles => !self.hidden.profiles,
+            // Profiles need a symlink for the addons folder. Until that works
+            // on Windows the screen stays hidden, even if the user had it on.
+            StartupScreen::Profiles => crate::profiles::supported() && !self.hidden.profiles,
             StartupScreen::Activity => !self.hidden.activity,
         }
     }
@@ -339,6 +341,15 @@ mod tests {
         let huge = dir.path().join("huge.json");
         fs::write(&huge, vec![b' '; (MAX_SETTINGS_BYTES + 1) as usize]).unwrap();
         assert_eq!(load_from(&huge), AppSettings::default());
+    }
+
+    #[test]
+    fn profiles_follow_symlink_support() {
+        let settings = AppSettings::default();
+        assert_eq!(
+            settings.is_screen_visible(StartupScreen::Profiles),
+            crate::profiles::supported()
+        );
     }
 
     #[test]

@@ -238,6 +238,88 @@ fn apply_none_comments_key_out() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn apply_refuses_a_readonly_attribute_without_changing_the_file() {
+    let (_d, paths) = fixture(GAMEINFO);
+    let mut perms = fs::metadata(&paths.gameinfo).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&paths.gameinfo, perms).unwrap();
+    assert!(
+        fs::metadata(&paths.gameinfo)
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    let err = perf::apply(&paths, &[entry(&["ConVars", "fps_max"], Some("1"))]).unwrap_err();
+    assert!(matches!(err, PerfError::ReadOnly(_)), "{err:?}");
+    assert_eq!(read(&paths.gameinfo), GAMEINFO);
+    assert!(!backup(&paths).exists());
+}
+
+/// Another handle has the file for read and delete, not write. The write
+/// open fails with a sharing violation. The editor's rename still replaces it.
+#[cfg(windows)]
+#[test]
+fn a_share_delete_handle_blocks_the_write_open_but_not_the_replace() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    let (_d, paths) = fixture(GAMEINFO);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(&paths.gameinfo)
+        .unwrap();
+    assert!(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&paths.gameinfo)
+            .is_err(),
+        "the old write probe fails while delete is shared and write is not"
+    );
+    perf::apply(&paths, &[entry(&["ConVars", "fps_max"], Some("1"))]).unwrap();
+    assert!(
+        read(&paths.gameinfo).contains("fps_max 1"),
+        "the replace wrote the edit"
+    );
+    drop(held);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_share_read_only_handle_refuses_apply_without_creating_backups() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    let (_d, paths) = fixture(GAMEINFO);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&paths.gameinfo)
+        .unwrap();
+    assert!(perf::apply(&paths, &[entry(&["ConVars", "fps_max"], Some("1"))]).is_err());
+    assert_eq!(read(&paths.gameinfo), GAMEINFO);
+    assert!(!backup(&paths).exists());
+    drop(held);
+}
+
+#[test]
+fn concurrent_mount_and_perf_apply_keep_both_changes() {
+    let stock = "\"GameInfo\"\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tGame\t\t\t\tcitadel\r\n\t\t}\r\n\t}\r\n\tConVars\r\n\t{\r\n\t\tfps_max 400\r\n\t}\r\n}\r\n";
+    let (_d, paths) = fixture(stock);
+    let p1 = paths.clone();
+    let p2 = paths.clone();
+    let t1 = std::thread::spawn(move || shiv_core::mount::fix_addons_mount(&p1));
+    let t2 = std::thread::spawn(move || {
+        perf::apply(&p2, &[entry(&["ConVars", "fps_max"], Some("144"))])
+    });
+    assert!(t1.join().unwrap().unwrap());
+    t2.join().unwrap().unwrap();
+    let final_text = read(&paths.gameinfo);
+    assert!(final_text.contains("citadel/addons"), "{final_text}");
+    assert!(final_text.contains("fps_max 144"), "{final_text}");
+}
+
 #[cfg(unix)]
 #[test]
 fn apply_fails_cleanly_on_readonly_gameinfo() {

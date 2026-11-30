@@ -630,7 +630,8 @@ impl Settings {
             ui.set_show_complock(!st.hidden.complock);
             ui.set_show_performance(!st.hidden.performance);
             ui.set_show_repair(!st.hidden.repair);
-            ui.set_show_profiles(!st.hidden.profiles);
+            ui.set_profiles_available(shiv_core::profiles::supported());
+            ui.set_show_profiles(st.is_screen_visible(StartupScreen::Profiles));
             ui.set_show_activity(!st.hidden.activity);
             ui.set_show_tracker_links(!st.hidden.tracker_links);
             ui.set_show_nsfw_by_default(st.show_nsfw_by_default);

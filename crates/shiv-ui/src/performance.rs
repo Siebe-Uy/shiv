@@ -10,7 +10,7 @@
 //! keeps the pending changes.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -867,6 +867,7 @@ type FileLoad = (
     bool,
     BTreeMap<String, Option<String>>,
     BuilderStatus,
+    bool,
 );
 
 fn load_catalog(deps: &Deps) -> CatalogLoad {
@@ -918,12 +919,14 @@ fn load_file(deps: &Deps) -> FileLoad {
         .map_err(game_error_text)
         .and_then(|paths| perf::read_current(paths).map_err(|e| sentence(&e.to_string())))
         .map(convars_of);
-    let (packs, builders) = located
+    let (packs, builders, complock_on) = located
         .as_ref()
         .map(|paths| {
             let mut packs = BTreeMap::new();
             let mut builders = BuilderStatus::default();
-            for m in shiv_core::sidecar::group(&paths.addons) {
+            let grouped = shiv_core::sidecar::group(&paths.addons);
+            let complock_on = grouped.iter().any(complock::is_enabled_mod);
+            for m in grouped {
                 if let Some(sc) = m.sidecar.as_ref()
                     && is_pack_id(&sc.mod_id)
                 {
@@ -942,10 +945,10 @@ fn load_file(deps: &Deps) -> FileLoad {
                     }
                 }
             }
-            (packs, builders)
+            (packs, builders, complock_on)
         })
         .unwrap_or_default();
-    (current, running, packs, builders)
+    (current, running, packs, builders, complock_on)
 }
 
 /// `Err((text, game_running))`.
@@ -989,10 +992,14 @@ struct Perf {
     change_keys: RefCell<Vec<String>>,
     /// Staged edits by lowercase convar name.
     pending: RefCell<BTreeMap<String, ConfigEntry>>,
+    /// Lowercase convar names in `pending` that came from a Performance preset
+    /// and have not been individually edited since.
+    preset_keys: RefCell<HashSet<String>>,
     query: RefCell<String>,
     selected: RefCell<Option<String>>,
     note: RefCell<String>,
     loading: Cell<bool>,
+    reload_queued: Cell<bool>,
     /// The screen is showing; the catalog and list are only kept while it is.
     on_screen: Cell<bool>,
     /// The CompLock options list.
@@ -1060,10 +1067,12 @@ pub(crate) fn attach_with(app: &App, deps: Deps) {
         changes: Rc::new(VecModel::default()),
         change_keys: RefCell::new(Vec::new()),
         pending: RefCell::new(BTreeMap::new()),
+        preset_keys: RefCell::new(HashSet::new()),
         query: RefCell::new(String::new()),
         selected: RefCell::new(None),
         note: RefCell::new(String::new()),
         loading: Cell::new(false),
+        reload_queued: Cell::new(false),
         on_screen: Cell::new(false),
         pack_rows: Rc::new(VecModel::default()),
         pack_ids: RefCell::new(Vec::new()),
@@ -1120,6 +1129,7 @@ fn wire_callbacks(state: &PerfState<'_>) {
         with_perf(|p| {
             if let Some(key) = p.selected.borrow().clone() {
                 p.pending.borrow_mut().remove(&key);
+                p.preset_keys.borrow_mut().remove(&key);
             }
             p.note.borrow_mut().clear();
             p.refresh_after_edit();
@@ -1132,6 +1142,7 @@ fn wire_callbacks(state: &PerfState<'_>) {
                 .and_then(|i| p.change_keys.borrow().get(i).cloned());
             if let Some(key) = key {
                 p.pending.borrow_mut().remove(&key);
+                p.preset_keys.borrow_mut().remove(&key);
                 p.refresh_after_edit();
             }
         });
@@ -1142,6 +1153,7 @@ fn wire_callbacks(state: &PerfState<'_>) {
                 return;
             }
             p.pending.borrow_mut().clear();
+            p.preset_keys.borrow_mut().clear();
             p.with_state(|s| {
                 s.set_active_tier(-1);
                 s.set_complock_staged(false);
@@ -1222,10 +1234,13 @@ impl Perf {
     }
 
     /// Load the catalog if the screen was shown again while a read or an
-    /// apply that started earlier was still running.
+    /// apply that started earlier was still running, or drain a queued reload.
     fn resume(&self) {
         if self.on_screen.get() && self.catalog.borrow().is_none() {
+            self.reload_queued.set(false);
             self.load();
+        } else if self.reload_queued.replace(false) && self.catalog.borrow().is_some() {
+            self.reload_file();
         }
     }
 
@@ -1275,6 +1290,7 @@ impl Perf {
                             false,
                             BTreeMap::new(),
                             BuilderStatus::default(),
+                            false,
                         ),
                     )
                 });
@@ -1291,6 +1307,7 @@ impl Perf {
                     false,
                     BTreeMap::new(),
                     BuilderStatus::default(),
+                    false,
                 ),
             );
         }
@@ -1310,6 +1327,9 @@ impl Perf {
                 self.publish_tiers();
                 self.publish_complock();
                 self.file_loaded(file);
+                if self.reload_queued.replace(false) {
+                    self.reload_file();
+                }
             }
             Err(text) => {
                 self.with_state(|s| {
@@ -1323,8 +1343,10 @@ impl Perf {
     /// Re-read gameinfo.gi, keeping the pending changes.
     fn reload_file(&self) {
         if self.loading.get() || self.busy() {
+            self.reload_queued.set(true);
             return;
         }
+        self.reload_queued.set(false);
         self.loading.set(true);
         let deps = self.deps.clone();
         let weak = self.weak.clone();
@@ -1333,7 +1355,13 @@ impl Perf {
             move || load_file(&deps),
             move |result| {
                 let file = result.unwrap_or_else(|text| {
-                    (Err(text), false, BTreeMap::new(), BuilderStatus::default())
+                    (
+                        Err(text),
+                        false,
+                        BTreeMap::new(),
+                        BuilderStatus::default(),
+                        false,
+                    )
                 });
                 let _ = weak.upgrade_in_event_loop(move |_| {
                     with_perf(|p| {
@@ -1349,11 +1377,12 @@ impl Perf {
         }
     }
 
-    fn file_loaded(&self, (current, running, packs, builders): FileLoad) {
+    fn file_loaded(&self, (current, running, packs, builders, complock_on): FileLoad) {
         self.builders.set(builders);
         self.with_state(|s| {
             s.set_game_running(running);
             s.set_hitsound_detected(builders.hitsound);
+            s.set_presets_locked(complock_on);
         });
         match current {
             Ok(current) => {
@@ -1366,6 +1395,9 @@ impl Perf {
             }
         }
         *self.pack_installed.borrow_mut() = packs;
+        if complock_on {
+            self.clear_locked_preset();
+        }
         self.prune_pending();
         self.publish_changes();
         if !self.on_screen.get() {
@@ -2150,7 +2182,9 @@ impl Perf {
     }
 
     /// Stage a value, or drop the change when the file already has it.
+    /// Any direct or option edit promotes the key out of preset-derived keys.
     fn stage(&self, key: &str, name: &str, value: Option<String>) {
+        self.preset_keys.borrow_mut().remove(key);
         let unchanged = {
             let current = self.current.borrow();
             match (&value, current.get(key)) {
@@ -2173,19 +2207,45 @@ impl Perf {
         }
     }
 
-    /// Drop pending changes the file now already has.
-    fn prune_pending(&self) {
-        let staged: Vec<(String, ConfigEntry)> = self
-            .pending
-            .borrow()
-            .iter()
-            .map(|(k, e)| (k.clone(), e.clone()))
-            .collect();
-        for (key, entry) in staged {
-            if let Some(name) = entry.path.get(1) {
-                self.stage(&key, name, entry.value);
+    /// Discard preset-derived pending changes and `active-tier` when CompLock
+    /// locks presets, leaving individually edited settings intact.
+    fn clear_locked_preset(&self) -> bool {
+        let mut preset_keys = self.preset_keys.borrow_mut();
+        let had_keys = !preset_keys.is_empty();
+        if had_keys {
+            let mut pending = self.pending.borrow_mut();
+            for key in preset_keys.drain() {
+                pending.remove(&key);
             }
         }
+        drop(preset_keys);
+        let mut cleared_tier = false;
+        self.with_state(|s| {
+            if s.get_active_tier() >= 0 {
+                s.set_active_tier(-1);
+                cleared_tier = true;
+            }
+            if s.get_result_title().as_str().ends_with(" preset staged") {
+                s.set_result_title("".into());
+                s.set_result_detail("".into());
+                s.set_result_error(false);
+            }
+        });
+        had_keys || cleared_tier
+    }
+
+    /// Drop pending changes the file now already has.
+    fn prune_pending(&self) {
+        let current = self.current.borrow();
+        let mut pending = self.pending.borrow_mut();
+        pending.retain(|key, entry| match (&entry.value, current.get(key)) {
+            (Some(v), Some((_, c))) => !perf::values_equal(v, c),
+            (None, None) => false,
+            _ => true,
+        });
+        self.preset_keys
+            .borrow_mut()
+            .retain(|key| pending.contains_key(key));
     }
 
     fn refresh_after_edit(&self) {
@@ -2238,6 +2298,13 @@ impl Perf {
         if self.busy() {
             return;
         }
+        let locked = self
+            .weak
+            .upgrade()
+            .is_some_and(|app| app.global::<PerfState>().get_presets_locked());
+        if locked {
+            return;
+        }
         let Some(tier) = usize::try_from(index).ok().and_then(|i| Tier::ALL.get(i)) else {
             return;
         };
@@ -2249,9 +2316,14 @@ impl Perf {
             return;
         }
         self.pending.borrow_mut().clear();
+        self.preset_keys.borrow_mut().clear();
         for e in entries {
             if let Some(name) = e.path.get(1) {
-                self.stage(&name.to_ascii_lowercase(), name, e.value);
+                let key = name.to_ascii_lowercase();
+                self.stage(&key, name, e.value);
+                if self.pending.borrow().contains_key(&key) {
+                    self.preset_keys.borrow_mut().insert(key);
+                }
             }
         }
         self.note.borrow_mut().clear();
@@ -2291,6 +2363,7 @@ impl Perf {
             return;
         }
         self.pending.borrow_mut().clear();
+        self.preset_keys.borrow_mut().clear();
         for e in admission.entries {
             if let Some(name) = e.path.get(1) {
                 self.stage(&name.to_ascii_lowercase(), name, e.value);
@@ -2624,6 +2697,7 @@ impl Perf {
             .is_some_and(|a| a.global::<PerfState>().get_active_tier() >= 0);
         if had_tier {
             self.pending.borrow_mut().clear();
+            self.preset_keys.borrow_mut().clear();
         }
         for e in admission.entries {
             if let Some(name) = e.path.get(1) {
@@ -2711,9 +2785,13 @@ impl Perf {
                         self.pack_installed
                             .borrow_mut()
                             .insert(id.to_owned(), revision);
-                        if Self::row_id_of_mod(id) == "hpbars" {
-                            self.reload_file();
+                        self.with_state(|s| s.set_presets_locked(true));
+                        if self.clear_locked_preset() && self.on_screen.get() {
+                            self.refresh_list();
+                            self.publish_changes();
+                            self.publish_editor();
                         }
+                        self.reload_file();
                         crate::installed::reload();
                         crate::launch::refresh();
                         if !done.note.is_empty() {
@@ -2868,6 +2946,15 @@ impl Perf {
         if self.busy() || self.loading.get() {
             return;
         }
+        let locked = self
+            .weak
+            .upgrade()
+            .is_some_and(|app| app.global::<PerfState>().get_presets_locked());
+        if locked && self.clear_locked_preset() {
+            self.refresh_list();
+            self.publish_changes();
+            self.publish_editor();
+        }
         let entries: Vec<ConfigEntry> = self.pending.borrow().values().cloned().collect();
         if entries.is_empty() {
             return;
@@ -2900,6 +2987,7 @@ impl Perf {
         match result {
             Ok((current, original)) => {
                 self.pending.borrow_mut().clear();
+                self.preset_keys.borrow_mut().clear();
                 self.with_state(|s| {
                     s.set_active_tier(-1);
                     s.set_complock_staged(false);
@@ -2908,7 +2996,11 @@ impl Perf {
                 });
                 let packs = self.pack_installed.borrow().clone();
                 let builders = self.builders.get();
-                self.file_loaded((Ok(current), false, packs, builders));
+                let complock_on = self
+                    .weak
+                    .upgrade()
+                    .is_some_and(|app| app.global::<PerfState>().get_presets_locked());
+                self.file_loaded((Ok(current), false, packs, builders, complock_on));
                 crate::launch::refresh();
                 let what = if count == 1 {
                     "1 change".to_string()
@@ -2928,10 +3020,10 @@ impl Perf {
                 );
                 crate::downloads::record(
                     shiv_core::activity::ActivityKind::SettingsApplied,
-                    "Performance settings",
+                    "Gameinfo.gi settings",
                     &format!("Applied {what} to gameinfo.gi"),
                     crate::downloads::ActivityMeta {
-                        source: Some("Performance"),
+                        source: Some("Gameinfo.gi"),
                         target: Some("gameinfo.gi"),
                         folder: original.parent(),
                         ..crate::downloads::ActivityMeta::default()

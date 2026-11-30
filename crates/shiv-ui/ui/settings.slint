@@ -21,6 +21,8 @@ export global SettingsState {
     in property <bool> show-performance: true;
     in property <bool> show-repair: true;
     in property <bool> show-profiles: true;
+    // False where profiles cannot work (Windows, until symlinks do).
+    in property <bool> profiles-available: true;
     in property <bool> show-activity: true;
     in property <bool> show-tracker-links: true;
     in property <bool> show-nsfw-by-default: false;
@@ -567,8 +569,8 @@ export component SettingsPage inherits Rectangle {
                             toggled => { SettingsState.toggle-section("complock", !SettingsState.show-complock); }
                         }
                         VisibilityRow {
-                            label: "Performance";
-                            detail: "Performance presets and gameinfo.gi ConVar editor.";
+                            label: "Gameinfo.gi";
+                            detail: "Presets and the gameinfo.gi ConVar editor.";
                             checked: SettingsState.show-performance;
                             toggled => { SettingsState.toggle-section("performance", !SettingsState.show-performance); }
                         }
@@ -578,7 +580,7 @@ export component SettingsPage inherits Rectangle {
                             checked: SettingsState.show-repair;
                             toggled => { SettingsState.toggle-section("repair", !SettingsState.show-repair); }
                         }
-                        VisibilityRow {
+                        if SettingsState.profiles-available: VisibilityRow {
                             label: "Profiles";
                             detail: "Isolated mod profiles inside addons.";
                             checked: SettingsState.show-profiles;

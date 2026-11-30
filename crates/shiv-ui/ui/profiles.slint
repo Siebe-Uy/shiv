@@ -15,6 +15,9 @@ export struct ProfileRow {
 
 export global ProfilesState {
     in property <bool> supported: true;
+    // Hidden until export/import has a clear purpose.
+    // https://github.com/luxus/shiv/issues/109
+    in property <bool> show-transfer: false;
     // Profiles were turned on: the addons folder is a link to the active one.
     in property <bool> set-up: false;
     in property <LoadState> load-state: LoadState.loading;
@@ -164,6 +167,11 @@ component ProfileRowView inherits Rectangle {
                     disabled: root.locked;
                     clicked => { ProfilesState.switch-to(root.item.id); }
                 }
+                if ProfilesState.show-transfer: TextButton {
+                    text: "Export";
+                    disabled: root.locked;
+                    clicked => { ProfilesState.export-profile(root.item.id); }
+                }
                 TextButton {
                     text: "Rename";
                     disabled: root.locked;
@@ -205,11 +213,27 @@ export component ProfilesPage inherits Rectangle {
         padding-bottom: 0px;
         spacing: Theme.s2;
 
-        Text {
-            text: "Profiles";
-            color: Theme.text;
-            font-size: Theme.text-xl;
-            font-weight: 600;
+        HorizontalLayout {
+            spacing: Theme.s1;
+
+            Text {
+                text: "Profiles";
+                color: Theme.text;
+                font-size: Theme.text-xl;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            if ProfilesState.show-transfer && ProfilesState.load-state == LoadState.ready && !ProfilesState.set-up: TextButton {
+                text: "Export current mods\u{2026}";
+                disabled: root.locked;
+                clicked => { ProfilesState.export-profile(""); }
+            }
+            if ProfilesState.show-transfer && ProfilesState.load-state == LoadState.ready: Button {
+                text: "Import bundle\u{2026}";
+                disabled: root.locked;
+                clicked => { ProfilesState.pick-import(); }
+            }
         }
         Text {
             text: "Each profile has its own set of installed mods. Switching changes which mods the game loads.";

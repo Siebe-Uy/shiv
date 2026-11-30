@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -41,6 +41,35 @@ pub(crate) fn write_atomic_with_permissions(
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
+    Ok(())
+}
+
+/// The file a symlink points at. A path that is not a symlink is returned
+/// unchanged, so a later rename replaces that file and not the link.
+pub(crate) fn resolve_file(path: &Path) -> io::Result<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path),
+        Ok(_) => Ok(path.to_path_buf()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Verify that a sibling temporary file can be created and removed in `path`'s
+/// parent directory without touching `path`.
+#[cfg(windows)]
+pub(crate) fn probe_writable_dir(path: &Path) -> io::Result<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(
+        ".{name}.shiv-probe-{}-{}.tmp",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    drop(file);
+    let _ = fs::remove_file(&tmp);
     Ok(())
 }
 

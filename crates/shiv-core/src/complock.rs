@@ -1889,6 +1889,24 @@ pub struct VpkInspection {
     pub builder_pak: Option<BuilderPak>,
 }
 
+/// True when `installed` is an enabled mod whose id starts with [`MOD_PREFIX`].
+/// A disabled pak does not count: CompLock is not driving the game.
+#[must_use]
+pub fn is_enabled_mod(installed: &crate::sidecar::InstalledMod) -> bool {
+    installed
+        .sidecar
+        .as_ref()
+        .is_some_and(|sidecar| sidecar.mod_id.starts_with(MOD_PREFIX))
+        && installed.vpks.iter().any(|vpk| vpk.enabled)
+}
+
+/// True when an enabled mod whose id starts with [`MOD_PREFIX`] is in `addons`.
+/// A disabled pak does not count: CompLock is not driving the game.
+#[must_use]
+pub fn any_enabled(addons: &std::path::Path) -> bool {
+    crate::sidecar::group(addons).iter().any(is_enabled_mod)
+}
+
 /// True when an enabled CompLock HUD++ pak is present in `addons`
 /// (either managed by Shiv as `complock-hud` or detected via VPK `addoninfo`).
 #[must_use]
@@ -2713,5 +2731,40 @@ mod tests {
         assert!(hud_installed(&addons));
         std::fs::rename(&unmanaged_hud, addons.join("pak03_dir.vpk.disabled")).expect("disable");
         assert!(!hud_installed(&addons));
+    }
+
+    #[test]
+    fn an_enabled_complock_mod_counts_and_a_disabled_one_does_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let addons = dir.path().join("addons");
+        std::fs::create_dir_all(&addons).expect("addons");
+        assert!(!any_enabled(&addons));
+        std::fs::write(addons.join("pak08_dir.vpk"), b"vpk").expect("vpk");
+        crate::sidecar::write(
+            &addons,
+            &crate::sidecar::Sidecar {
+                mod_id: "complock-soundcap".into(),
+                name: "Sound cap".into(),
+                version: None,
+                version_label: None,
+                thumbnail_url: None,
+                vpks: vec!["pak08_dir.vpk".into()],
+                nsfw: None,
+                hero: None,
+                category: None,
+                notes: None,
+                source: None,
+                stamps: None,
+                unverified: None,
+            },
+        )
+        .expect("sidecar");
+        assert!(any_enabled(&addons));
+        std::fs::rename(
+            addons.join("pak08_dir.vpk"),
+            addons.join("pak08_dir.vpk.disabled"),
+        )
+        .expect("disable");
+        assert!(!any_enabled(&addons));
     }
 }

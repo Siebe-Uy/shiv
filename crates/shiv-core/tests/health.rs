@@ -325,6 +325,97 @@ fn writable_gameinfo_is_left_untouched() {
     assert_eq!(after.modified().unwrap(), before.modified().unwrap());
 }
 
+#[cfg(windows)]
+#[test]
+fn the_readonly_attribute_is_reported_and_left_unchanged() {
+    let game = Game::new();
+    let mut perms = fs::metadata(&game.paths.gameinfo).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&game.paths.gameinfo, perms).unwrap();
+    let bytes = fs::read(&game.paths.gameinfo).unwrap();
+    let findings = game.check();
+    assert!(
+        kinds(&findings).contains(&FindingKind::GameinfoUnwritable),
+        "{findings:#?}"
+    );
+    assert_eq!(fs::read(&game.paths.gameinfo).unwrap(), bytes);
+    assert!(
+        fs::metadata(&game.paths.gameinfo)
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+}
+
+/// A handle that shares delete but not write makes a write open fail with
+/// `ERROR_SHARING_VIOLATION`. That is not a read-only file, and the check
+/// does not rewrite it.
+#[cfg(windows)]
+#[test]
+fn a_share_delete_handle_is_not_a_read_only_gameinfo() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    let game = Game::new();
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&game.paths.gameinfo)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let before = fs::metadata(&game.paths.gameinfo)
+        .unwrap()
+        .modified()
+        .unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(&game.paths.gameinfo)
+        .unwrap();
+    assert!(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&game.paths.gameinfo)
+            .is_err()
+    );
+    let findings = game.check();
+    assert!(
+        !kinds(&findings).contains(&FindingKind::GameinfoUnwritable),
+        "{findings:#?}"
+    );
+    let after = fs::metadata(&game.paths.gameinfo)
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(after, before);
+    assert_eq!(
+        fs::read(&game.paths.gameinfo).unwrap(),
+        GAMEINFO_OK.as_bytes()
+    );
+    drop(held);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_share_read_only_handle_is_reported_as_unwritable() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    let game = Game::new();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&game.paths.gameinfo)
+        .unwrap();
+    let findings = game.check();
+    assert_eq!(
+        kinds(&findings),
+        vec![FindingKind::GameinfoUnwritable],
+        "{findings:#?}"
+    );
+    drop(held);
+}
+
 /// A header claiming a 4 GiB directory on a tiny file is reported as
 /// truncated from the header alone (vpk-parser's own test checks allocation).
 #[test]
@@ -348,16 +439,8 @@ fn gameinfo_unwritable_is_reported() {
     let game = Game::new();
     fs::set_permissions(&game.paths.gameinfo, fs::Permissions::from_mode(0o444)).unwrap();
     let findings = game.check();
-    // Root can write anyway; the check is meaningless there (the writable
-    // path is covered by `writable_gameinfo_is_left_untouched`).
-    if fs::OpenOptions::new()
-        .write(true)
-        .open(&game.paths.gameinfo)
-        .is_ok()
-    {
-        eprintln!("skipped: 0444 does not stop this user (root?) from writing");
-        return;
-    }
+    // No write bits: the editor refuses before renaming, including when this
+    // process is root and a GENERIC_WRITE open would succeed.
     assert_eq!(
         kinds(&findings),
         vec![FindingKind::GameinfoUnwritable],
@@ -367,6 +450,31 @@ fn gameinfo_unwritable_is_reported() {
         fs::read_to_string(&game.paths.gameinfo).unwrap(),
         GAMEINFO_OK
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_readonly_target_is_reported_and_symlink_stays_intact() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let game = Game::new();
+    let target = game.paths.root.join("managed-gameinfo.gi");
+    fs::rename(&game.paths.gameinfo, &target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
+    symlink(&target, &game.paths.gameinfo).unwrap();
+
+    let findings = game.check();
+    assert_eq!(
+        kinds(&findings),
+        vec![FindingKind::GameinfoUnwritable],
+        "{findings:#?}"
+    );
+    assert!(
+        fs::symlink_metadata(&game.paths.gameinfo)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), GAMEINFO_OK);
 }
 
 /// With a record of the bytes Shiv wrote: the same bytes against a moved

@@ -317,13 +317,17 @@ export component LaunchDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.s1;
                 Text {
-                    text: "Problems found before launch";
+                    text: LaunchState.findings.length > 0 || LaunchState.repair-stale
+                        ? "Problems found before launch"
+                        : "Ready to launch";
                     color: Theme.text;
                     font-size: Theme.text-xl;
                     font-weight: 600;
                 }
                 Text {
-                    text: LaunchState.problems-text + ". These can stop mods from loading or crash the game.";
+                    text: LaunchState.findings.length > 0 || LaunchState.repair-stale
+                        ? LaunchState.problems-text + ". These can stop mods from loading or crash the game."
+                        : "Nothing needs attention.";
                     color: Theme.text-muted;
                     font-size: Theme.text-md;
                     wrap: word-wrap;
@@ -393,10 +397,15 @@ export component LaunchDialog inherits Rectangle {
                     text: "Fix mount";
                     clicked => { LaunchState.fix-mount(); }
                 }
-                Button {
+                if LaunchState.findings.length > 0 || LaunchState.repair-stale: Button {
                     text: "Launch anyway";
                     primary: true;
                     clicked => { LaunchState.launch-anyway(); }
+                }
+                if LaunchState.findings.length == 0 && !LaunchState.repair-stale: Button {
+                    text: "Launch";
+                    primary: true;
+                    clicked => { LaunchState.launch(); }
                 }
             }
         }

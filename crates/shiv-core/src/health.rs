@@ -1,12 +1,13 @@
 //! Pre-launch health check: read-only inspection of the addons folder and
-//! `gameinfo.gi`. Nothing here writes, renames or deletes; repair is separate.
+//! `gameinfo.gi`. Nothing here modifies, renames, or deletes `gameinfo.gi`,
+//! and a read-only attribute is never cleared. Repair is separate.
 //!
 //! Search-path detection follows the old manager's `gameinfo_search_paths.rs`
 //! (`KeyValues` sites under `GameInfo/FileSystem/SearchPaths`, conditions resolved
 //! for the Windows game client) without its editing logic.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -353,9 +354,10 @@ fn check_gameinfo(paths: &GamePaths, findings: &mut Vec<Finding>) {
             return;
         }
     };
-    // Opening for writing without create, truncate or append changes nothing on
-    // disk; it is the reliable test (ownership, ACLs, read-only mounts).
-    if let Err(e) = OpenOptions::new().write(true).open(gameinfo) {
+    // Same replaceability answer as the editor without modifying gameinfo.gi:
+    // read-only attributes block the replace, while a Windows sharing violation
+    // that still allows DELETE and sibling temp files does not.
+    if let Some(e) = perf::edit_error(gameinfo) {
         findings.push(Finding::new(
             FindingKind::GameinfoUnwritable,
             gameinfo,
