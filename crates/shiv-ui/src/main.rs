@@ -298,7 +298,7 @@ pub(crate) fn game_running() -> bool {
     }
     #[cfg(not(test))]
     {
-        shiv_core::game::running_here()
+        game_running_here()
     }
 }
 

@@ -12,6 +12,8 @@ pub struct ProcessView {
     pub exe_unreadable: bool,
     /// argv[0] as the process wrote it. Under Proton this is a Windows path.
     pub argv0: Option<String>,
+    /// Working directory when readable (`/proc/<pid>/cwd` on Linux).
+    pub cwd: Option<std::path::PathBuf>,
 }
 
 /// Names (process name and argv[0] basename) of every running process.
@@ -78,11 +80,13 @@ fn scan_proc_with(
         });
         if want_exe(&names, argv0.as_deref()) {
             let exe = std::fs::read_link(dir.join("exe"));
+            let cwd = std::fs::read_link(dir.join("cwd")).ok();
             views.push(ProcessView {
                 names,
                 exe: exe.as_ref().ok().cloned(),
                 exe_unreadable: exe.is_err(),
                 argv0,
+                cwd,
             });
         } else if keep_all {
             views.push(ProcessView {
@@ -90,6 +94,7 @@ fn scan_proc_with(
                 exe: None,
                 exe_unreadable: false,
                 argv0,
+                cwd: None,
             });
         }
     }

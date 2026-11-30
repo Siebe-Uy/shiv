@@ -149,14 +149,17 @@ pub fn is_running() -> bool {
 
 /// True while a game process (`deadlock`, `project8`, `citadel`) is this
 /// install. `root` is the Deadlock folder (`GamePaths::root`): the executable
-/// path, or argv[0] under Proton, has to start with it. A matching name whose
-/// executable path cannot be read counts as this install.
+/// path, `argv[0]` under Proton, or working directory has to start with it (or
+/// its canonicalized target, e.g. when `~/.steam/steam` symlinks to
+/// `~/.local/share/Steam`). A matching name whose executable path cannot be
+/// read counts as this install.
 #[must_use]
 pub fn running_at(root: &Path) -> bool {
     let views = platform::matching_process_views(|names, argv0| {
         names.iter().any(|n| is_game_process_name(n)) || argv0.is_some_and(is_game_process_name)
     });
-    running_among(&views, root)
+    let canon_root = std::fs::canonicalize(root).ok();
+    running_among_with_canonical(&views, root, canon_root.as_deref())
 }
 
 /// [`locate`] then [`running_at`]. A machine with no install falls back to
@@ -169,11 +172,26 @@ pub fn running_here() -> bool {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn running_among(views: &[platform::ProcessView], root: &Path) -> bool {
-    views.iter().any(|view| process_is_this_install(view, root))
+    running_among_with_canonical(views, root, None)
 }
 
-fn process_is_this_install(view: &platform::ProcessView, root: &Path) -> bool {
+fn running_among_with_canonical(
+    views: &[platform::ProcessView],
+    root: &Path,
+    canon_root: Option<&Path>,
+) -> bool {
+    views
+        .iter()
+        .any(|view| process_is_this_install(view, root, canon_root))
+}
+
+fn process_is_this_install(
+    view: &platform::ProcessView,
+    root: &Path,
+    canon_root: Option<&Path>,
+) -> bool {
     let named = view.names.iter().any(|n| is_game_process_name(n))
         || view.argv0.as_deref().is_some_and(is_game_process_name);
     if !named {
@@ -182,16 +200,45 @@ fn process_is_this_install(view: &platform::ProcessView, root: &Path) -> bool {
     if view.exe_unreadable {
         return true;
     }
+    let matches_any_root =
+        |raw: &str| under_text(raw, root) || canon_root.is_some_and(|canon| under_text(raw, canon));
     if view
         .exe
         .as_ref()
-        .is_some_and(|exe| under_install(exe, root))
+        .is_some_and(|exe| matches_any_root(&exe.to_string_lossy()))
     {
         return true;
     }
-    view.argv0
-        .as_deref()
-        .is_some_and(|argv0| under_text(argv0, root))
+    if view.argv0.as_deref().is_some_and(matches_any_root) {
+        return true;
+    }
+    if view
+        .cwd
+        .as_ref()
+        .is_some_and(|cwd| matches_any_root(&cwd.to_string_lossy()))
+    {
+        return true;
+    }
+    let exe_is_game_binary = view
+        .exe
+        .as_ref()
+        .and_then(|exe| exe.file_name())
+        .and_then(|name| name.to_str())
+        .is_some_and(is_game_process_name);
+    // Proton/Wine wrappers may report only a bare argv0 (`deadlock.exe`); count
+    // those unless an anchored path proves they belong to another install.
+    !exe_is_game_binary
+        && view.cwd.is_none()
+        && !view.argv0.as_deref().is_some_and(is_absolute_host_path)
+}
+
+fn is_absolute_host_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    raw.starts_with('/')
+        || matches!(
+            bytes,
+            [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()
+        )
 }
 
 fn is_game_process_name(name: &str) -> bool {
@@ -199,10 +246,6 @@ fn is_game_process_name(name: &str) -> bool {
     let lower = base.to_ascii_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
     matches!(stem, "deadlock" | "project8" | "citadel")
-}
-
-fn under_install(path: &Path, root: &Path) -> bool {
-    under_text(&path.to_string_lossy(), root)
 }
 
 fn under_text(path: &str, root: &Path) -> bool {
@@ -216,12 +259,18 @@ fn under_text(path: &str, root: &Path) -> bool {
 
 fn canon_path(raw: &str) -> String {
     let slashed = raw.replace('\\', "/");
-    let trimmed = slashed.trim_end_matches('/');
-    let without_drive = match trimmed.as_bytes() {
-        [_, b':', b'/', ..] => &trimmed[2..],
-        _ => trimmed,
+    let without_drive = match slashed.as_bytes() {
+        [_, b':', b'/', ..] => &slashed[2..],
+        _ => slashed.as_str(),
     };
-    without_drive.to_ascii_lowercase()
+    let host_stripped = if let Some(rest) = without_drive.strip_prefix("/run/host")
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        rest
+    } else {
+        without_drive
+    };
+    host_stripped.trim_end_matches('/').to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -266,6 +315,7 @@ mod tests {
             exe: exe.map(PathBuf::from),
             exe_unreadable: exe.is_none(),
             argv0: argv0.map(str::to_owned),
+            cwd: None,
         };
         assert!(running_among(
             &[view(
@@ -301,6 +351,70 @@ mod tests {
             &here
         ));
         assert!(!running_among(&[view("python3", None, None)], &other));
+    }
+
+    #[test]
+    fn proton_cwd_flatpak_host_prefix_and_bare_argv0_are_matched() {
+        let here = PathBuf::from("/home/u/.local/share/Steam/steamapps/common/Deadlock");
+        let mut with_cwd = platform::ProcessView {
+            names: vec!["deadlock.exe".into()],
+            exe: Some(PathBuf::from("/usr/bin/wine64-preloader")),
+            exe_unreadable: false,
+            argv0: Some("C:\\Program Files\\Deadlock\\deadlock.exe".into()),
+            cwd: Some(here.join("game/bin/win64")),
+        };
+        assert!(running_among(&[with_cwd.clone()], &here));
+
+        with_cwd.cwd = Some(PathBuf::from("/other/Deadlock/game/bin/win64"));
+        assert!(!running_among(&[with_cwd], &here));
+
+        let flatpak_view = platform::ProcessView {
+            names: vec!["deadlock.exe".into()],
+            exe: Some(PathBuf::from("/usr/bin/wine64-preloader")),
+            exe_unreadable: false,
+            argv0: Some(
+                "Z:\\run\\host\\home\\u\\.local\\share\\Steam\\steamapps\\common\\Deadlock\\game\\bin\\win64\\deadlock.exe".into(),
+            ),
+            cwd: None,
+        };
+        assert!(running_among(&[flatpak_view], &here));
+
+        let bare_proton_view = platform::ProcessView {
+            names: vec!["deadlock.exe".into()],
+            exe: Some(PathBuf::from("/usr/bin/wine64-preloader")),
+            exe_unreadable: false,
+            argv0: Some("deadlock.exe".into()),
+            cwd: None,
+        };
+        assert!(running_among(&[bare_proton_view], &here));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_at_matches_symlinked_steam_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_root = dir
+            .path()
+            .join("local/share/Steam/steamapps/common/Deadlock");
+        std::fs::create_dir_all(&real_root).unwrap();
+        let symlink_steam = dir.path().join("dot-steam");
+        std::os::unix::fs::symlink(dir.path().join("local/share/Steam"), &symlink_steam).unwrap();
+        let link_root = symlink_steam.join("steamapps/common/Deadlock");
+        let canon = std::fs::canonicalize(&link_root).unwrap();
+
+        let argv0 = format!("Z:{}\\game\\bin\\win64\\deadlock.exe", real_root.display());
+        let proton_view = platform::ProcessView {
+            names: vec!["deadlock.exe".into()],
+            exe: Some(PathBuf::from("/usr/bin/wine64-preloader")),
+            exe_unreadable: false,
+            argv0: Some(argv0),
+            cwd: None,
+        };
+        assert!(running_among_with_canonical(
+            &[proton_view],
+            &link_root,
+            Some(&canon)
+        ));
     }
 
     #[test]

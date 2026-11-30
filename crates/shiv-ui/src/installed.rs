@@ -19,7 +19,7 @@ use shiv_core::activity::ActivityKind;
 use shiv_core::addons::{self, AddonsError};
 use shiv_core::complock;
 use shiv_core::drift::{self, Drift, Published};
-use shiv_core::game::{self, GameError, GamePaths};
+use shiv_core::game::{GameError, GamePaths};
 use shiv_core::install::{self, InstallError, MatchReason};
 use shiv_core::registry::{self, AddedSource};
 use shiv_core::reset::{self, ResetError};
@@ -55,7 +55,7 @@ impl Deps {
     fn system(pack: Arc<PackStore>) -> Self {
         Deps {
             locate: Arc::new(crate::locate_game),
-            running: Arc::new(game::running_here),
+            running: Arc::new(crate::game_running_here),
             download: Arc::new(|url, dest| {
                 Client::new(crate::DEFAULT_API_URL)
                     .fetch_cancellable(url, dest, &AtomicBool::new(false), |_, _| {}, None)

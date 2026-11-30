@@ -63,7 +63,7 @@ impl Deps {
         let download = client.clone();
         Deps {
             locate: Arc::new(crate::locate_game),
-            running: Arc::new(shiv_core::game::running_here),
+            running: Arc::new(crate::game_running_here),
             fetch: Arc::new(move |etag| {
                 client
                     .perf_catalog(etag)
