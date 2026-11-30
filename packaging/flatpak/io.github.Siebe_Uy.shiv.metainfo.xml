@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.12.0" date="2026-11-30">
+      <description>
+        <p>Open mod details automatically when focusing Shiv with a copied GameBanana, Deadlocker, 1-click, or custom-source URL, fix Windows self-update redirects to release-assets.githubusercontent.com, center top-bar tab padding and active underlines, wrap Crosshair convar commands so normal window widths fit cleanly, and parallelize standalone Repair analysis with upstream localization_overlay changes.</p>
+      </description>
+    </release>
     <release version="0.11.2" date="2026-11-30">
       <description>
         <p>Fix gameinfo.gi editability checks and automatic addons mounting, polish Launch dialog and top-bar layout, lock presets while CompLock is enabled, and hide unsupported Profiles on Windows.</p>
