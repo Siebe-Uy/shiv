@@ -430,3 +430,53 @@ fn transport_errors_are_reported_as_network_not_file_io() {
     );
     assert!(!err.to_string().contains("file error"), "{err}");
 }
+
+#[test]
+fn fetch_cancellable_follows_allowed_cross_origin_redirect_and_refuses_disallowed() {
+    use std::sync::atomic::AtomicBool;
+
+    let cdn = stub(1, |req| {
+        assert_eq!(req.url(), "/asset.exe");
+        Response::from_data(b"binary-bytes".to_vec())
+    });
+    let cdn_for_origin = cdn.clone();
+    let origin = stub(2, move |req| match req.url() {
+        "/allowed" => Response::from_string("").with_status_code(302).with_header(
+            Header::from_bytes("Location", format!("{cdn_for_origin}/asset.exe")).unwrap(),
+        ),
+        "/disallowed" => Response::from_string("")
+            .with_status_code(302)
+            .with_header(Header::from_bytes("Location", "https://evil.example/asset.exe").unwrap()),
+        _ => Response::from_string("").with_status_code(404),
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let origins = vec![origin.clone(), cdn];
+
+    let ok_dest = dir.path().join("ok.exe");
+    Client::new(&origin)
+        .fetch_cancellable(
+            &format!("{origin}/allowed"),
+            &ok_dest,
+            &cancel,
+            |_, _| {},
+            Some(&origins),
+        )
+        .unwrap();
+    assert_eq!(std::fs::read(&ok_dest).unwrap(), b"binary-bytes");
+
+    let bad_dest = dir.path().join("bad.exe");
+    let err = Client::new(&origin)
+        .fetch_cancellable(
+            &format!("{origin}/disallowed"),
+            &bad_dest,
+            &cancel,
+            |_, _| {},
+            Some(&origins),
+        )
+        .expect_err("disallowed redirect origin must be refused");
+    assert!(matches!(err, ApiError::RedirectRefused(_)), "{err:?}");
+    assert!(!err.to_string().contains("could not parse"), "{err}");
+    assert!(!bad_dest.exists());
+}

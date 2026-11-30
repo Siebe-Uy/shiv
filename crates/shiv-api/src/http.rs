@@ -86,9 +86,12 @@ pub(crate) fn get_with_redirects(
         if let Some(origins) = allowed_origins
             && !origin_allowed(&current, origins)
         {
-            return Err(ApiError::Parse(format!(
-                "redirect target is outside the source's allowed origins: {current}"
-            )));
+            let kind = if hops == 0 {
+                "URL is outside the source's allowed origins"
+            } else {
+                "redirect target is outside the source's allowed origins"
+            };
+            return Err(ApiError::RedirectRefused(format!("{kind}: {current}")));
         }
         let mut req = agent.get(&current);
         for (name, value) in headers {
@@ -116,8 +119,8 @@ pub(crate) fn get_with_redirects(
         };
         let next = resolve_url(&current, location);
         if is_https(&current) && !is_https(&next) {
-            return Err(ApiError::Network(format!(
-                "refused redirect downgrade from HTTPS to {next}"
+            return Err(ApiError::RedirectRefused(format!(
+                "downgrade from HTTPS to {next}"
             )));
         }
         current = next;

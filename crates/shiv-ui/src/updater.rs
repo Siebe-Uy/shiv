@@ -409,9 +409,11 @@ fn perform_update(target: &Target, weak: &slint::Weak<App>) -> Result<Applied, S
     let digest = release
         .asset(&format!("{file}.sha256"))
         .ok_or_else(|| format!("the release publishes no {file}.sha256"))?;
-    let hex = digest_hex(&asset_digest(&digest.url).map_err(|e| e.to_string())?)
-        .ok_or("the release's sha256 file is malformed")?
-        .to_owned();
+    let hex = digest_hex(
+        &asset_digest(&digest.url).map_err(|e| format!("could not download {file}.sha256: {e}"))?,
+    )
+    .ok_or("the release's sha256 file is malformed")?
+    .to_owned();
 
     let staged = match target {
         Target::Swap(path) => sibling(path, ".new"),

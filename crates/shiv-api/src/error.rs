@@ -6,6 +6,8 @@ pub enum ApiError {
     Http { status: u16, url: String },
     #[error("network error: {0}")]
     Network(String),
+    #[error("redirect refused: {0}")]
+    RedirectRefused(String),
     #[error("could not parse response: {0}")]
     Parse(String),
     #[error("file error: {0}")]

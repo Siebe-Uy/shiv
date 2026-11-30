@@ -16,10 +16,12 @@ pub const API_ORIGIN: &str = "https://api.github.com";
 
 /// The origins an asset or its `.sha256` may be fetched from: the link
 /// starts on `github.com` and redirects to
+/// `release-assets.githubusercontent.com` or
 /// `objects.githubusercontent.com`.
 pub const ASSET_ORIGINS: &[&str] = &[
     "https://github.com",
     "https://objects.githubusercontent.com",
+    "https://release-assets.githubusercontent.com",
 ];
 
 /// A release answer with its asset list stays far under this.
@@ -143,9 +145,10 @@ pub fn asset_digest(url: &str) -> Result<String, ApiError> {
 /// # Errors
 ///
 /// [`ApiError::Http`] for a non-2xx answer; [`ApiError::Network`] for a
-/// transport failure or a body exceeding `limit`; [`ApiError::Parse`] when
-/// `url` or any redirect target sits outside [`ASSET_ORIGINS`], or when the
-/// body is not valid UTF-8.
+/// transport failure or a body exceeding `limit`;
+/// [`ApiError::RedirectRefused`] when `url` or any redirect target sits
+/// outside [`ASSET_ORIGINS`]; [`ApiError::Parse`] when the body is not valid
+/// UTF-8.
 pub fn release_asset_text(url: &str, user_agent: &str, limit: u64) -> Result<String, ApiError> {
     pinned_text(url, &asset_origins(), user_agent, limit)
 }
@@ -315,7 +318,8 @@ mod tests {
     #[test]
     fn release_asset_text_and_pinned_text_enforce_origins_redirects_and_size_caps() {
         let err = release_asset_text("https://evil.example/meta.json", "shiv", 1024).unwrap_err();
-        assert!(matches!(err, ApiError::Parse(_)), "{err:?}");
+        assert!(matches!(err, ApiError::RedirectRefused(_)), "{err:?}");
+        assert!(!err.to_string().contains("could not parse"), "{err}");
 
         let server = tiny_http::Server::http("127.0.0.1:0").expect("stub");
         let origin = format!("http://{}", server.server_addr().to_ip().expect("ip"));
@@ -350,9 +354,44 @@ mod tests {
         let cross_origin =
             pinned_text(&format!("{origin}/redirect-evil"), &origins, "shiv", 16).unwrap_err();
         assert!(
-            matches!(cross_origin, ApiError::Parse(_)),
+            matches!(cross_origin, ApiError::RedirectRefused(_)),
             "{cross_origin:?}"
         );
+        assert!(
+            !cross_origin.to_string().contains("could not parse"),
+            "{cross_origin}"
+        );
+    }
+
+    #[test]
+    fn asset_origins_allow_exact_github_release_hosts_and_refuse_others() {
+        let origins = asset_origins();
+        for allowed in [
+            "https://github.com/luxus/shiv/releases/download/v0.11.2/Shiv-0.11.2-x64-portable.exe",
+            "https://github.com/luxus/shiv/releases/download/v0.11.2/Shiv-0.11.2-x64-portable.exe.sha256",
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/asset",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1458007301/abc",
+        ] {
+            assert!(
+                crate::native::origin_allowed(allowed, &origins),
+                "expected allowed: {allowed}"
+            );
+        }
+        for refused in [
+            "http://github.com/luxus/shiv/releases/download/v0.11.2/a.exe",
+            "http://release-assets.githubusercontent.com/a",
+            "http://objects.githubusercontent.com/a",
+            "https://raw.githubusercontent.com/luxus/shiv/main/a",
+            "https://evil-release-assets.githubusercontent.com/a",
+            "https://release-assets.githubusercontent.com.evil.example/a",
+            "https://release-assets.githubusercontent.com@evil.example/a",
+            "https://evil.example/release-assets.githubusercontent.com/a",
+        ] {
+            assert!(
+                !crate::native::origin_allowed(refused, &origins),
+                "expected refused: {refused}"
+            );
+        }
     }
 
     #[test]
