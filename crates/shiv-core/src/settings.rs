@@ -53,6 +53,27 @@ impl StartupScreen {
     }
 }
 
+/// Where Shiv places primary navigation and launch controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NavLayout {
+    #[default]
+    Sidebar,
+    TopBar,
+}
+
+impl NavLayout {
+    pub const ALL: [Self; 2] = [Self::Sidebar, Self::TopBar];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sidebar => "Sidebar",
+            Self::TopBar => "Top bar",
+        }
+    }
+}
+
 /// Optional sidebar sections and panels that the user can hide.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -117,6 +138,7 @@ const fn default_auto_check_updates() -> bool {
 #[serde(default)]
 pub struct AppSettings {
     pub startup_screen: StartupScreen,
+    pub nav_layout: NavLayout,
     pub hidden: HiddenSections,
     pub tracker: TrackerPreferences,
     pub show_nsfw_by_default: bool,
@@ -129,6 +151,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             startup_screen: StartupScreen::default(),
+            nav_layout: NavLayout::default(),
             hidden: HiddenSections::default(),
             tracker: TrackerPreferences::default(),
             show_nsfw_by_default: false,
@@ -265,6 +288,7 @@ mod tests {
 
         let custom = AppSettings {
             startup_screen: StartupScreen::Performance,
+            nav_layout: NavLayout::TopBar,
             hidden: HiddenSections {
                 crosshair: true,
                 complock: false,
@@ -295,7 +319,9 @@ mod tests {
 
         let legacy_path = dir.path().join("legacy.json");
         fs::write(&legacy_path, b"{}").unwrap();
-        assert!(load_from(&legacy_path).auto_check_updates);
+        let legacy = load_from(&legacy_path);
+        assert!(legacy.auto_check_updates);
+        assert_eq!(legacy.nav_layout, NavLayout::Sidebar);
     }
 
     #[test]

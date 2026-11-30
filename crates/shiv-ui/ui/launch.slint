@@ -177,6 +177,72 @@ export component LaunchPanel inherits VerticalLayout {
     }
 }
 
+// Compact horizontal launch bar for the top-bar layout.
+export component TopLaunchBar inherits HorizontalLayout {
+    in property <bool> settings-active: false;
+    callback open-settings();
+    spacing: Theme.s1;
+    alignment: end;
+
+    if (LaunchState.findings.length > 0 || LaunchState.repair-stale) && !LaunchState.busy: HorizontalLayout {
+        spacing: 4px;
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: Theme.danger;
+        }
+        Text {
+            text: LaunchState.problems-short;
+            color: Theme.text-muted;
+            font-size: Theme.text-sm;
+            vertical-alignment: center;
+        }
+        TextButton {
+            y: (parent.height - self.height) / 2;
+            text: "Review";
+            clicked => { LaunchState.review(); }
+        }
+    }
+
+    if LaunchState.busy || LaunchState.status-text != "": Text {
+        max-width: 180px;
+        text: LaunchState.busy ? LaunchState.busy-text : LaunchState.status-text;
+        color: LaunchState.status-error && !LaunchState.busy ? Theme.danger : Theme.text-muted;
+        font-size: Theme.text-sm;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if LaunchState.waiting: TextButton {
+        y: (parent.height - self.height) / 2;
+        text: "Cancel launch";
+        clicked => { LaunchState.cancel-launch(); }
+    }
+
+    if LaunchState.can-launch-vanilla: TextButton {
+        y: (parent.height - self.height) / 2;
+        text: "Launch without mods";
+        disabled: LaunchState.busy || LaunchState.running;
+        clicked => { LaunchState.launch-vanilla(); }
+    }
+
+    Button {
+        y: (parent.height - self.height) / 2;
+        text: LaunchState.running ? "Running" : "Launch";
+        primary: true;
+        disabled: LaunchState.busy || LaunchState.running;
+        clicked => { LaunchState.launch(); }
+    }
+
+    SettingsButton {
+        y: (parent.height - self.height) / 2;
+        active: root.settings-active;
+        clicked => { root.open-settings(); }
+    }
+}
+
 component FindingView inherits Rectangle {
     in property <FindingRow> item;
     height: layout.preferred-height;

@@ -4,12 +4,12 @@ import { Screen, Theme } from "theme.slint";
 import { BrowsePage, BrowseState, ModRow, LoadState, InstallState, DownloadPicker, DownloadRow, ModDetail, GalleryThumb, HeroOption, ImageState, TabLoad, TextRow } from "browse.slint";
 import { InstalledPage, InstalledState, InstalledRow, SourceKind, ConflictDialog, ConflictState, SlotDialog, ModEditDialog, ModEditState, LocalInstallDialog, LocalInstallState, UpdateFileDialog, UpdateFileState, RestoreDialog, RestoreState, DropState, DropOverlay } from "installed.slint";
 import { SourcesState, SourceRow } from "sources.slint";
-import { LaunchPanel, LaunchDialog, LaunchState, FindingRow } from "launch.slint";
+import { LaunchPanel, TopLaunchBar, LaunchDialog, LaunchState, FindingRow } from "launch.slint";
 import { RepairPage, RepairDialog, RepairState, RepairRow, RepairTone, RepairConfirm } from "repair.slint";
 import { CrosshairPage, CrosshairState, CrosshairValues, CrosshairField } from "crosshair.slint";
 import { DownloadsPage, DownloadsState, TransferRow, DownloadPhase } from "downloads.slint";
 import { ProfilesPage, ProfilesImportDialog, ProfilesState, ProfileRow } from "profiles.slint";
-import { Dropdown, TooltipLayer } from "widgets.slint";
+import { Dropdown, TextButton, TooltipLayer } from "widgets.slint";
 import { CompLockPage, PerformancePage, PerfState, PerfTier, PerfComplock, PerfPackRow, PerfPackKind, PerfRow, PerfControl, PerfEditor, PerfChange } from "performance.slint";
 import { SettingsPage, SettingsState, TrackerLinksPanel } from "settings.slint";
 import { UpdateState } from "update.slint";
@@ -61,6 +61,57 @@ component NavItem inherits Rectangle {
         font-size: Theme.text-sm;
         font-weight: 600;
         vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TopNavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <string> badge;
+    callback clicked;
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    height: Theme.control-h;
+    width: row.preferred-width + 2 * Theme.s1 + 4px;
+    border-radius: Theme.radius;
+    background: root.active ? Theme.raised : (ta.has-hover ? Theme.hover : transparent);
+
+    row := HorizontalLayout {
+        x: Theme.s1 + 2px;
+        spacing: 6px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.text-muted;
+            font-size: Theme.text-md;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+        }
+        if root.badge != "": Text {
+            text: root.badge;
+            color: Theme.accent;
+            font-size: Theme.text-sm;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    Rectangle {
+        x: Theme.s1;
+        y: parent.height - 2px;
+        width: parent.width - 2 * Theme.s1;
+        height: 2px;
+        background: Theme.accent;
+        visible: root.active;
     }
 
     ta := TouchArea {
@@ -143,209 +194,370 @@ export component App inherits Window {
         LaunchState.refresh();
     }
 
-    HorizontalLayout {
-        Rectangle {
-            width: 228px;
+    VerticalLayout {
+        if SettingsState.top-bar-layout: Rectangle {
             background: Theme.sidebar;
+            height: top-layout.preferred-height;
 
-            VerticalLayout {
-                padding: Theme.s2;
+            top-layout := VerticalLayout {
+                padding-left: Theme.s2;
+                padding-right: Theme.s2;
+                padding-top: Theme.s1;
+                padding-bottom: 4px;
                 spacing: 4px;
 
-                Rectangle {
-                    height: 48px;
+                HorizontalLayout {
+                    spacing: Theme.s2;
+                    alignment: stretch;
 
-                    Image {
-                        x: Theme.s2;
+                    HorizontalLayout {
+                        spacing: Theme.s1;
+                        alignment: start;
+                        Image {
+                            y: (parent.height - self.height) / 2;
+                            width: 72px;
+                            height: 28px;
+                            source: @image-url("assets/shiv-wordmark.svg");
+                            image-fit: contain;
+                            horizontal-alignment: left;
+                        }
+                        if root.app-version != "": Text {
+                            text: root.app-version;
+                            color: Theme.text-faint;
+                            font-size: Theme.text-sm;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                            accessible-label: "Shiv version " + root.app-version;
+                        }
+                    }
+
+                    if ProfilesState.set-up: Dropdown {
+                        width: 150px;
+                        label: "Profile";
+                        options: ProfilesState.names;
+                        current-index <=> ProfilesState.active-index;
+                        disabled: ProfilesState.busy;
+                        selected(i) => { ProfilesState.switch-index(i); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    if !UpdateState.busy && !UpdateState.ready && UpdateState.version != "": TextButton {
                         y: (parent.height - self.height) / 2;
-                        width: 84px;
-                        height: 36px;
-                        source: @image-url("assets/shiv-wordmark.svg");
-                        image-fit: contain;
-                        horizontal-alignment: left;
+                        text: UpdateState.managed != ""
+                            ? "Shiv " + UpdateState.version
+                            : "Update to " + UpdateState.version;
+                        clicked => {
+                            if (UpdateState.managed != "") {
+                                UpdateState.open-release();
+                            } else {
+                                UpdateState.apply();
+                            }
+                        }
+                    }
+                    if !UpdateState.busy && UpdateState.ready: TextButton {
+                        y: (parent.height - self.height) / 2;
+                        text: "Restart into " + UpdateState.version;
+                        clicked => { UpdateState.restart(); }
                     }
 
-                    if root.app-version != "": Text {
-                        x: parent.width - Theme.s2 - self.width;
-                        y: (parent.height - self.height) / 2 + 4px;
-                        text: root.app-version;
-                        color: Theme.text-faint;
-                        font-size: Theme.text-sm;
-                        horizontal-alignment: right;
-                        accessible-role: text;
-                        accessible-label: "Shiv version " + root.app-version;
-                    }
-                }
+                    if SettingsState.tracker-ready: TrackerLinksPanel { compact: true; }
 
-                if ProfilesState.set-up: Dropdown {
-                    label: "Profile";
-                    options: ProfilesState.names;
-                    current-index <=> ProfilesState.active-index;
-                    disabled: ProfilesState.busy;
-                    selected(i) => { ProfilesState.switch-index(i); }
-                }
-
-                NavItem {
-                    label: "Browse";
-                    active: root.screen == Screen.browse;
-                    clicked => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.browse;
-                    }
-                }
-                NavItem {
-                    label: "Installed";
-                    active: root.screen == Screen.installed;
-                    clicked => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.installed;
-                    }
-                }
-                if SettingsState.show-crosshair: NavItem {
-                    label: "Crosshair";
-                    active: root.screen == Screen.crosshair;
-                    clicked => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.crosshair;
-                    }
-                }
-                if SettingsState.show-complock: NavItem {
-                    label: "CompLock";
-                    active: root.screen == Screen.complock;
-                    clicked => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.complock;
-                    }
-                }
-                if SettingsState.show-performance: NavItem {
-                    label: "Performance";
-                    active: root.screen == Screen.performance;
-                    clicked => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.performance;
-                    }
-                }
-                if SettingsState.show-repair: NavItem {
-                    label: "Repair";
-                    active: root.screen == Screen.repair;
-                    badge: RepairState.fixable-count > 0 ? RepairState.fixable-count : "";
-                    clicked => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.repair;
-                    }
-                }
-                if SettingsState.show-profiles: NavItem {
-                    label: "Profiles";
-                    active: root.screen == Screen.profiles;
-                    clicked => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.profiles;
-                    }
-                }
-                if SettingsState.show-activity: NavItem {
-                    label: "Activity";
-                    active: root.screen == Screen.activity;
-                    badge: DownloadsState.active-count > 0 ? DownloadsState.active-count : "";
-                    clicked => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.activity;
-                    }
-                }
-
-                Rectangle { vertical-stretch: 1; }
-
-                Rectangle {
-                    height: 1px;
-                    background: Theme.border;
-                }
-
-                // Only surface update/restart action rows in the sidebar when a
-                // newer Shiv release was found; manual checks live in Settings.
-                if !UpdateState.busy && !UpdateState.ready && UpdateState.version != "": UpdateRow {
-                    label: UpdateState.managed != ""
-                        ? "Shiv " + UpdateState.version + " — see the release"
-                        : "Update to " + UpdateState.version;
-                    strong: true;
-                    clicked => {
-                        if (UpdateState.managed != "") {
-                            UpdateState.open-release();
-                        } else {
-                            UpdateState.apply();
+                    TopLaunchBar {
+                        settings-active: root.screen == Screen.settings;
+                        open-settings => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.settings;
                         }
                     }
                 }
-                if !UpdateState.busy && UpdateState.ready: UpdateRow {
-                    label: "Restart into " + UpdateState.version;
-                    strong: true;
-                    clicked => { UpdateState.restart(); }
-                }
 
-                if SettingsState.tracker-ready: TrackerLinksPanel { }
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
 
-                LaunchPanel {
-                    settings-active: root.screen == Screen.settings;
-                    open-settings => {
-                        BrowseState.has-return-screen = false;
-                        root.screen = Screen.settings;
+                    TopNavItem {
+                        label: "Browse";
+                        active: root.screen == Screen.browse;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.browse;
+                        }
+                    }
+                    TopNavItem {
+                        label: "Installed";
+                        active: root.screen == Screen.installed;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.installed;
+                        }
+                    }
+                    if SettingsState.show-crosshair: TopNavItem {
+                        label: "Crosshair";
+                        active: root.screen == Screen.crosshair;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.crosshair;
+                        }
+                    }
+                    if SettingsState.show-complock: TopNavItem {
+                        label: "CompLock";
+                        active: root.screen == Screen.complock;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.complock;
+                        }
+                    }
+                    if SettingsState.show-performance: TopNavItem {
+                        label: "Performance";
+                        active: root.screen == Screen.performance;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.performance;
+                        }
+                    }
+                    if SettingsState.show-repair: TopNavItem {
+                        label: "Repair";
+                        active: root.screen == Screen.repair;
+                        badge: RepairState.fixable-count > 0 ? RepairState.fixable-count : "";
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.repair;
+                        }
+                    }
+                    if SettingsState.show-profiles: TopNavItem {
+                        label: "Profiles";
+                        active: root.screen == Screen.profiles;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.profiles;
+                        }
+                    }
+                    if SettingsState.show-activity: TopNavItem {
+                        label: "Activity";
+                        active: root.screen == Screen.activity;
+                        badge: DownloadsState.active-count > 0 ? DownloadsState.active-count : "";
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.activity;
+                        }
                     }
                 }
             }
 
             Rectangle {
-                x: parent.width - 1px;
-                width: 1px;
+                y: parent.height - 1px;
+                height: 1px;
                 background: Theme.border;
             }
         }
 
-        Rectangle {
-            horizontal-stretch: 1;
+        HorizontalLayout {
+            vertical-stretch: 1;
 
-            // Kept alive while hidden so search text and scroll position survive navigation.
-            BrowsePage {
-                width: parent.width;
-                height: parent.height;
-                visible: root.screen == Screen.browse;
+            if !SettingsState.top-bar-layout: Rectangle {
+                width: 228px;
+                background: Theme.sidebar;
+
+                VerticalLayout {
+                    padding: Theme.s2;
+                    spacing: 4px;
+
+                    Rectangle {
+                        height: 48px;
+
+                        Image {
+                            x: Theme.s2;
+                            y: (parent.height - self.height) / 2;
+                            width: 84px;
+                            height: 36px;
+                            source: @image-url("assets/shiv-wordmark.svg");
+                            image-fit: contain;
+                            horizontal-alignment: left;
+                        }
+
+                        if root.app-version != "": Text {
+                            x: parent.width - Theme.s2 - self.width;
+                            y: (parent.height - self.height) / 2 + 4px;
+                            text: root.app-version;
+                            color: Theme.text-faint;
+                            font-size: Theme.text-sm;
+                            horizontal-alignment: right;
+                            accessible-role: text;
+                            accessible-label: "Shiv version " + root.app-version;
+                        }
+                    }
+
+                    if ProfilesState.set-up: Dropdown {
+                        label: "Profile";
+                        options: ProfilesState.names;
+                        current-index <=> ProfilesState.active-index;
+                        disabled: ProfilesState.busy;
+                        selected(i) => { ProfilesState.switch-index(i); }
+                    }
+
+                    NavItem {
+                        label: "Browse";
+                        active: root.screen == Screen.browse;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.browse;
+                        }
+                    }
+                    NavItem {
+                        label: "Installed";
+                        active: root.screen == Screen.installed;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.installed;
+                        }
+                    }
+                    if SettingsState.show-crosshair: NavItem {
+                        label: "Crosshair";
+                        active: root.screen == Screen.crosshair;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.crosshair;
+                        }
+                    }
+                    if SettingsState.show-complock: NavItem {
+                        label: "CompLock";
+                        active: root.screen == Screen.complock;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.complock;
+                        }
+                    }
+                    if SettingsState.show-performance: NavItem {
+                        label: "Performance";
+                        active: root.screen == Screen.performance;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.performance;
+                        }
+                    }
+                    if SettingsState.show-repair: NavItem {
+                        label: "Repair";
+                        active: root.screen == Screen.repair;
+                        badge: RepairState.fixable-count > 0 ? RepairState.fixable-count : "";
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.repair;
+                        }
+                    }
+                    if SettingsState.show-profiles: NavItem {
+                        label: "Profiles";
+                        active: root.screen == Screen.profiles;
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.profiles;
+                        }
+                    }
+                    if SettingsState.show-activity: NavItem {
+                        label: "Activity";
+                        active: root.screen == Screen.activity;
+                        badge: DownloadsState.active-count > 0 ? DownloadsState.active-count : "";
+                        clicked => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.activity;
+                        }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    // Only surface update/restart action rows in the sidebar when a
+                    // newer Shiv release was found; manual checks live in Settings.
+                    if !UpdateState.busy && !UpdateState.ready && UpdateState.version != "": UpdateRow {
+                        label: UpdateState.managed != ""
+                            ? "Shiv " + UpdateState.version + " — see the release"
+                            : "Update to " + UpdateState.version;
+                        strong: true;
+                        clicked => {
+                            if (UpdateState.managed != "") {
+                                UpdateState.open-release();
+                            } else {
+                                UpdateState.apply();
+                            }
+                        }
+                    }
+                    if !UpdateState.busy && UpdateState.ready: UpdateRow {
+                        label: "Restart into " + UpdateState.version;
+                        strong: true;
+                        clicked => { UpdateState.restart(); }
+                    }
+
+                    if SettingsState.tracker-ready: TrackerLinksPanel { }
+
+                    LaunchPanel {
+                        settings-active: root.screen == Screen.settings;
+                        open-settings => {
+                            BrowseState.has-return-screen = false;
+                            root.screen = Screen.settings;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    background: Theme.border;
+                }
             }
 
-            if root.screen == Screen.installed: InstalledPage {
-                width: parent.width;
-                height: parent.height;
-            }
+            Rectangle {
+                horizontal-stretch: 1;
 
-            if root.screen == Screen.crosshair: CrosshairPage {
-                width: parent.width;
-                height: parent.height;
-            }
+                // Kept alive while hidden so search text and scroll position survive navigation.
+                BrowsePage {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.screen == Screen.browse;
+                }
 
-            if root.screen == Screen.complock: CompLockPage {
-                width: parent.width;
-                height: parent.height;
-            }
+                if root.screen == Screen.installed: InstalledPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
 
-            if root.screen == Screen.performance: PerformancePage {
-                width: parent.width;
-                height: parent.height;
-            }
+                if root.screen == Screen.crosshair: CrosshairPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
 
-            if root.screen == Screen.repair: RepairPage {
-                width: parent.width;
-                height: parent.height;
-            }
+                if root.screen == Screen.complock: CompLockPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
 
-            if root.screen == Screen.profiles: ProfilesPage {
-                width: parent.width;
-                height: parent.height;
-            }
+                if root.screen == Screen.performance: PerformancePage {
+                    width: parent.width;
+                    height: parent.height;
+                }
 
-            if root.screen == Screen.activity: DownloadsPage {
-                width: parent.width;
-                height: parent.height;
-            }
+                if root.screen == Screen.repair: RepairPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
 
-            if root.screen == Screen.settings: SettingsPage {
-                width: parent.width;
-                height: parent.height;
+                if root.screen == Screen.profiles: ProfilesPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+
+                if root.screen == Screen.activity: DownloadsPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+
+                if root.screen == Screen.settings: SettingsPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
             }
         }
     }

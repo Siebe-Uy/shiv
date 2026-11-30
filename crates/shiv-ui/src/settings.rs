@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use shiv_core::game::{self, GameError, GamePaths};
-use shiv_core::settings::{self, AppSettings, StartupScreen};
+use shiv_core::settings::{self, AppSettings, NavLayout, StartupScreen};
 use shiv_core::steam_user::{self, SteamAccount, TrackerSite};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
@@ -109,6 +109,7 @@ pub(crate) fn attach_with(app: &App, initial: AppSettings, deps: Deps) {
     let ui = app.global::<SettingsState>();
     ui.on_shown(|| with_settings(|s| s.shown()));
     ui.on_select_startup(|idx| with_settings(|s| s.select_startup(idx)));
+    ui.on_select_nav_layout(|idx| with_settings(|s| s.select_nav_layout(idx)));
     ui.on_toggle_auto_check_updates(|enabled| {
         with_settings(|s| s.toggle_auto_check_updates(enabled));
     });
@@ -272,6 +273,25 @@ impl Settings {
                 return;
             }
             st.startup_screen = chosen;
+            st.clone()
+        };
+        self.sync_ui();
+        self.persist(snapshot);
+    }
+
+    fn select_nav_layout(&self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let Some(&chosen) = NavLayout::ALL.get(idx) else {
+            return;
+        };
+        let snapshot = {
+            let mut st = self.state.borrow_mut();
+            if st.nav_layout == chosen {
+                return;
+            }
+            st.nav_layout = chosen;
             st.clone()
         };
         self.sync_ui();
@@ -597,7 +617,14 @@ impl Settings {
         self.startup_options.set_vec(startup_labels);
         self.detected_accounts.set_vec(account_options);
         self.with_ui(|ui| {
+            let nav_layout_index = NavLayout::ALL
+                .iter()
+                .position(|&l| l == st.nav_layout)
+                .and_then(|pos| i32::try_from(pos).ok())
+                .unwrap_or(0);
             ui.set_startup_index(startup_index);
+            ui.set_top_bar_layout(st.nav_layout == NavLayout::TopBar);
+            ui.set_nav_layout_index(nav_layout_index);
             ui.set_auto_check_updates(st.auto_check_updates);
             ui.set_show_crosshair(!st.hidden.crosshair);
             ui.set_show_complock(!st.hidden.complock);

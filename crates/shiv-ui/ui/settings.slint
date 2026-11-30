@@ -10,6 +10,9 @@ export global SettingsState {
     in-out property <int> tab: 0;
     in property <[string]> startup-options;
     in-out property <int> startup-index: 0;
+    in property <bool> top-bar-layout: false;
+    in property <[string]> nav-layout-options: ["Sidebar", "Top bar"];
+    in-out property <int> nav-layout-index: 0;
 
     in property <bool> auto-check-updates: true;
 
@@ -46,6 +49,7 @@ export global SettingsState {
 
     callback shown();
     callback select-startup(int);
+    callback select-nav-layout(int);
     callback toggle-auto-check-updates(bool);
     callback toggle-section(string, bool);
     callback toggle-nsfw-default(bool);
@@ -103,57 +107,55 @@ component TrackerIconButton inherits Rectangle {
     }
 }
 
-// Compact bottom-left sidebar block directly above LaunchPanel.
-export component TrackerLinksPanel inherits Rectangle {
-    height: layout.preferred-height;
+// Compact tracker bar: vertical in the sidebar, inline horizontal in the top bar.
+export component TrackerLinksPanel inherits VerticalLayout {
+    in property <bool> compact: false;
     vertical-stretch: 0;
+    horizontal-stretch: root.compact ? 0 : 1;
+    padding-left: root.compact ? 0px : Theme.s2;
+    padding-right: root.compact ? 0px : Theme.s2;
+    padding-top: root.compact ? 0px : Theme.s1;
+    padding-bottom: root.compact ? 0px : Theme.s1;
+    spacing: root.compact ? 0px : 6px;
+    alignment: root.compact ? center : start;
 
-    layout := VerticalLayout {
-        padding-left: Theme.s2;
-        padding-right: Theme.s2;
-        padding-top: Theme.s1;
-        padding-bottom: Theme.s1;
-        spacing: 6px;
+    if !root.compact: Text {
+        text: "Your tracker profile";
+        color: Theme.text-muted;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.4px;
+        horizontal-alignment: left;
+        overflow: elide;
+    }
+
+    HorizontalLayout {
+        spacing: root.compact ? 4px : Theme.s1;
         alignment: start;
 
-        Text {
-            text: "Your tracker profile";
-            color: Theme.text-muted;
-            font-size: 11px;
-            font-weight: 600;
-            letter-spacing: 0.4px;
-            horizontal-alignment: left;
-            overflow: elide;
+        if SettingsState.show-deadlocklabs: TrackerIconButton {
+            label: "Deadlock Labs";
+            tip: "Deadlock Labs (" + SettingsState.active-account-id + ")";
+            icon: @image-url("assets/trackers/deadlocklabs.png");
+            clicked => { SettingsState.open-tracker("deadlocklabs"); }
         }
-
-        HorizontalLayout {
-            spacing: Theme.s1;
-            alignment: start;
-
-            if SettingsState.show-deadlocklabs: TrackerIconButton {
-                label: "Deadlock Labs";
-                tip: "Deadlock Labs (" + SettingsState.active-account-id + ")";
-                icon: @image-url("assets/trackers/deadlocklabs.png");
-                clicked => { SettingsState.open-tracker("deadlocklabs"); }
-            }
-            if SettingsState.show-deadchaps: TrackerIconButton {
-                label: "Deadchaps";
-                tip: "Deadchaps (" + SettingsState.active-account-id + ")";
-                icon: @image-url("assets/trackers/deadchaps.png");
-                clicked => { SettingsState.open-tracker("deadchaps"); }
-            }
-            if SettingsState.show-statlocker: TrackerIconButton {
-                label: "Statlocker";
-                tip: "Statlocker (" + SettingsState.active-account-id + ")";
-                icon: @image-url("assets/trackers/statlocker.png");
-                clicked => { SettingsState.open-tracker("statlocker"); }
-            }
-            if SettingsState.show-deadlock-api: TrackerIconButton {
-                label: "Deadlock API";
-                tip: "Deadlock API (" + SettingsState.active-account-id + ")";
-                icon: @image-url("assets/trackers/deadlock-api.png");
-                clicked => { SettingsState.open-tracker("deadlock-api"); }
-            }
+        if SettingsState.show-deadchaps: TrackerIconButton {
+            label: "Deadchaps";
+            tip: "Deadchaps (" + SettingsState.active-account-id + ")";
+            icon: @image-url("assets/trackers/deadchaps.png");
+            clicked => { SettingsState.open-tracker("deadchaps"); }
+        }
+        if SettingsState.show-statlocker: TrackerIconButton {
+            label: "Statlocker";
+            tip: "Statlocker (" + SettingsState.active-account-id + ")";
+            icon: @image-url("assets/trackers/statlocker.png");
+            clicked => { SettingsState.open-tracker("statlocker"); }
+        }
+        if SettingsState.show-deadlock-api: TrackerIconButton {
+            label: "Deadlock API";
+            tip: "Deadlock API (" + SettingsState.active-account-id + ")";
+            icon: @image-url("assets/trackers/deadlock-api.png");
+            clicked => { SettingsState.open-tracker("deadlock-api"); }
         }
     }
 }
@@ -363,6 +365,33 @@ export component SettingsPage inherits Rectangle {
                                 options: SettingsState.startup-options;
                                 current-index <=> SettingsState.startup-index;
                                 selected(i) => { SettingsState.select-startup(i); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.s2;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: "Navigation layout";
+                                    color: Theme.text;
+                                    font-size: Theme.text-md;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: "Show navigation, profile switcher, trackers, and launch controls in a left sidebar or a top bar.";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.text-sm;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            Dropdown {
+                                width: 200px;
+                                label: "Navigation layout";
+                                options: SettingsState.nav-layout-options;
+                                current-index <=> SettingsState.nav-layout-index;
+                                selected(i) => { SettingsState.select-nav-layout(i); }
                             }
                         }
                         VisibilityRow {

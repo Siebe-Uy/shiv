@@ -6789,6 +6789,58 @@ mod tests {
             let loaded = core_settings::load_from(&check_fallback);
             loaded.hidden.performance && loaded.startup_screen == StartupScreen::Browse
         }));
+
+        // Top bar layout option (#104): switches navigation, trackers, and Launch
+        // controls to the top bar, persists across restarts, and switches back.
+        assert!(!st.get_top_bar_layout());
+        assert_eq!(st.get_nav_layout_index(), 0);
+        st.invoke_select_nav_layout(1);
+        assert!(st.get_top_bar_layout());
+        assert_eq!(st.get_nav_layout_index(), 1);
+        run_until(&app, Duration::from_millis(50), |_| false);
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, "Installed")
+                .filter(|e| e.accessible_role() == Some(AccessibleRole::Tab))
+                .count(),
+            1,
+            "top-bar mode renders exactly one tab per section"
+        );
+        assert!(button_named(&app, "Launch").is_some());
+        tab_named(&app, "Installed")
+            .expect("top-bar Installed tab")
+            .invoke_accessible_default_action();
+        assert_eq!(app.get_screen(), Screen::Installed);
+
+        let check_top_bar = settings_path.clone();
+        assert!(run_until(&app, Duration::from_secs(5), move |_| {
+            core_settings::load_from(&check_top_bar).nav_layout == core_settings::NavLayout::TopBar
+        }));
+
+        let reloaded = core_settings::load_from(&settings_path);
+        let app2 = App::new().expect("app2");
+        settings::attach_with(
+            &app2,
+            reloaded.clone(),
+            settings::Deps {
+                settings_path: Some(settings_path.clone()),
+                discover_accounts: Arc::new(Vec::new),
+                detect_game: Arc::new(|| Err(shiv_core::game::GameError::NotFound)),
+                opener: Arc::new(|_| Ok(())),
+            },
+        );
+        activate_screen(
+            &app2,
+            settings::screen_for(reloaded.effective_startup_screen()),
+        );
+        assert!(app2.global::<SettingsState>().get_top_bar_layout());
+
+        app2.global::<SettingsState>().invoke_select_nav_layout(0);
+        assert!(!app2.global::<SettingsState>().get_top_bar_layout());
+        assert_eq!(app2.global::<SettingsState>().get_nav_layout_index(), 0);
+        let check_sidebar = settings_path.clone();
+        assert!(run_until(&app2, Duration::from_secs(5), move |_| {
+            core_settings::load_from(&check_sidebar).nav_layout == core_settings::NavLayout::Sidebar
+        }));
     }
 
     #[test]
