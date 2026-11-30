@@ -7064,10 +7064,56 @@ mod tests {
             "top-bar mode renders exactly one tab per section"
         );
         assert!(button_named(&app, "Launch").is_some());
-        tab_named(&app, "Installed")
-            .expect("top-bar Installed tab")
-            .invoke_accessible_default_action();
+        let installed_tab = tab_named(&app, "Installed").expect("top-bar Installed tab");
+        installed_tab.invoke_accessible_default_action();
         assert_eq!(app.get_screen(), Screen::Installed);
+        run_until(&app, Duration::from_millis(50), |_| false);
+        let tab_pos = installed_tab.absolute_position();
+        let tab_size = installed_tab.size();
+        let label_el = installed_tab
+            .query_descendants()
+            .match_id("TopNavItem::label-text")
+            .find_first()
+            .expect("TopNavItem::label-text");
+        let left_pad = label_el.absolute_position().x - tab_pos.x;
+        let right_pad =
+            (tab_pos.x + tab_size.width) - (label_el.absolute_position().x + label_el.size().width);
+        assert!(
+            left_pad >= 11.0 && right_pad >= 11.0 && (left_pad - right_pad).abs() <= 1.5,
+            "expected symmetric tab padding >= 11px, got left={left_pad} right={right_pad} tab_w={} label_w={}",
+            tab_size.width,
+            label_el.size().width,
+        );
+        let underline_el = installed_tab
+            .query_descendants()
+            .match_id("TopNavItem::underline")
+            .find_first()
+            .expect("TopNavItem::underline");
+        assert!(
+            (underline_el.absolute_position().x - tab_pos.x).abs() <= 0.5
+                && (underline_el.size().width - tab_size.width).abs() <= 0.5,
+            "expected full-width underline, got x={} w={} vs tab x={} w={}",
+            underline_el.absolute_position().x,
+            underline_el.size().width,
+            tab_pos.x,
+            tab_size.width,
+        );
+        let hit_el = installed_tab
+            .query_descendants()
+            .match_id("TopNavItem::ta")
+            .find_first()
+            .expect("TopNavItem::ta");
+        assert!(
+            (hit_el.absolute_position().x - tab_pos.x).abs() <= 0.5
+                && (hit_el.absolute_position().y - tab_pos.y).abs() <= 0.5
+                && (hit_el.size().width - tab_size.width).abs() <= 0.5
+                && (hit_el.size().height - tab_size.height).abs() <= 0.5,
+            "expected hit area matching tab box, got {:?} {:?} vs {:?} {:?}",
+            hit_el.absolute_position(),
+            hit_el.size(),
+            tab_pos,
+            tab_size,
+        );
 
         let check_top_bar = settings_path.clone();
         assert!(run_until(&app, Duration::from_secs(5), move |_| {

@@ -82,15 +82,20 @@ component TopNavItem inherits Rectangle {
     accessible-action-default => { root.clicked(); }
 
     height: Theme.control-h;
-    width: row.preferred-width + 12px;
+    width: row.preferred-width;
+    horizontal-stretch: 0;
     border-radius: Theme.radius;
+    clip: true;
     background: root.active ? Theme.raised : (ta.has-hover ? Theme.hover : transparent);
 
     row := HorizontalLayout {
-        x: Theme.s1 + 2px;
+        width: parent.width;
+        height: parent.height;
+        padding-left: 12px;
+        padding-right: 12px;
         spacing: 6px;
         alignment: center;
-        Text {
+        label-text := Text {
             text: root.label;
             color: root.active ? Theme.text : Theme.text-muted;
             font-size: Theme.text-md;
@@ -106,16 +111,18 @@ component TopNavItem inherits Rectangle {
         }
     }
 
-    Rectangle {
-        x: Theme.s1;
+    underline := Rectangle {
+        x: 0px;
         y: parent.height - 2px;
-        width: parent.width - 2 * Theme.s1;
+        width: parent.width;
         height: 2px;
         background: Theme.accent;
         visible: root.active;
     }
 
     ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
