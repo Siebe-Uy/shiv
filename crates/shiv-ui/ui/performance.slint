@@ -141,6 +141,8 @@ export global PerfState {
     in property <PerfComplock> complock;
     // The CompLock set is what is staged (the tiers are not).
     in property <bool> complock-staged: false;
+    // The CompLock base engine settings are currently active in gameinfo.gi.
+    in property <bool> complock-applied: false;
     in property <[PerfPackRow]> pack-rows;
     in property <[PerfRow]> rows;
     in property <string> list-note;
@@ -453,7 +455,7 @@ component PackCard inherits Rectangle {
                         text: root.item.detail;
                         color: Theme.text-muted;
                         font-size: Theme.text-sm;
-                        overflow: elide;
+                        wrap: word-wrap;
                     }
                     if root.item.warn != "": Text {
                         text: root.item.warn;
@@ -504,7 +506,7 @@ component PackCard inherits Rectangle {
                 }
 
                 if root.item.kind == PerfPackKind.fov: Slider {
-                    width: 300px;
+                    width: 320px;
                     label: "";
                     value: root.item.number;
                     minimum: root.item.minimum;
@@ -862,6 +864,82 @@ component PerfShell inherits Rectangle {
                     font-size: Theme.text-sm;
                     overflow: elide;
                 }
+                if root.complock-view: VerticalLayout {
+                    padding-top: 4px;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        spacing: 0px;
+                        alignment: start;
+                        Text {
+                            text: "CompLock consists of Performance & Optimization by ";
+                            color: Theme.text-muted;
+                            font-size: Theme.text-sm;
+                            vertical-alignment: center;
+                        }
+                        InlineLink {
+                            text: "HoppCX";
+                            clicked => { PerfState.open-link(PerfState.hoppcx-url); }
+                        }
+                        Text {
+                            text: " and Competitive features by ";
+                            color: Theme.text-muted;
+                            font-size: Theme.text-sm;
+                            vertical-alignment: center;
+                        }
+                        InlineLink {
+                            text: "jcStani";
+                            clicked => { PerfState.open-link(PerfState.jcstani-url); }
+                        }
+                        Text {
+                            text: ".";
+                            color: Theme.text-muted;
+                            font-size: Theme.text-sm;
+                            vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.s2;
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+                            Text {
+                                text: "Sponsoring:";
+                                color: Theme.text-muted;
+                                font-size: Theme.text-sm;
+                                vertical-alignment: center;
+                            }
+                            InlineLink {
+                                text: "ko-fi.com/deadlockconfig";
+                                clicked => { PerfState.open-link(PerfState.kofi-url); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+                            Text {
+                                text: "Support:";
+                                color: Theme.text-muted;
+                                font-size: Theme.text-sm;
+                                vertical-alignment: center;
+                            }
+                            InlineLink {
+                                text: "deadlockconfig.com";
+                                clicked => { PerfState.open-link(PerfState.complock-site-url); }
+                            }
+                            Text {
+                                text: "or";
+                                color: Theme.text-muted;
+                                font-size: Theme.text-sm;
+                                vertical-alignment: center;
+                            }
+                            InlineLink {
+                                text: "Discord";
+                                clicked => { PerfState.open-link(PerfState.discord-url); }
+                            }
+                        }
+                    }
+                }
             }
 
             // Config profile(s) on one line; the picked one's source below it.
@@ -871,13 +949,12 @@ component PerfShell inherits Rectangle {
                     spacing: Theme.s1;
                     alignment: start;
                     Text {
-                        text: "PROFILE";
+                        text: root.complock-view ? "gameinfo.gi Profile" : "PROFILE";
                         color: Theme.text-muted;
                         font-size: 11px;
                         font-weight: 700;
                         letter-spacing: 1.2px;
                         vertical-alignment: center;
-                        width: 64px;
                     }
                     if root.complock-view: HorizontalLayout {
                         spacing: Theme.s1;
@@ -885,7 +962,7 @@ component PerfShell inherits Rectangle {
                             label: "CompLock (recommended)";
                             tip: PerfState.complock.note;
                             available: PerfState.complock.available;
-                            active: PerfState.complock-staged;
+                            active: PerfState.complock-staged || (PerfState.complock-applied && PerfState.active-tier < 0);
                             clicked => { PerfState.stage-complock(); }
                         }
                         if PerfState.complock.available && PerfState.complock.avg != "": Text {
@@ -907,13 +984,14 @@ component PerfShell inherits Rectangle {
                     }
                 }
                 HorizontalLayout {
-                    x: 64px + Theme.s1;
                     spacing: Theme.s1;
                     alignment: start;
                     Text {
                         text: root.complock-view
                             ? (PerfState.complock-staged ? PerfState.complock.subtitle
-                                : "Stages CompLock engine settings. Nothing is written until you apply.")
+                                : (PerfState.complock-applied && PerfState.active-tier < 0
+                                    ? "Active in gameinfo.gi \u{b7} " + PerfState.complock.subtitle
+                                    : "Stages CompLock engine settings. Nothing is written until you apply."))
                             : (PerfState.active-tier >= 0 ? PerfState.tiers[PerfState.active-tier].name
                                 : "A preset stages a whole config. Nothing is written until you apply.");
                         color: Theme.text-muted;
@@ -921,13 +999,13 @@ component PerfShell inherits Rectangle {
                         overflow: elide;
                         vertical-alignment: center;
                     }
-                    if root.complock-view && PerfState.complock-staged && PerfState.complock.by != "": Text {
+                    if root.complock-view && (PerfState.complock-staged || (PerfState.complock-applied && PerfState.active-tier < 0)) && PerfState.complock.by != "": Text {
                         text: "\u{b7} " + PerfState.complock.by;
                         color: Theme.text-faint;
                         font-size: Theme.text-sm;
                         vertical-alignment: center;
                     }
-                    if root.complock-view && PerfState.complock-staged && PerfState.complock.link-text != "" && PerfState.complock.link-url != "": InlineLink {
+                    if root.complock-view && (PerfState.complock-staged || (PerfState.complock-applied && PerfState.active-tier < 0)) && PerfState.complock.link-text != "" && PerfState.complock.link-url != "": InlineLink {
                         text: PerfState.complock.link-text;
                         clicked => { PerfState.open-link(PerfState.complock.link-url); }
                     }
@@ -985,7 +1063,7 @@ component PerfShell inherits Rectangle {
             }
         }
 
-        // CompLock options: intro credits, group headings and one card per option.
+        // CompLock options: group headings and one card per option.
         if PerfState.load-state == LoadState.ready && root.complock-view: complock-options := ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
@@ -995,92 +1073,6 @@ component PerfShell inherits Rectangle {
                 padding-bottom: Theme.s3;
                 spacing: 10px;
                 alignment: start;
-                Rectangle {
-                    border-radius: Theme.radius-md;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    background: Theme.raised;
-                    VerticalLayout {
-                        padding: Theme.s2;
-                        spacing: 4px;
-                        HorizontalLayout {
-                            spacing: 0px;
-                            alignment: start;
-                            Text {
-                                text: "CompLock consists of Performance & Optimization by ";
-                                color: Theme.text-muted;
-                                font-size: Theme.text-sm;
-                                vertical-alignment: center;
-                            }
-                            InlineLink {
-                                text: "HoppCX";
-                                clicked => { PerfState.open-link(PerfState.hoppcx-url); }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 0px;
-                            alignment: start;
-                            Text {
-                                text: "and Competitive features by ";
-                                color: Theme.text-muted;
-                                font-size: Theme.text-sm;
-                                vertical-alignment: center;
-                            }
-                            InlineLink {
-                                text: "jcStani";
-                                clicked => { PerfState.open-link(PerfState.jcstani-url); }
-                            }
-                            Text {
-                                text: ".";
-                                color: Theme.text-muted;
-                                font-size: Theme.text-sm;
-                                vertical-alignment: center;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: Theme.s2;
-                            alignment: start;
-                            HorizontalLayout {
-                                spacing: 4px;
-                                alignment: start;
-                                Text {
-                                    text: "Sponsoring:";
-                                    color: Theme.text-muted;
-                                    font-size: Theme.text-sm;
-                                    vertical-alignment: center;
-                                }
-                                InlineLink {
-                                    text: "ko-fi.com/deadlockconfig";
-                                    clicked => { PerfState.open-link(PerfState.kofi-url); }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: 4px;
-                                alignment: start;
-                                Text {
-                                    text: "Support:";
-                                    color: Theme.text-muted;
-                                    font-size: Theme.text-sm;
-                                    vertical-alignment: center;
-                                }
-                                InlineLink {
-                                    text: "deadlockconfig.com";
-                                    clicked => { PerfState.open-link(PerfState.complock-site-url); }
-                                }
-                                Text {
-                                    text: "or";
-                                    color: Theme.text-muted;
-                                    font-size: Theme.text-sm;
-                                    vertical-alignment: center;
-                                }
-                                InlineLink {
-                                    text: "Discord";
-                                    clicked => { PerfState.open-link(PerfState.discord-url); }
-                                }
-                            }
-                        }
-                    }
-                }
                 for pack[i] in PerfState.pack-rows: VerticalLayout {
                     padding-top: pack.kind == PerfPackKind.heading && i > 0 ? Theme.s2 : 0px;
                     if pack.kind == PerfPackKind.heading: SectionHeader {

@@ -2567,6 +2567,10 @@ mod tests {
         assert_eq!(state.get_result_title().as_str(), "Settings applied");
         assert_eq!(state.get_changes().row_count(), 0);
         assert!(!state.get_complock_staged());
+        assert!(
+            state.get_complock_applied(),
+            "CompLock profile remains marked active after apply"
+        );
         let written = shiv_core::perf::read_current(&paths).expect("written");
         for e in &complock.entries {
             assert!(
@@ -2775,8 +2779,24 @@ mod tests {
             hud.has_pak && hud.choices.row_count() == complock::hud().expect("hud").choices.len()
         );
         assert!(
-            pack_row(&app, "fov").step > 0.0,
-            "the FOV row carries the slider"
+            ElementHandle::find_by_accessible_label(&app, "gameinfo.gi Profile")
+                .next()
+                .is_some(),
+            "CompLock shows the gameinfo.gi Profile heading"
+        );
+        let fov_row = pack_row(&app, "fov");
+        assert!(fov_row.step > 0.0, "the FOV row carries the slider");
+        assert!(
+            fov_row.detail.contains("Deadlock default 0 (106\u{b0})")
+                && fov_row
+                    .detail
+                    .contains("CompLock recommended 2.15 (116\u{b0})"),
+            "unexpected FOV detail: {}",
+            fov_row.detail
+        );
+        assert_eq!(
+            fov_row.value_text.as_str(),
+            "0 (106\u{b0} \u{b7} Deadlock default)"
         );
 
         // A convar option with no gameinfo_else stages on, then turns off by
@@ -2799,15 +2819,36 @@ mod tests {
         );
         assert!(!pack_row(&app, "ragdolls").checked);
 
-        // The FOV slider stages r_aspectratio at the site's step precision.
-        state.invoke_set_fov(2.3);
+        // The FOV slider maps stop indices to 0 (Deadlock default) and the site's
+        // aspect-ratio values, showing degrees next to the raw value.
+        let fov_spec = complock::fov().expect("fov");
+        let stops = performance::fov_stops(fov_spec);
+        let idx_2_3 = stops
+            .iter()
+            .position(|&v| (v - 2.3).abs() < 1e-6)
+            .expect("2.3 stop") as f32;
+        state.invoke_set_fov(idx_2_3);
         let changes: Vec<_> = state.get_changes().iter().collect();
         let fov_change = changes
             .iter()
             .find(|c| c.name == "r_aspectratio")
             .expect("the FOV staged");
         assert_eq!(fov_change.after.as_str(), "2.3");
-        assert_eq!(pack_row(&app, "fov").value_text.as_str(), "2.3");
+        assert_eq!(
+            pack_row(&app, "fov").value_text.as_str(),
+            "2.3 (120\u{b0} \u{b7} +14\u{b0})"
+        );
+        state.invoke_set_fov(0.0);
+        let changes: Vec<_> = state.get_changes().iter().collect();
+        let fov_default_change = changes
+            .iter()
+            .find(|c| c.name == "r_aspectratio")
+            .expect("the default FOV staged");
+        assert_eq!(fov_default_change.after.as_str(), "0");
+        assert_eq!(
+            pack_row(&app, "fov").value_text.as_str(),
+            "0 (106\u{b0} \u{b7} Deadlock default)"
+        );
 
         // A HUD choice stages its convar line and resolves its own pak.
         let hidden = complock::hud()

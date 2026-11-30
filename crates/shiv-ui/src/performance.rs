@@ -83,6 +83,74 @@ impl Deps {
 const GAME_RUNNING_TEXT: &str = "Deadlock is running. Close it, then apply again.";
 const CONVARS: &str = "ConVars";
 const COMPLOCK_TITLE: &str = "CompLock engine settings";
+const STOCK_ASPECT_RATIO: f64 = 16.0 / 9.0;
+const MAX_FOV_STOPS: usize = 200;
+
+/// Horizontal FOV in degrees for `r_aspectratio` (Deadlock uses a 90° 4:3
+/// vertical base, matching deadlockconfig.com).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "FOV in degrees is bounded well within i32 range"
+)]
+pub(crate) fn fov_degrees(raw: f64) -> i32 {
+    let ratio = if raw > 0.0 { raw } else { STOCK_ASPECT_RATIO };
+    (2.0 * (0.75 * ratio).atan().to_degrees()).round() as i32
+}
+
+/// Ordered slider stops for `fov`: `0` (Deadlock default) followed by
+/// `from..=to` in steps of `by`.
+pub(crate) fn fov_stops(fov: &complock::Fov) -> Vec<f64> {
+    let mut stops = vec![0.0];
+    if !fov.by.is_finite() || fov.by <= 0.0 || !fov.from.is_finite() || !fov.to.is_finite() {
+        return stops;
+    }
+    for i in 0..MAX_FOV_STOPS {
+        let v = fov.from + f64::from(u32::try_from(i).unwrap_or(u32::MAX)) * fov.by;
+        if v > fov.to + 1e-9 {
+            break;
+        }
+        stops.push(v);
+    }
+    stops
+}
+
+fn fov_stop_index(stops: &[f64], raw: f64) -> usize {
+    if raw <= 0.0 || stops.len() <= 1 {
+        return 0;
+    }
+    stops
+        .iter()
+        .enumerate()
+        .skip(1)
+        .min_by(|(_, a), (_, b)| {
+            (*a - raw)
+                .abs()
+                .partial_cmp(&(*b - raw).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map_or(0, |(idx, _)| idx)
+}
+
+pub(crate) fn fov_value_label(fov: &complock::Fov, raw: f64) -> String {
+    let stock_deg = fov_degrees(0.0);
+    if raw <= 0.0 {
+        return format!("0 ({stock_deg}\u{b0} \u{b7} Deadlock default)");
+    }
+    let raw_text = Perf::fov_text(fov, raw);
+    let deg = fov_degrees(raw);
+    let delta = deg - stock_deg;
+    if perf::values_equal(&raw_text, &fov.default) {
+        if delta > 0 {
+            format!("{raw_text} ({deg}\u{b0} \u{b7} +{delta}\u{b0} \u{b7} CompLock)")
+        } else {
+            format!("{raw_text} ({deg}\u{b0} \u{b7} CompLock)")
+        }
+    } else if delta > 0 {
+        format!("{raw_text} ({deg}\u{b0} \u{b7} +{delta}\u{b0})")
+    } else {
+        format!("{raw_text} ({deg}\u{b0})")
+    }
+}
 const COMPLOCK_NOTE: &str = "From their site: their paks replace whole files and do not mix with QOL Lock and similar packs; cloth-off conflicts with mods that replace hero models. A HUD++ update can hide other mods' entries in its settings menu until those mods update.";
 /// Prefix of the mod ids Shiv gives the CompLock paks it installs: stable
 /// per option, so re-installing an option updates it in place through
@@ -1170,6 +1238,7 @@ impl Perf {
         self.with_state(|s| {
             s.set_tiers(ModelRc::default());
             s.set_complock(PerfComplock::default());
+            s.set_complock_applied(false);
             s.set_editor(PerfEditor::default());
             s.set_load_state(LoadState::Loading);
         });
@@ -1303,6 +1372,7 @@ impl Perf {
         self.refresh_list();
         self.publish_editor();
         self.publish_status();
+        self.publish_complock_applied();
         self.publish_pack_rows();
     }
 
@@ -1380,15 +1450,21 @@ impl Perf {
         }) && !entries.is_empty()
     }
 
-    /// The FOV the slider shows: staged, else the file's, else the site's
-    /// default.
+    /// The FOV the slider shows: staged, else the file's, else Deadlock's
+    /// stock default (`0`).
     fn fov_shown(&self, fov: &complock::Fov) -> f64 {
         let key = fov.cvar.to_ascii_lowercase();
-        self.staged_or_current(&key)
-            .or_else(|| Some(fov.default.clone()))
+        let Some(raw) = self
+            .staged_or_current(&key)
             .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(fov.from)
-            .clamp(fov.from, fov.to)
+        else {
+            return 0.0;
+        };
+        if raw <= 0.0 {
+            0.0
+        } else {
+            raw.clamp(fov.from, fov.to)
+        }
     }
 
     /// `v` as the FOV field writes it: the site's step precision.
@@ -1651,19 +1727,29 @@ impl Perf {
         })
     }
 
-    /// The FOV row: the slider over the site's range at the value the file
-    /// or the staged changes hold.
+    /// The FOV row: the slider over `0` (Deadlock default) and the site's
+    /// aspect-ratio range at the value the file or the staged changes hold.
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "Slint numeric slider properties are f32"
+        clippy::cast_precision_loss,
+        reason = "Slint numeric slider properties are f32 and stop count is small"
     )]
     fn fov_row(&self, fov: &complock::Fov) -> PerfPackRow {
+        let stops = fov_stops(fov);
         let shown = self.fov_shown(fov);
+        let idx = fov_stop_index(&stops, shown);
+        let rec_raw = fov.default.parse::<f64>().unwrap_or(2.15);
         let mut row = self.pack_row(PackRowInfo {
             kind: PerfPackKind::Fov,
             id: PACK_FOV_ID,
             title: "Field of view",
-            detail: format!("{} · default {}", fov.cvar, fov.default),
+            detail: format!(
+                "{} \u{b7} Deadlock default 0 ({}\u{b0}) \u{b7} CompLock recommended {} ({}\u{b0})",
+                fov.cvar,
+                fov_degrees(0.0),
+                fov.default,
+                fov_degrees(rec_raw),
+            ),
             by: None,
             link: None,
             link_text: None,
@@ -1675,11 +1761,11 @@ impl Perf {
             choices: &[],
             pak: None,
         });
-        row.number = shown as f32;
-        row.minimum = fov.from as f32;
-        row.maximum = fov.to as f32;
-        row.step = fov.by as f32;
-        row.value_text = Self::fov_text(fov, shown).into();
+        row.number = idx as f32;
+        row.minimum = 0.0;
+        row.maximum = stops.len().saturating_sub(1) as f32;
+        row.step = 1.0;
+        row.value_text = fov_value_label(fov, shown).into();
         row
     }
 
@@ -1718,6 +1804,7 @@ impl Perf {
 
     fn pack_updated(&self) {
         self.publish_complock();
+        self.publish_complock_applied();
         if self.on_screen.get() {
             self.publish_pack_rows();
         }
@@ -2339,7 +2426,14 @@ impl Perf {
         self.refresh_after_edit();
     }
 
-    /// The FOV slider: stages `r_aspectratio` at the site's step precision.
+    /// The FOV slider: maps stop index to `0` (Deadlock default) or
+    /// `r_aspectratio` at the site's step precision.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "stop index is clamped to 0..stops.len()"
+    )]
     fn set_fov(&self, v: f64) {
         if self.busy() {
             return;
@@ -2348,8 +2442,16 @@ impl Perf {
         let Some(fov) = pack.fov() else {
             return;
         };
+        let stops = fov_stops(fov);
+        let max_idx = stops.len().saturating_sub(1);
+        let idx = v.round().clamp(0.0, max_idx as f64) as usize;
+        let raw = stops.get(idx).copied().unwrap_or(0.0);
         let key = fov.cvar.to_ascii_lowercase();
-        let value = Self::fov_text(fov, v.clamp(fov.from, fov.to));
+        let value = if raw <= 0.0 {
+            "0".to_owned()
+        } else {
+            Self::fov_text(fov, raw)
+        };
         self.stage(&key, &fov.cvar, Some(value));
         self.note.borrow_mut().clear();
         self.refresh_rows(&[key.as_str()]);
@@ -2416,6 +2518,74 @@ impl Perf {
         self.refresh_pack_row(id);
     }
 
+    fn complock_matches(&self, include_pending: bool) -> bool {
+        let Some(catalog) = self.catalog() else {
+            return false;
+        };
+        let pack = self.pack();
+        let admission = catalog.admitted(&pack.entries());
+        if admission.entries.is_empty() {
+            return false;
+        }
+        // Exclude optional per-option/FOV overrides so customizing FOV or
+        // toggling optional CompLock features keeps the base profile active.
+        let mut excluded = std::collections::HashSet::new();
+        if let Some(fov) = pack.fov() {
+            excluded.insert(fov.cvar.to_ascii_lowercase());
+        }
+        for opt in pack.options() {
+            for e in opt.convars.iter().chain(&opt.off_convars) {
+                if let Some(name) = convar_name(e) {
+                    excluded.insert(name.to_ascii_lowercase());
+                }
+            }
+            for choice in &opt.choices {
+                for e in choice.convars.iter().chain(&choice.off_convars) {
+                    if let Some(name) = convar_name(e) {
+                        excluded.insert(name.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        if let Some(hud) = pack.hud() {
+            for choice in &hud.choices {
+                for e in choice.convars.iter().chain(&choice.off_convars) {
+                    if let Some(name) = convar_name(e) {
+                        excluded.insert(name.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        let mut base: Vec<&ConfigEntry> = admission
+            .entries
+            .iter()
+            .filter(|e| {
+                convar_name(e).is_some_and(|name| !excluded.contains(&name.to_ascii_lowercase()))
+            })
+            .collect();
+        if base.is_empty() {
+            base = admission.entries.iter().collect();
+        }
+        let current = self.current.borrow();
+        base.iter().all(|e| {
+            let Some(name) = convar_name(e) else {
+                return false;
+            };
+            let key = name.to_ascii_lowercase();
+            let actual = if include_pending {
+                self.staged_or_current(&key)
+            } else {
+                current.get(&key).map(|(_, v)| v.clone())
+            };
+            actual.is_some_and(|v| perf::values_equal(&v, e.value.as_deref().unwrap_or_default()))
+        })
+    }
+
+    fn publish_complock_applied(&self) {
+        let applied = self.complock_matches(false);
+        self.with_state(|s| s.set_complock_applied(applied));
+    }
+
     fn complock_profile_active(&self) -> bool {
         let Some(app) = self.weak.upgrade() else {
             return false;
@@ -2427,17 +2597,7 @@ impl Perf {
         if state.get_active_tier() >= 0 {
             return false;
         }
-        let Some(catalog) = self.catalog() else {
-            return false;
-        };
-        let pack = self.pack();
-        let admission = catalog.admitted(&pack.entries());
-        !admission.entries.is_empty()
-            && admission.entries.iter().all(|e| {
-                convar_name(e)
-                    .and_then(|name| self.staged_or_current(&name.to_ascii_lowercase()))
-                    .is_some_and(|v| perf::values_equal(&v, e.value.as_deref().unwrap_or_default()))
-            })
+        self.complock_matches(true)
     }
 
     fn ensure_complock_profile_for_option(&self) {
@@ -3295,6 +3455,28 @@ mod tests {
             hud.choices
                 .iter()
                 .any(|c| c.avg.is_some() && c.low.is_some())
+        );
+    }
+
+    #[test]
+    fn fov_degrees_and_labels_match_deadlockconfig() {
+        assert_eq!(fov_degrees(0.0), 106);
+        assert_eq!(fov_degrees(1.85), 108);
+        assert_eq!(fov_degrees(2.15), 116);
+        assert_eq!(fov_degrees(2.3), 120);
+        assert_eq!(fov_degrees(2.6), 126);
+
+        let fov = complock::fov().expect("baked fov");
+        let stops = fov_stops(fov);
+        assert_eq!(stops[0], 0.0);
+        assert!((stops[1] - fov.from).abs() < 1e-9);
+        assert!(fov_value_label(fov, 0.0).contains("106\u{b0}"));
+        assert!(fov_value_label(fov, 0.0).contains("Deadlock default"));
+        assert!(fov_value_label(fov, 2.15).contains("116\u{b0}"));
+        assert!(fov_value_label(fov, 2.15).contains("CompLock"));
+        assert_eq!(
+            fov_value_label(fov, 2.3),
+            "2.3 (120\u{b0} \u{b7} +14\u{b0})"
         );
     }
 }
