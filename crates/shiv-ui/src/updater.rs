@@ -32,7 +32,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("shiv/", env!("CARGO_PKG_VERSION"));
 
 /// The release page, opened when this install cannot update itself.
-const RELEASES_URL: &str = "https://github.com/luxus/shiv/releases/latest";
+const RELEASES_URL: &str = "https://github.com/Siebe-Uy/shiv/releases/latest";
 
 /// The client the updater downloads through; its base is unused, the
 /// asset fetch takes absolute URLs.

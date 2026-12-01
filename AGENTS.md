@@ -23,10 +23,10 @@ project-specific rules and gates below.
 
 ## Where the work is
 
-Check live open issues instead of a static list (always pass `--repo luxus/shiv` because `origin` points to `luxus/shiv` and `upstream` to `Siebe-Uy/shiv`):
+Check live open issues instead of a static list (always pass `--repo Siebe-Uy/shiv`):
 
 ```sh
-gh issue list --repo luxus/shiv --state open
+gh issue list --repo Siebe-Uy/shiv --state open
 ```
 
 Pick one issue or one coherent concern per PR, with its own proof.
@@ -51,7 +51,7 @@ Full details and bug provenance are in `docs/code-quality.md`.
 - **Serialized persistence:** Coalesce rapid disk writes with `SerialWriter` (`crates/shiv-ui/src/main.rs`) and write atomically via `shiv_core::fs_util::write_atomic` (temp sibling + replace + `0o644` permissions).
 - **UI navigation & conditional mounts:** Screen routing uses the typed Slint `Screen` enum (`ui/theme.slint` -> `ui/app.slint`), never raw integers. Persist user-entered inputs (e.g., `PerfState.search-query`) on Slint state globals when conditionally mounting pages (`if root.screen == Screen.*:`).
 - **External boundaries & serde:** Reject path traversal/symlinks/userinfo/downgrade redirects on untrusted inputs; bound external responses and manifests with explicit byte limits (`take(... + 1)`). Never combine `#[serde(default)]` with `skip_serializing_if` on `bool`.
-- **GitHub CLI:** This checkout has both `origin` (`luxus/shiv`) and `upstream` (`Siebe-Uy/shiv`); pass `--repo luxus/shiv` to all `gh` commands.
+- **GitHub CLI:** pass `--repo Siebe-Uy/shiv` to all `gh` commands.
 
 ## The non-negotiables
 

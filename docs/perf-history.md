@@ -43,7 +43,7 @@ Binary: Nix flake package (49 MB store path including `.symtab`; AppImage is the
 ## Baselines — lea, 2026-11-20 (Nix package, main @ 81ea837)
 
 Machine: NixOS, Linux 7.3.0-rc6-cachyos, 8 cores, 60 GiB RAM, Wayland.
-Binary: the Nix flake package (`nix run github:luxus/shiv`), 45 MB store
+Binary: the Nix flake package (`nix run github:Siebe-Uy/shiv`), 45 MB store
 path including the desktop entry and icon. Gates from
 [the proof plan](proof-plan.md).
 
@@ -61,7 +61,7 @@ path including the desktop entry and icon. Gates from
 Commands (lea, one run each):
 
 ```sh
-nix build github:luxus/shiv --no-link --print-out-paths   # the binary
+nix build github:Siebe-Uy/shiv --no-link --print-out-paths   # the binary
 # idle RSS + CPU: start, `ps -o rss=,time= -p $PID` at 15 s and 60 s
 # start probe (warm/cold): poll RSS past 60 MB in a 2 ms loop, print elapsed
 #   ms; cold after `sudo sh -c "echo 3 > /proc/sys/vm/drop_caches"`, warm as
@@ -303,15 +303,15 @@ The gate **fails** a push only when criterion marks a bench
 "Performance has regressed." *and* the change point estimate exceeds
 **+25%**; every other movement reports. The threshold is calibrated by
 same-code runs: the no-op dispatch
-[44901062246](https://github.com/luxus/shiv/actions/runs/44901062246)
+[44901062246](https://github.com/Siebe-Uy/shiv/actions/runs/44901062246)
 drew a significant noise verdict of +10.3% (`set_pak/50`) and
 non-significant spikes to +46.8% (`set_pak/25`, CI
 [−2.7% +46.8% +153.9%]); the gate's own landing push
-[44902389879](https://github.com/luxus/shiv/actions/runs/44902389879)
+[44902389879](https://github.com/Siebe-Uy/shiv/actions/runs/44902389879)
 drew a significant +16.9% (`move_mod/25`). Requiring significance
 absorbs the wide-CI spikes, and +25% clears every significant noise
 verdict observed. Demonstrated once in the throwaway run
-[44901820732](https://github.com/luxus/shiv/actions/runs/44901820732)
+[44901820732](https://github.com/Siebe-Uy/shiv/actions/runs/44901820732)
 (branch since deleted): a commit that made `group` parse every sidecar
 twice moved the three `group` benches +79–92% (all "Performance has
 regressed.") and failed the job, while the same run's noise — +36.5%

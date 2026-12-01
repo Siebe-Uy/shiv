@@ -104,13 +104,13 @@ Inside the sandbox Shiv cannot see whether Deadlock is already running.
 ### Nix
 
 ```sh
-nix run github:luxus/shiv
+nix run github:Siebe-Uy/shiv
 ```
 
 In a flake config, add the input once:
 
 ```nix
-inputs.shiv.url = "github:luxus/shiv";
+inputs.shiv.url = "github:Siebe-Uy/shiv";
 ```
 
 ### Arch Linux (AUR)
@@ -120,27 +120,10 @@ AppImage above, or build the draft from `packaging/aur/` yourself.
 
 Shiv finds your Deadlock install through the Steam library on its own.
 
-## Credits
-
-Shiv was started by [Siebe-Uy](https://github.com/Siebe-Uy) as a lean,
-no-bloat manager. Most of it has since been rewritten by
-[luxus](https://github.com/luxus) with the original ideals in mind — and
-made law instead of taste: small, measured, and enforced by tests and CI
-on every push, not by review.
-
-A big thank you to the developers of the original
-[Deadlock Mod Manager](https://github.com/deadlock-mod-manager/deadlock-mod-manager):
-Shiv builds on their work and their API, and would not exist without
-them. Mod data comes from the [Deadlock Mods](https://deadlockmods.app)
-API, which mirrors [GameBanana](https://gamebanana.com); the bundled
-parsing crates carry their own licenses (see `crates/`).
-
-Shiv is not affiliated with Valve.
-
 ## For developers
 
 ```sh
-git clone https://github.com/luxus/shiv.git
+git clone https://github.com/Siebe-Uy/shiv.git
 cd shiv
 nix develop                # pinned toolchain + Wayland/fontconfig libs
 cargo run --release -p shiv-ui
@@ -173,3 +156,12 @@ brand assets in [`style/`](style/README.md).
 
 Shiv is free software under the [GNU General Public License
 v3.0](LICENSE) (`GPL-3.0`).
+
+## Credits
+
+Built on [luxus's fork](https://github.com/luxus/shiv), which did most of the
+performance and feature work, and on the
+[Deadlock Mod Manager](https://github.com/deadlock-mod-manager/deadlock-mod-manager)
+developers' work and API. Mod data comes from the
+[Deadlock Mods](https://deadlockmods.app) API, which mirrors
+[GameBanana](https://gamebanana.com). Not affiliated with Valve.
