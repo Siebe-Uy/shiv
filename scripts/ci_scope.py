@@ -15,7 +15,6 @@ import argparse
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 CRATES_DIR = "crates"
@@ -65,6 +64,8 @@ def version_bumped(diff: str) -> bool:
 
 
 def workspace_deps(root: Path) -> dict[str, set[str]]:
+    import tomllib  # Python 3.11+; only the scope job (ubuntu-latest) calls this
+
     manifests = {}
     for manifest in sorted((root / CRATES_DIR).glob("*/Cargo.toml")):
         manifests[manifest.parent.name] = tomllib.loads(manifest.read_text())
