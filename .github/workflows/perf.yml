@@ -48,6 +48,11 @@ jobs:
           else
             base="${HEAD_SHA}^"
           fi
+          # A base that predates the bench targets cannot be benched: compare
+          # the tree with itself instead of failing the gate.
+          if ! git cat-file -e "${base}:crates/shiv-core/benches/reorder.rs" 2>/dev/null; then
+            base="$HEAD_SHA"
+          fi
           echo "BENCH_BASE=$base" >> "$GITHUB_ENV"
           echo "BENCH_HEAD=$HEAD_SHA" >> "$GITHUB_ENV"
       - name: Bench the comparison base, saving the criterion baseline

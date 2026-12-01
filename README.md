@@ -159,9 +159,8 @@ v3.0](LICENSE) (`GPL-3.0`).
 
 ## Credits
 
-Built on [luxus's fork](https://github.com/luxus/shiv), which did most of the
-performance and feature work, and on the
+Thanks to the
 [Deadlock Mod Manager](https://github.com/deadlock-mod-manager/deadlock-mod-manager)
-developers' work and API. Mod data comes from the
+developers for their work and API. Mod data comes from the
 [Deadlock Mods](https://deadlockmods.app) API, which mirrors
 [GameBanana](https://gamebanana.com). Not affiliated with Valve.
