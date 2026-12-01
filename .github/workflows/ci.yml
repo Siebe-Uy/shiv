@@ -84,8 +84,8 @@ jobs:
           if [ "$TEST_ALL" = "true" ]; then
             cargo test --locked --workspace
           else
-            # shellcheck disable=SC2086
-            cargo test --locked $TEST_ARGS
+            read -r -a pkgs <<<"$TEST_ARGS"
+            cargo test --locked "${pkgs[@]}"
           fi
 
   windows:

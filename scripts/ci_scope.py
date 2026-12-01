@@ -21,8 +21,12 @@ from pathlib import Path
 CRATES_DIR = "crates"
 VERSION_FILE = "crates/shiv-ui/Cargo.toml"
 NULL_SHA = "0" * 40
-# Changes that can affect every crate.
-GLOBAL_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml"}
+CRATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+# Paths that cannot change what the cargo tests exercise. Anything else that
+# is not inside a known crate (lockfile, toolchain, workflows, build config)
+# is treated as affecting every crate.
+INERT_PREFIXES = ("docs/", "scripts/", "packaging/", "style/")
+INERT_FILES = {"LICENSE", "AGENTS.md", "README.md", "cliff.toml", "flake.lock", "flake.nix"}
 
 
 def crate_of(path: str) -> str | None:
@@ -36,11 +40,15 @@ def affected_crates(paths: list[str], deps: dict[str, set[str]]) -> set[str] | N
     """Changed crates plus their dependents; None when everything is affected."""
     changed: set[str] = set()
     for path in paths:
-        if path in GLOBAL_FILES:
-            return None
         crate = crate_of(path)
         if crate in deps:
             changed.add(crate)
+        elif not (
+            path in INERT_FILES
+            or path.startswith(INERT_PREFIXES)
+            or path.endswith(".md")
+        ):
+            return None
     affected = set(changed)
     grew = True
     while grew:
@@ -110,7 +118,11 @@ def main() -> int:
 
     affected = None if full else affected_crates(paths, deps)
     test_all = full or affected is None
-    test_args = "" if test_all else " ".join(f"-p {c}" for c in sorted(affected))
+    crates = [] if test_all else sorted(affected)
+    for crate in crates:
+        if not CRATE_NAME.fullmatch(crate):
+            sys.exit(f"refusing crate name {crate!r}")
+    test_args = " ".join(f"-p {c}" for c in crates)
     print(f"full={str(full).lower()}")
     print(f"test_all={str(test_all).lower()}")
     print(f"test_args={test_args}")

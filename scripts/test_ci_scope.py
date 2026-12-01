@@ -26,6 +26,10 @@ class CiScopeTests(unittest.TestCase):
     def test_lockfile_affects_everything(self) -> None:
         self.assertIsNone(cs.affected_crates(["Cargo.lock"], DEPS))
 
+    def test_unknown_paths_fail_open_to_everything(self) -> None:
+        for path in [".github/workflows/ci.yml", "build.rs", ".cargo/config.toml", "crates/new-crate/src/lib.rs"]:
+            self.assertIsNone(cs.affected_crates([path], DEPS), path)
+
     def test_version_bump_detected(self) -> None:
         self.assertTrue(cs.version_bumped('-version = "0.1.0"\n+version = "0.2.0"\n'))
         self.assertFalse(cs.version_bumped('-serde = "1"\n+serde = "2"\n'))
