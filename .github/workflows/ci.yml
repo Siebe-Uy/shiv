@@ -25,7 +25,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Decides how much to run: everything on a release commit or a manual
+  # dispatch, otherwise only the crates the change touches and their
+  # dependents (scripts/ci_scope.py).
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      test_all: ${{ steps.scope.outputs.test_all }}
+      test_args: ${{ steps.scope.outputs.test_args }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/ci_scope.py --event "$EVENT_NAME" --base "$BASE" --head "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   check:
+    needs: scope
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -47,15 +68,30 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
-          cargo clippy --locked -p shiv-ui --features dev-probe --all-targets -- -D warnings
+      - name: Clippy (dev-probe)
+        if: needs.scope.outputs.full == 'true'
+        run: cargo clippy --locked -p shiv-ui --features dev-probe --all-targets -- -D warnings
       - name: Script & dependency budget checks
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 scripts/check_dep_budget.py
       - name: Test
-        run: cargo test --locked --workspace
+        if: needs.scope.outputs.test_all == 'true' || needs.scope.outputs.test_args != ''
+        env:
+          TEST_ALL: ${{ needs.scope.outputs.test_all }}
+          TEST_ARGS: ${{ needs.scope.outputs.test_args }}
+        run: |
+          if [ "$TEST_ALL" = "true" ]; then
+            cargo test --locked --workspace
+          else
+            # shellcheck disable=SC2086
+            cargo test --locked $TEST_ARGS
+          fi
 
   windows:
+    # Release commits and manual runs only.
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
     # The updater's Windows shapes (portable swap, Inno install) must
     # compile and test where they run; the release workflow already
     # builds on this image.

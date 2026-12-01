@@ -159,7 +159,8 @@ v3.0](LICENSE) (`GPL-3.0`).
 
 ## Credits
 
-Thanks to the
+[luxus](https://github.com/luxus) is a major contributor to Shiv, especially
+its performance work and many of its features. Thanks also to the
 [Deadlock Mod Manager](https://github.com/deadlock-mod-manager/deadlock-mod-manager)
 developers for their work and API. Mod data comes from the
 [Deadlock Mods](https://deadlockmods.app) API, which mirrors
