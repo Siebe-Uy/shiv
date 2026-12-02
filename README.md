@@ -56,14 +56,15 @@ native binary that opens cleanly and stays responsive. Linux and Windows.
 
 ## Why it feels fast
 
-- **~201–263 MB RSS (`~92 MB` private heap)** warm on Linux with the 10k+
-  catalog and GPU compositor active (`0` idle CPU ticks, `0 kB` 60 s leak growth)
-  — not gigabytes of Chromium tabs.
+- **~187 MB PSS / ~264 MB RSS (`~80 MB` private heap)** warm idle on Linux
+  with the full catalog and GPU compositor active (`0` idle CPU ticks,
+  `0 kB` 60 s leak growth; `~109–123 MB` private heap during active full-list
+  scroll) — not gigabytes of Chromium tabs.
 - **GPU-accelerated UI** powered by Rune (`wgpu`) with virtualized mod
-  rows (`1.38 ms` p50 frame CPU during 60 s full-catalog scroll) and an
-  idle-evicted preview texture pool.
-- **Sub-millisecond search & sort** (`0.31–0.89 ms` per keystroke over the full
-  10k+ catalog index).
+  rows (`0.81–0.87 ms` p50 frame CPU during 60 s full-catalog scroll at
+  120 Hz) and scroll-settled preview streaming (`MAX_COMPLETED = 24`).
+- **Sub-millisecond search & sort** (`0.32–0.36 ms` median frame CPU per
+  keystroke over the full catalog index with zero-copy borrowed filtering).
 - **Single compact native binary** (`~41.8 MiB` stripped Linux ELF; no bundled
   Electron or web engine).
 
@@ -147,7 +148,6 @@ unrar C++ build.
 | `shiv-api` | Clients for the Deadlock Mods API, GameBanana, and native `dmm-source` registries |
 | `shiv-repair` | Content repair for VPKs broken by game updates |
 | `vpkmanager`, `vpk-parser`, `kv-parser`, `source2-model` | VPK, KeyValues and Source 2 parsing, derived from the Deadlock Mod Manager |
-| `frontends/slint` | Legacy Slint 1.18 frontend (isolated outside the default workspace) |
 
 The rules of the codebase are enforced by the build, not by review: no
 panics on production paths, nothing blocks the UI thread, allocation

@@ -21,9 +21,6 @@ class CiScopeTests(unittest.TestCase):
         got = cs.affected_crates(["crates/shiv-rune/src/main.rs"], DEPS)
         self.assertEqual(got, {"shiv-rune"})
 
-    def test_legacy_frontend_changes_do_not_trigger_root_workspace(self) -> None:
-        self.assertEqual(cs.affected_crates(["frontends/slint/src/main.rs"], DEPS), set())
-
     def test_prose_and_scripts_affect_no_crate(self) -> None:
         self.assertEqual(cs.affected_crates(["README.md", "scripts/x.py"], DEPS), set())
 

@@ -1,0 +1,194 @@
+//! UI-agnostic Omarchy theme discovery and `colors.toml` flat KV / hex parser.
+//!
+//! File reads are strictly confined to [`read_raw_omarchy_theme`] (`/// Worker body`),
+//! which must only be invoked from background workers.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MAX_COLORS_BYTES: u64 = 64 * 1024;
+const MAX_META_BYTES: u64 = 1024;
+
+/// Parsed 8-bit RGBA color from an Omarchy `colors.toml` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgba8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+/// Raw metadata and parsed key-value entries read from an active Omarchy theme.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawOmarchyTheme {
+    pub name: Option<String>,
+    pub generation: Option<String>,
+    pub kv: BTreeMap<String, String>,
+}
+
+/// Standard candidate theme directories checked on Linux desktops running Omarchy.
+#[must_use]
+pub fn candidate_theme_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(state) = std::env::var("XDG_STATE_HOME")
+        && !state.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(state.trim()).join("omarchy/current/theme"));
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        let home_path = PathBuf::from(home.trim());
+        dirs.push(home_path.join(".local/state/omarchy/current/theme"));
+        if let Ok(cfg) = std::env::var("XDG_CONFIG_HOME")
+            && !cfg.trim().is_empty()
+        {
+            dirs.push(PathBuf::from(cfg.trim()).join("omarchy/current/theme"));
+        }
+        dirs.push(home_path.join(".config/omarchy/current/theme"));
+    }
+    dirs
+}
+
+/// Worker body: reads up to `max_bytes` from a theme metadata file.
+fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+/// Worker body: reads the active Omarchy `colors.toml` and metadata from disk.
+#[must_use]
+pub fn read_raw_omarchy_theme() -> Option<RawOmarchyTheme> {
+    for dir in candidate_theme_dirs() {
+        let colors_path = dir.join("colors.toml");
+        let Some(contents) = read_bounded_utf8(&colors_path, MAX_COLORS_BYTES) else {
+            continue;
+        };
+        let parent = dir.parent();
+        let name = parent
+            .and_then(|p| read_bounded_utf8(&p.join("theme.name"), MAX_META_BYTES))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let generation = parent
+            .and_then(|p| read_bounded_utf8(&p.join("theme.generation"), MAX_META_BYTES))
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let kv = parse_flat_kv(&contents);
+        if kv.contains_key("background") {
+            return Some(RawOmarchyTheme {
+                name,
+                generation,
+                kv,
+            });
+        }
+    }
+    None
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// Parses flat `key = "value"` entries from Omarchy `colors.toml`, ignoring sections and comments.
+#[must_use]
+pub fn parse_flat_kv(src: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for raw_line in src.lines() {
+        let clean = strip_toml_comment(raw_line).trim();
+        if clean.is_empty() || clean.starts_with('[') {
+            continue;
+        }
+        let Some((k, v)) = clean.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let mut val = v.trim();
+        if let Some(inner) = val
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        {
+            val = inner;
+        }
+        if !key.is_empty() && !val.is_empty() {
+            map.insert(key, val.to_owned());
+        }
+    }
+    map
+}
+
+/// Parses a `#RRGGBB` or `#RRGGBBAA` color string into [`Rgba8`].
+#[must_use]
+pub fn parse_hex_rgba(raw: &str) -> Option<Rgba8> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if hex.len() != 6 && hex.len() != 8 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    let a = if hex.len() == 8 {
+        u8::from_str_radix(&hex[6..8], 16).ok()?
+    } else {
+        u8::MAX
+    };
+    Some(Rgba8 { r, g, b, a })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_flat_kv_and_strips_comments() {
+        let raw = r##"
+# comment
+[ignored]
+mode = "light"
+accent = "#2e7de9" # trailing
+empty = ""
+"##;
+        let kv = parse_flat_kv(raw);
+        assert_eq!(kv.get("mode").map(String::as_str), Some("light"));
+        assert_eq!(kv.get("accent").map(String::as_str), Some("#2e7de9"));
+        assert!(!kv.contains_key("empty"));
+    }
+
+    #[test]
+    fn parses_rgb_and_rgba_hex_and_rejects_malformed() {
+        assert_eq!(
+            parse_hex_rgba("#7aa2f7"),
+            Some(Rgba8 {
+                r: 0x7A,
+                g: 0xA2,
+                b: 0xF7,
+                a: 0xFF
+            })
+        );
+        assert_eq!(
+            parse_hex_rgba("1a1b2680"),
+            Some(Rgba8 {
+                r: 0x1A,
+                g: 0x1B,
+                b: 0x26,
+                a: 0x80
+            })
+        );
+        assert_eq!(parse_hex_rgba("#zzz"), None);
+        assert_eq!(parse_hex_rgba("#12345"), None);
+    }
+}

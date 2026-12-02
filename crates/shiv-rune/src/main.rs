@@ -24,7 +24,9 @@ mod probe;
 mod profiles;
 mod repair;
 mod samples;
+mod scenes;
 mod settings;
+mod shell;
 mod theme;
 mod thumbs_pool;
 mod ui_kit;
@@ -38,18 +40,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use rune::tok::{TextStyle, radius, type_};
-use rune::{
-    App, AppHandle, AppSpec, Color, Cursor, Cx, El, GpuMemoryPolicy, Key, Spring, TextEdit, Tx,
-    Waker, col, el, icon, row, spacer, text,
-};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, shell};
+use rune::{App, AppHandle, AppSpec, GpuMemoryPolicy, Key, TextEdit, Tx, Waker};
 use shiv_api::{Client, ModDto, NativeListing, NativeSourceClient, is_https_or_loopback};
 use shiv_app::game_locator::{locate_game, set_game_root_override};
 use shiv_app::link_target::ClipboardTarget;
 use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::{
-    SerialWriter, open_system_link, spawn_open_link, spawn_worker, tune_allocator,
+    SerialWriter, open_system_link, release_freed_memory, spawn_open_link, spawn_worker,
+    tune_allocator,
 };
 use shiv_app::source_filter::{self, SourceKey};
 use shiv_core::activity::{self as core_activity, ActivityKind};
@@ -58,9 +56,11 @@ use shiv_core::settings::{self as core_settings, AppSettings, NavLayout, Startup
 use shiv_core::steam_user::{TrackerSite, discover_accounts, parse_account_id};
 
 use crate::activity::{ActivityState, RetryTarget};
-use crate::browse::{BrowseState, LoadStatus, native_listing_to_mod_dto};
+use crate::browse::{
+    BrowseState, CatalogBundle, LoadStatus, build_catalog_bundle, native_listing_to_mod_dto,
+};
 use crate::clipboard::{ClipboardState, ResolvedClipboard};
-use crate::complock::{CompLockSection, CompLockState};
+use crate::complock::CompLockState;
 use crate::conflict::ConflictState;
 use crate::crosshair::CrosshairState;
 use crate::i18n::LangPref;
@@ -73,16 +73,13 @@ use crate::probe::{ActiveProbe, FrameProbeMode, FrameRecorder, ScrollProbe, Sear
 use crate::profiles::ProfilesState;
 use crate::repair::RepairState;
 use crate::settings::{HiddenSection, SettingsUiState};
-use crate::theme::{ColorMode, Palette, SystemThemeCtx, ThemeId, kit_for, resolve_palette};
-use crate::updater::{UpdateStatus, UpdaterState};
+use crate::theme::{ColorMode, ThemeId};
+use crate::updater::UpdaterState;
 
 const DEFAULT_API_URL: &str = "https://api.deadlockmods.app/api";
-const BRAND_TITLE: TextStyle = TextStyle::new(19.0, 800.0).tracking(1.6);
-const KICKER: TextStyle = TextStyle::new(9.5, 700.0).mono().tracking(0.8);
-const BADGE_FONT: TextStyle = TextStyle::new(10.0, 700.0).mono();
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Screen {
+pub(crate) enum Screen {
     #[default]
     Browse,
     Installed,
@@ -110,13 +107,33 @@ impl Screen {
     }
 }
 
-type SourceLoadResult = (
-    Option<PathBuf>,
-    Vec<AddedSource>,
-    Vec<(AddedSource, Vec<ModDto>)>,
-    Vec<(AddedSource, NativeListing)>,
-    BTreeMap<(String, String), usize>,
-);
+struct SourceLoadResult {
+    detected: Option<PathBuf>,
+    saved: Vec<AddedSource>,
+    loaded: Vec<(AddedSource, Vec<ModDto>)>,
+    raw_listings: Vec<(AddedSource, NativeListing)>,
+    counts: BTreeMap<(String, String), usize>,
+}
+
+struct AppliedSourceData {
+    detected: Option<PathBuf>,
+    saved: Vec<AddedSource>,
+    bundle: CatalogBundle,
+    raw_listings: Vec<(AddedSource, NativeListing)>,
+    counts: BTreeMap<(String, String), usize>,
+}
+
+struct SourceMeta {
+    detected: Option<PathBuf>,
+    saved: Vec<AddedSource>,
+    raw_listings: Vec<(AddedSource, NativeListing)>,
+    counts: BTreeMap<(String, String), usize>,
+}
+
+struct CatalogLoadData {
+    bundle: CatalogBundle,
+    source_meta: Option<SourceMeta>,
+}
 
 struct BootPayload {
     prefs: UiPrefs,
@@ -130,7 +147,7 @@ struct BootPayload {
 }
 
 #[allow(clippy::struct_excessive_bools)]
-struct State {
+pub(crate) struct State {
     api_url: String,
     screen: Screen,
     pack_store: Arc<PackStore>,
@@ -203,11 +220,11 @@ impl State {
     #[cfg(test)]
     fn new_for_test() -> Self {
         let mut s = Self::minimal(DEFAULT_API_URL.to_owned(), ActiveProbe::None);
-        load_browse_dark(&mut s);
+        scenes::load_browse_dark(&mut s);
         s
     }
 
-    fn apply_scene_prefs(&mut self, prefs: UiPrefs) {
+    pub(crate) fn apply_scene_prefs(&mut self, prefs: UiPrefs) {
         self.prefs = prefs;
         i18n::apply_locale(prefs.lang);
     }
@@ -237,12 +254,20 @@ impl State {
         if !self.is_sample && self.screen == Screen::Performance {
             self.perf.drop_heavy_caches();
         }
+        if !self.is_sample && self.screen == Screen::Installed {
+            self.installed.thumbs.clear();
+            self.installed.thumb_pixels.clear_and_trim();
+        }
         self.screen = next;
-        match next {
+        self.refresh_screen_data(next);
+    }
+
+    fn refresh_screen_data(&mut self, screen: Screen) {
+        match screen {
             Screen::Installed => installed::reload(self, false, installed_hooks()),
             Screen::Crosshair => crosshair::reload(self, false, crosshair_hooks()),
             Screen::CompLock | Screen::Performance => {
-                performance::refresh_disk_state(self, next == Screen::Performance, perf_hooks());
+                performance::refresh_disk_state(self, screen == Screen::Performance, perf_hooks());
             }
             Screen::Repair => repair::scan_if_needed(self, false, repair_hooks()),
             Screen::Profiles => profiles::refresh(self, true, profiles_hooks()),
@@ -398,7 +423,7 @@ impl State {
     fn set_gamebanana_enabled(&mut self, enabled: bool) {
         if self.browse.gamebanana_enabled != enabled {
             self.browse.gamebanana_enabled = enabled;
-            self.browse.rebuild_combined_mods();
+            self.browse.refresh_active_sources();
             if !self.is_sample {
                 self.source_writer.spawn_save(
                     "shiv-rune-gb-filter",
@@ -522,13 +547,13 @@ impl State {
         self.save_app_settings();
     }
 
-    fn apply_source_load(&mut self, data: SourceLoadResult) {
-        let (detected_path, saved, loaded_mods, raw_listings, counts) = data;
-        self.settings_ui.detected_game_path = detected_path;
+    fn apply_source_bundle(&mut self, data: AppliedSourceData) {
+        self.settings_ui.detected_game_path = data.detected;
         self.settings_ui.game_path_error = None;
-        self.settings_ui.saved_sources = saved;
-        self.settings_ui.source_counts = counts;
-        self.browse.set_sources(loaded_mods, raw_listings);
+        self.settings_ui.saved_sources = data.saved;
+        self.settings_ui.source_counts = data.counts;
+        self.browse
+            .apply_source_bundle(data.bundle, data.raw_listings);
         if self.screen == Screen::Installed || !self.installed.rows.is_empty() {
             installed::reload(self, false, installed_hooks());
         }
@@ -542,15 +567,31 @@ impl State {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        spawn_worker("shiv-rune-sources", fetch_sources_blocking, move |res| {
-            handle.update(move |s, _| match res {
-                Ok(Ok(data)) => s.apply_source_load(data),
-                Ok(Err(err)) | Err(err) => {
-                    s.settings_ui.detected_game_path = None;
-                    s.settings_ui.game_path_error = Some(err);
-                }
-            });
-        });
+        let base = self.browse.mods_arc();
+        let catalog_len = self.browse.bundle.catalog_len;
+        spawn_worker(
+            "shiv-rune-sources",
+            move || -> Result<AppliedSourceData, String> {
+                let src = fetch_sources_blocking()?;
+                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                Ok(AppliedSourceData {
+                    detected: src.detected,
+                    saved: src.saved,
+                    bundle,
+                    raw_listings: src.raw_listings,
+                    counts: src.counts,
+                })
+            },
+            move |res| {
+                handle.update(move |s, _| match res {
+                    Ok(Ok(data)) => s.apply_source_bundle(data),
+                    Ok(Err(err)) | Err(err) => {
+                        s.settings_ui.detected_game_path = None;
+                        s.settings_ui.game_path_error = Some(err);
+                    }
+                });
+            },
+        );
     }
 
     fn review_custom_source(&mut self) {
@@ -604,9 +645,11 @@ impl State {
             return;
         };
         self.settings_ui.add_source_busy = true;
+        let base = self.browse.mods_arc();
+        let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-confirm-source",
-            move || {
+            move || -> Result<AppliedSourceData, String> {
                 let paths = locate_game().map_err(|e| e.to_string())?;
                 let origin = shiv_api::origin_of(&desc.descriptor_url).unwrap_or_default();
                 let added = AddedSource {
@@ -620,7 +663,15 @@ impl State {
                 };
                 let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
                 reg.add(added).map_err(|e| e.to_string())?;
-                fetch_sources_blocking()
+                let src = fetch_sources_blocking()?;
+                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                Ok(AppliedSourceData {
+                    detected: src.detected,
+                    saved: src.saved,
+                    bundle,
+                    raw_listings: src.raw_listings,
+                    counts: src.counts,
+                })
             },
             move |res| {
                 handle.update(move |s, _| {
@@ -629,7 +680,7 @@ impl State {
                         Ok(Ok(data)) => {
                             s.settings_ui.add_source_input = TextEdit::new("");
                             s.settings_ui.add_source_status = None;
-                            s.apply_source_load(data);
+                            s.apply_source_bundle(data);
                         }
                         Ok(Err(err)) | Err(err) => {
                             s.settings_ui.add_source_status = Some(err);
@@ -655,30 +706,40 @@ impl State {
             src.enabled = enabled;
         }
         if self.is_sample {
-            for (src, _) in &mut self.browse.source_mods {
-                if src.origin == origin && src.source_id == source_id {
-                    src.enabled = enabled;
+            for span in &mut self.browse.bundle.source_spans {
+                if span.source.origin == origin && span.source.source_id == source_id {
+                    span.source.enabled = enabled;
                 }
             }
-            self.browse.rebuild_combined_mods();
+            self.browse.refresh_active_sources();
             return;
         }
         let Some(handle) = self.handle.clone() else {
             return;
         };
+        let base = self.browse.mods_arc();
+        let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-toggle-source",
-            move || {
+            move || -> Result<AppliedSourceData, String> {
                 let paths = locate_game().map_err(|e| e.to_string())?;
                 let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
                 reg.set_enabled(&origin, &source_id, enabled)
                     .map_err(|e| e.to_string())?;
-                fetch_sources_blocking()
+                let src = fetch_sources_blocking()?;
+                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                Ok(AppliedSourceData {
+                    detected: src.detected,
+                    saved: src.saved,
+                    bundle,
+                    raw_listings: src.raw_listings,
+                    counts: src.counts,
+                })
             },
             move |res| {
                 handle.update(move |s, _| {
                     if let Ok(Ok(data)) = res {
-                        s.apply_source_load(data);
+                        s.apply_source_bundle(data);
                     }
                 });
             },
@@ -690,27 +751,37 @@ impl State {
             self.settings_ui
                 .saved_sources
                 .retain(|s| !(s.origin == origin && s.source_id == source_id));
-            self.browse
-                .source_mods
-                .retain(|(s, _)| !(s.origin == origin && s.source_id == source_id));
-            self.browse.rebuild_combined_mods();
+            self.browse.bundle.source_spans.retain(|span| {
+                !(span.source.origin == origin && span.source.source_id == source_id)
+            });
+            self.browse.refresh_active_sources();
             return;
         }
         let Some(handle) = self.handle.clone() else {
             return;
         };
+        let base = self.browse.mods_arc();
+        let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-remove-source",
-            move || {
+            move || -> Result<AppliedSourceData, String> {
                 let paths = locate_game().map_err(|e| e.to_string())?;
                 let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
                 reg.remove(&origin, &source_id).map_err(|e| e.to_string())?;
-                fetch_sources_blocking()
+                let src = fetch_sources_blocking()?;
+                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                Ok(AppliedSourceData {
+                    detected: src.detected,
+                    saved: src.saved,
+                    bundle,
+                    raw_listings: src.raw_listings,
+                    counts: src.counts,
+                })
             },
             move |res| {
                 handle.update(move |s, _| {
                     if let Ok(Ok(data)) = res {
-                        s.apply_source_load(data);
+                        s.apply_source_bundle(data);
                     }
                 });
             },
@@ -840,24 +911,46 @@ impl State {
         let catalog_handle = handle.clone();
         let started = spawn_worker(
             "shiv-rune-catalog",
-            move || {
+            move || -> Result<CatalogLoadData, String> {
                 let client = Client::new(&api_url);
                 let mods = client.list_mods().map_err(|e| e.to_string())?;
-                let sources = fetch_sources_blocking().ok();
-                Ok::<_, String>((mods, sources))
+                let src = fetch_sources_blocking().ok();
+                let (loaded, source_meta) = match src {
+                    Some(s) => (
+                        s.loaded,
+                        Some(SourceMeta {
+                            detected: s.detected,
+                            saved: s.saved,
+                            raw_listings: s.raw_listings,
+                            counts: s.counts,
+                        }),
+                    ),
+                    None => (Vec::new(), None),
+                };
+                let bundle = build_catalog_bundle(mods, loaded);
+                release_freed_memory();
+                Ok(CatalogLoadData {
+                    bundle,
+                    source_meta,
+                })
             },
             move |result| {
                 catalog_handle.update(move |s, tx| match result {
-                    Ok(Ok((mods, sources))) => {
-                        s.browse.set_catalog(mods);
-                        if let Some(src_data) = sources {
-                            s.apply_source_load(src_data);
+                    Ok(Ok(data)) => {
+                        let listings = if let Some(meta) = data.source_meta {
+                            s.settings_ui.detected_game_path = meta.detected;
+                            s.settings_ui.game_path_error = None;
+                            s.settings_ui.saved_sources = meta.saved;
+                            s.settings_ui.source_counts = meta.counts;
+                            meta.raw_listings
                         } else {
-                            if s.screen == Screen::Installed || !s.installed.rows.is_empty() {
-                                installed::reload(s, false, installed_hooks());
-                            }
-                            s.flush_pending_clipboard();
+                            Vec::new()
+                        };
+                        s.browse.apply_loaded_bundle(data.bundle, listings);
+                        if s.screen == Screen::Installed || !s.installed.rows.is_empty() {
+                            installed::reload(s, false, installed_hooks());
                         }
+                        s.flush_pending_clipboard();
                         if !matches!(s.probe, ActiveProbe::None) {
                             tx.request_poll();
                         }
@@ -882,12 +975,8 @@ impl State {
                 });
             });
             browse::refresh_installed_ids(self, browse_hooks());
-            installed::reload(self, false, installed_hooks());
-            performance::refresh_disk_state(self, true, perf_hooks());
-            crosshair::reload(self, false, crosshair_hooks());
-            repair::scan_if_needed(self, false, repair_hooks());
-            profiles::refresh(self, true, profiles_hooks());
             launch::check_health(self, false, launch_hooks());
+            self.refresh_screen_data(self.screen);
             if self.app_settings.auto_check_updates {
                 updater::check_for_updates(
                     self,
@@ -909,10 +998,16 @@ impl State {
 
     fn on_mods_changed(&mut self) {
         browse::refresh_installed_ids(self, browse_hooks());
-        installed::reload(self, false, installed_hooks());
-        performance::refresh_disk_state(self, false, perf_hooks());
-        repair::scan_if_needed(self, true, repair_hooks());
         launch::check_health(self, true, launch_hooks());
+        if self.screen == Screen::Installed || !self.installed.rows.is_empty() {
+            installed::reload(self, false, installed_hooks());
+        }
+        if matches!(self.screen, Screen::CompLock | Screen::Performance) {
+            performance::refresh_disk_state(self, self.screen == Screen::Performance, perf_hooks());
+        }
+        if self.screen == Screen::Repair {
+            repair::scan_if_needed(self, true, repair_hooks());
+        }
     }
 
     fn on_profiles_switched(&mut self) {
@@ -969,10 +1064,11 @@ impl State {
             ClipboardTarget::GameBananaPage { audio, remote_id } => {
                 if let Some(id) = self
                     .browse
-                    .all_mods()
-                    .into_iter()
+                    .bundle
+                    .mods
+                    .iter()
                     .find(|m| m.remote_id == remote_id)
-                    .map(|m| m.id)
+                    .map(|m| m.id.clone())
                 {
                     self.open_browse_mod(&id);
                 } else if !self.is_sample && self.browse.status == LoadStatus::Loading {
@@ -1012,14 +1108,15 @@ impl State {
                 let needle = url.trim().trim_end_matches('/');
                 if let Some(id) = self
                     .browse
-                    .all_mods()
-                    .into_iter()
+                    .bundle
+                    .mods
+                    .iter()
                     .find(|m| {
                         m.remote_url
                             .as_deref()
                             .is_some_and(|r| r.trim().trim_end_matches('/') == needle)
                     })
-                    .map(|m| m.id)
+                    .map(|m| m.id.clone())
                 {
                     self.open_browse_mod(&id);
                     return;
@@ -1055,7 +1152,7 @@ impl State {
     }
 }
 
-fn browse_hooks() -> browse::Hooks<State> {
+pub(crate) fn browse_hooks() -> browse::Hooks<State> {
     browse::Hooks {
         read: |s| &s.browse,
         write: |s| &mut s.browse,
@@ -1073,14 +1170,14 @@ fn browse_hooks() -> browse::Hooks<State> {
     }
 }
 
-fn installed_hooks() -> installed::Hooks<State> {
+pub(crate) fn installed_hooks() -> installed::Hooks<State> {
     installed::Hooks {
         write: |s| &mut s.installed,
         write_activity: |s| &mut s.activity,
         write_conflict: |s| &mut s.conflict,
         handle_of: |s| s.handle.clone(),
         pack_store: |s| Arc::clone(&s.pack_store),
-        catalog_snapshot: |s| s.browse.all_mods(),
+        catalog_snapshot: |s| s.browse.mods_arc(),
         open_browse_mod: State::open_browse_mod,
         open_local_detail: State::open_local_detail,
         open_gb_link: |_, audio, id| {
@@ -1094,7 +1191,7 @@ fn installed_hooks() -> installed::Hooks<State> {
     }
 }
 
-fn perf_hooks() -> performance::Hooks<State> {
+pub(crate) fn perf_hooks() -> performance::Hooks<State> {
     performance::Hooks {
         write: |s| &mut s.perf,
         write_activity: |s| &mut s.activity,
@@ -1104,7 +1201,7 @@ fn perf_hooks() -> performance::Hooks<State> {
     }
 }
 
-fn crosshair_hooks() -> crosshair::Hooks<State> {
+pub(crate) fn crosshair_hooks() -> crosshair::Hooks<State> {
     crosshair::Hooks {
         write: |s| &mut s.crosshair,
         handle_of: |s| s.handle.clone(),
@@ -1116,7 +1213,7 @@ fn crosshair_hooks() -> crosshair::Hooks<State> {
     }
 }
 
-fn repair_hooks() -> repair::Hooks<State> {
+pub(crate) fn repair_hooks() -> repair::Hooks<State> {
     repair::Hooks {
         write: |s| &mut s.repair,
         handle_of: |s| s.handle.clone(),
@@ -1141,7 +1238,7 @@ fn repair_hooks() -> repair::Hooks<State> {
     }
 }
 
-fn profiles_hooks() -> profiles::Hooks<State> {
+pub(crate) fn profiles_hooks() -> profiles::Hooks<State> {
     profiles::Hooks {
         write: |s| &mut s.profiles,
         handle_of: |s| s.handle.clone(),
@@ -1149,7 +1246,7 @@ fn profiles_hooks() -> profiles::Hooks<State> {
     }
 }
 
-fn launch_hooks() -> launch::Hooks<State> {
+pub(crate) fn launch_hooks() -> launch::Hooks<State> {
     launch::Hooks {
         write: |s| &mut s.launch,
         handle_of: |s| s.handle.clone(),
@@ -1160,7 +1257,7 @@ fn launch_hooks() -> launch::Hooks<State> {
     }
 }
 
-fn activity_hooks() -> activity::Hooks<State> {
+pub(crate) fn activity_hooks() -> activity::Hooks<State> {
     activity::Hooks {
         write: |s| &mut s.activity,
         cancel_transfer: State::cancel_transfer,
@@ -1168,7 +1265,7 @@ fn activity_hooks() -> activity::Hooks<State> {
     }
 }
 
-fn conflict_hooks() -> conflict::Hooks<State> {
+pub(crate) fn conflict_hooks() -> conflict::Hooks<State> {
     conflict::Hooks {
         write: |s| &mut s.conflict,
         handle_of: |s| s.handle.clone(),
@@ -1210,301 +1307,13 @@ fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
         counts.insert((src.origin.clone(), src.source_id.clone()), dtos.len());
         loaded.push((src.clone(), dtos));
     }
-    Ok((detected, saved, loaded, raw_listings, counts))
-}
-
-fn seed_all_showcase_base(s: &mut State, prefs: UiPrefs, screen: Screen) {
-    s.is_sample = true;
-    s.screen = screen;
-    s.apply_scene_prefs(prefs);
-    s.app_settings = AppSettings::default();
-    s.settings_ui.seed_showcase();
-    s.profiles.seed_showcase();
-}
-
-fn load_browse_dark(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::BrassNoir,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Browse,
-    );
-    s.browse.seed_sample_mods();
-}
-
-fn load_browse_light(s: &mut State) {
-    load_browse_dark(s);
-    s.prefs.mode = ColorMode::Light;
-}
-
-fn load_browse_deadchaps(s: &mut State) {
-    load_browse_dark(s);
-    s.prefs.theme = ThemeId::Deadchaps;
-}
-
-fn load_browse_statlocker(s: &mut State) {
-    load_browse_dark(s);
-    s.prefs.theme = ThemeId::Statlocker;
-}
-
-fn load_browse_detail(s: &mut State) {
-    load_browse_dark(s);
-    s.browse.open_catalog_detail("mod-0");
-}
-
-fn load_browse_detail_light(s: &mut State) {
-    load_browse_light(s);
-    s.browse.open_catalog_detail("mod-0");
-}
-
-fn load_installed_scene(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::BrassNoir,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Installed,
-    );
-    s.installed.seed_showcase();
-}
-
-fn load_crosshair_scene(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::BrassNoir,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Crosshair,
-    );
-    s.crosshair.seed_showcase();
-}
-
-fn load_complock_dark(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::CompLock,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::CompLock,
-    );
-    s.complock
-        .seed_showcase(CompLockSection::All, "2.15", Some("particles"), false, 0.50);
-}
-
-fn load_complock_light(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::CompLock,
-            mode: ColorMode::Light,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::CompLock,
-    );
-    s.complock
-        .seed_showcase(CompLockSection::All, "2.45", Some("particles"), false, 0.62);
-}
-
-fn load_complock_compare(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::CompLock,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::CompLock,
-    );
-    s.complock.seed_showcase(
-        CompLockSection::Effects,
-        "2.15",
-        Some("particles"),
-        false,
-        0.54,
-    );
-}
-
-fn load_gameinfo_scene(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::BrassNoir,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Performance,
-    );
-    s.perf.seed_showcase();
-}
-
-fn load_repair_scene(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::BrassNoir,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Repair,
-    );
-    s.repair.seed_showcase();
-}
-
-fn load_profiles_scene(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::BrassNoir,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Profiles,
-    );
-    s.profiles.seed_showcase();
-}
-
-fn load_activity_scene(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::BrassNoir,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Activity,
-    );
-    s.activity.seed_showcase();
-}
-
-fn load_sidebar_collapsed(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::BrassNoir,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: true,
-        },
-        Screen::CompLock,
-    );
-    s.launch.can_launch_vanilla = true;
-    s.complock
-        .seed_showcase(CompLockSection::All, "2.15", Some("particles"), false, 0.50);
-}
-
-fn load_topbar(s: &mut State) {
-    load_browse_dark(s);
-    s.app_settings.nav_layout = NavLayout::TopBar;
-}
-
-fn load_complock_de(s: &mut State) {
-    load_complock_locale(s, "de", ThemeId::BrassNoir, ColorMode::Dark, true);
-}
-
-fn load_complock_ru(s: &mut State) {
-    load_complock_locale(s, "ru", ThemeId::CompLock, ColorMode::Dark, false);
-}
-
-fn load_complock_zh(s: &mut State) {
-    load_complock_locale(s, "zh-hans", ThemeId::CursedJade, ColorMode::Dark, false);
-}
-
-fn load_complock_ja(s: &mut State) {
-    load_complock_locale(s, "ja", ThemeId::CompLock, ColorMode::Light, false);
-}
-
-fn load_complock_locale(
-    s: &mut State,
-    locale_id: &'static str,
-    theme: ThemeId,
-    mode: ColorMode,
-    hud_gallery: bool,
-) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme,
-            mode,
-            lang: LangPref::Fixed(locale_id),
-            sidebar_collapsed: false,
-        },
-        Screen::CompLock,
-    );
-    s.complock
-        .seed_showcase(CompLockSection::All, "2.15", None, hud_gallery, 0.50);
-}
-
-fn load_settings_dark(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::CursedJade,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Settings,
-    );
-}
-
-fn showcase_omarchy() -> Option<OmarchyTheme> {
-    os_theme::parse_omarchy_colors(
-        "mode = \"dark\"\naccent = \"#7aa2f7\"\nselection = \"#292e42\"\nmuted = \"#414868\"\nbackground = \"#1a1b26\"\ndark_background = \"#13141c\"\ndarker_background = \"#0e0e14\"\nlighter_background = \"#24283b\"\nforeground = \"#a9b1d6\"\ndark_foreground = \"#565f89\"\nbright_foreground = \"#c0caf5\"\nred = \"#f7768e\"\nyellow = \"#e0af68\"\ngreen = \"#9ece6a\"\n",
-        Some("tokyo-night".into()),
-        Some("showcase".into()),
-    )
-}
-
-fn load_settings_brass(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::BrassNoir,
-            mode: ColorMode::Dark,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Settings,
-    );
-    s.omarchy_theme = showcase_omarchy();
-}
-
-fn load_settings_system(s: &mut State) {
-    seed_all_showcase_base(
-        s,
-        UiPrefs {
-            theme: ThemeId::System,
-            mode: ColorMode::System,
-            lang: LangPref::Fixed("en"),
-            sidebar_collapsed: false,
-        },
-        Screen::Settings,
-    );
-    s.omarchy_theme = showcase_omarchy();
-}
-
-fn load_browse_registries(s: &mut State) {
-    load_browse_dark(s);
-    s.browse.registries_modal_open = true;
+    Ok(SourceLoadResult {
+        detected,
+        saved,
+        loaded,
+        raw_listings,
+        counts,
+    })
 }
 
 fn setup_state(s: &mut State, waker: Waker) {
@@ -1517,7 +1326,12 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if s.browse.is_scroll_settled() {
         changed |= s.browse.drain_completed();
-    } else if s.browse.thumbs.has_completed() {
+        if s.browse.deferred_thumb_fetch.swap(false, Ordering::Relaxed) {
+            changed = true;
+        }
+    } else if s.browse.thumbs.has_completed()
+        || s.browse.deferred_thumb_fetch.load(Ordering::Relaxed)
+    {
         tx.wake_after(Duration::from_millis(140));
     }
     changed |= s.installed.drain_completed() | s.complock.drain_completed();
@@ -1548,708 +1362,6 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed
-}
-
-fn resolved_tracker_links(s: &State) -> Vec<(TrackerSite, String)> {
-    let detected = s.settings_ui.steam_accounts.first().map(|a| a.account_id);
-    let Some(account_id) = s.app_settings.resolved_account_id(detected) else {
-        return Vec::new();
-    };
-    s.app_settings
-        .visible_trackers()
-        .into_iter()
-        .filter_map(|site| site.profile_url(account_id).map(|url| (site, url)))
-        .collect()
-}
-
-fn active_screen_content(
-    s: &State,
-    p: &Palette,
-    kit: &Kit,
-    sys_theme: SystemThemeCtx<'_>,
-    stage_width: f32,
-    overlay_layer: &mut Vec<El>,
-) -> El {
-    match s.screen {
-        Screen::Browse => browse::view(&s.browse, s.launch.running, p, kit, browse_hooks()),
-        Screen::Installed => {
-            installed::view(&s.installed, s.launch.running, p, kit, installed_hooks())
-        }
-        Screen::Crosshair => {
-            crosshair::view(&s.crosshair, s.launch.running, p, kit, crosshair_hooks())
-        }
-        Screen::CompLock => complock::view(
-            &s.complock,
-            &s.perf,
-            s.launch.running,
-            p,
-            kit,
-            |st| &mut st.complock,
-            perf_hooks(),
-        ),
-        Screen::Performance => performance::view(&s.perf, s.launch.running, p, kit, perf_hooks()),
-        Screen::Repair => repair::view(&s.repair, s.launch.running, p, kit, repair_hooks()),
-        Screen::Profiles => profiles::view(&s.profiles, s.launch.running, p, kit, profiles_hooks()),
-        Screen::Activity => activity::view(&s.activity, p, kit, activity_hooks()),
-        Screen::Settings => settings::view(
-            &settings::ViewCtx {
-                p,
-                kit,
-                prefs: s.prefs,
-                app: &s.app_settings,
-                ui: &s.settings_ui,
-                updater: &s.updater,
-                sys_theme,
-                stage_width,
-                registries_count: s.settings_ui.saved_sources.len(),
-                cache_counts: (
-                    s.browse.thumb_pixels.len() + s.installed.thumb_pixels.len(),
-                    s.complock.preview_pixels.len(),
-                ),
-            },
-            settings_hooks(),
-            overlay_layer,
-        ),
-    }
-}
-
-const fn settings_hooks() -> settings::Hooks<State> {
-    settings::Hooks {
-        mode: State::set_mode,
-        theme: State::set_theme,
-        lang: State::set_lang,
-        toggle_lang_dropdown: State::toggle_lang_dropdown,
-        close_lang_dropdown: State::close_lang_dropdown,
-        startup_screen: State::set_startup_screen,
-        toggle_startup_dropdown: State::toggle_startup_dropdown,
-        close_startup_dropdown: State::close_startup_dropdown,
-        show_nsfw_default: State::set_show_nsfw_default,
-        nav_layout: State::set_nav_layout,
-        toggle_compact: State::toggle_sidebar_collapsed,
-        toggle_section: State::toggle_section,
-        auto_updates: State::set_auto_updates,
-        check_updates: State::check_updates_manual,
-        apply_update: State::apply_update,
-        restart_update: State::restart_update,
-        game_path_edit: |st| &mut st.settings_ui.game_path_input,
-        browse_game_path: State::browse_game_path,
-        apply_game_path: State::apply_game_path,
-        reset_game_path: State::reset_game_path,
-        rescan_steam: State::rescan_steam,
-        steam_id_edit: |st| &mut st.settings_ui.steam_id_input,
-        apply_steam_id: State::apply_steam_id,
-        clear_steam_id: State::clear_steam_id,
-        pick_steam_account: State::pick_steam_account,
-        toggle_tracker_site: State::toggle_tracker_site,
-        open_registries_in_browse: State::open_registries_in_browse,
-    }
-}
-
-const fn sources_hooks() -> settings::SourcesHooks<State> {
-    settings::SourcesHooks {
-        gamebanana_enabled: State::set_gamebanana_enabled,
-        add_source_edit: |st| &mut st.settings_ui.add_source_input,
-        add_source: State::review_custom_source,
-        confirm_add_source: State::confirm_custom_source,
-        cancel_add_source: State::cancel_custom_source,
-        toggle_source: State::toggle_custom_source,
-        remove_source: State::remove_custom_source,
-    }
-}
-
-fn active_overlay(s: &State, p: &Palette, kit: &Kit) -> Option<El> {
-    if let Some(ov) = installed::overlay_view(&s.installed, p, kit, installed_hooks()) {
-        return Some(ov);
-    }
-    if let Some(modal) = conflict::modal_view(&s.conflict, p, kit, conflict_hooks()) {
-        return Some(modal);
-    }
-    if let Some(dlg) = launch::dialog_view(&s.launch, p, kit, launch_hooks()) {
-        return Some(dlg);
-    }
-    if let Some(dlg) = repair::dialog_view(&s.repair, p, kit, repair_hooks()) {
-        return Some(dlg);
-    }
-    if let Some(dlg) = browse::registries_modal(
-        &s.browse,
-        &s.settings_ui,
-        p,
-        kit,
-        |st| &mut st.browse,
-        sources_hooks(),
-    ) {
-        return Some(dlg);
-    }
-    browse::download_picker_modal(&s.browse, p, kit, browse_hooks())
-}
-
-fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let sys_theme = SystemThemeCtx {
-        system_dark: cx.system_dark(),
-        os_accent: cx.accent(),
-        omarchy: s.omarchy_theme.as_ref(),
-    };
-    let p = resolve_palette(s.prefs.theme, s.prefs.mode, &sys_theme);
-    let kit = kit_for(&p);
-
-    let (win_w, _) = cx.window_size();
-    let sidebar_w = if s.app_settings.nav_layout == NavLayout::TopBar {
-        0.0
-    } else if s.prefs.sidebar_collapsed {
-        SIDEBAR_COLLAPSED_W
-    } else {
-        SIDEBAR_EXPANDED_W
-    };
-    let stage_width = (win_w - sidebar_w).max(320.0);
-
-    let mut overlay_layer = Vec::new();
-    let content = active_screen_content(s, &p, &kit, sys_theme, stage_width, &mut overlay_layer);
-    let shell_el = if s.app_settings.nav_layout == NavLayout::TopBar {
-        col()
-            .key("app-shell")
-            .w_full()
-            .h_full()
-            .fill(p.bg)
-            .child(top_bar(s, &p))
-            .child(
-                el().key("main-stage")
-                    .grow(1.0)
-                    .w_full()
-                    .shrink()
-                    .min_h(0.0)
-                    .child(content),
-            )
-    } else {
-        row()
-            .key("app-shell")
-            .w_full()
-            .h_full()
-            .fill(p.bg)
-            .child(sidebar(s, &p, &kit))
-            .child(
-                el().key("main-stage")
-                    .grow(1.0)
-                    .h_full()
-                    .shrink()
-                    .min_h(0.0)
-                    .child(content),
-            )
-    };
-
-    let mut root = el()
-        .key("window-root")
-        .w_full()
-        .h_full()
-        .accepts_files(|_| true)
-        .on_drop_files(|st: &mut State, files, _| {
-            st.set_screen(Screen::Installed);
-            installed::enqueue_dropped_files(st, files, installed_hooks());
-        })
-        .child(shell_el);
-
-    for layer_el in overlay_layer {
-        root = root.child(layer_el);
-    }
-
-    if let Some(overlay) = active_overlay(s, &p, &kit) {
-        root = root.child(overlay);
-    }
-    root
-}
-
-const SIDEBAR_EXPANDED_W: f32 = 224.0;
-const SIDEBAR_COLLAPSED_W: f32 = 64.0;
-const NAV_ROW_H: f32 = 34.0;
-const NAV_PITCH: f32 = 37.0;
-
-#[derive(Clone, Copy)]
-struct NavSpec {
-    target: Screen,
-    key: &'static str,
-    label: &'static str,
-    glyph: &'static rune::Icon,
-    badge: usize,
-}
-
-fn visible_nav_items(
-    app: &AppSettings,
-    repair_count: usize,
-    activity_count: usize,
-) -> Vec<NavSpec> {
-    let mut items = vec![
-        NavSpec {
-            target: Screen::Browse,
-            key: "nav-browse",
-            label: i18n::nav_browse(),
-            glyph: &icons::BROWSE,
-            badge: 0,
-        },
-        NavSpec {
-            target: Screen::Installed,
-            key: "nav-installed",
-            label: i18n::nav_installed(),
-            glyph: &icons::INSTALLED,
-            badge: 0,
-        },
-    ];
-    if !app.hidden.crosshair {
-        items.push(NavSpec {
-            target: Screen::Crosshair,
-            key: "nav-crosshair",
-            label: i18n::nav_crosshair(),
-            glyph: &icons::CROSSHAIR,
-            badge: 0,
-        });
-    }
-    if !app.hidden.complock {
-        items.push(NavSpec {
-            target: Screen::CompLock,
-            key: "nav-complock",
-            label: i18n::nav_complock(),
-            glyph: &icons::COMPLOCK,
-            badge: 0,
-        });
-    }
-    if !app.hidden.performance {
-        items.push(NavSpec {
-            target: Screen::Performance,
-            key: "nav-performance",
-            label: i18n::nav_performance(),
-            glyph: &icons::GAMEINFO,
-            badge: 0,
-        });
-    }
-    if !app.hidden.repair {
-        items.push(NavSpec {
-            target: Screen::Repair,
-            key: "nav-repair",
-            label: i18n::nav_repair(),
-            glyph: &icons::REPAIR,
-            badge: repair_count,
-        });
-    }
-    if shiv_core::profiles::supported() && !app.hidden.profiles {
-        items.push(NavSpec {
-            target: Screen::Profiles,
-            key: "nav-profiles",
-            label: i18n::nav_profiles(),
-            glyph: &icons::PROFILES,
-            badge: 0,
-        });
-    }
-    if !app.hidden.activity {
-        items.push(NavSpec {
-            target: Screen::Activity,
-            key: "nav-activity",
-            label: i18n::nav_activity(),
-            glyph: &icons::ACTIVITY,
-            badge: activity_count,
-        });
-    }
-    items
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
-    let collapsed = s.prefs.sidebar_collapsed;
-    let bar_w = if collapsed {
-        SIDEBAR_COLLAPSED_W
-    } else {
-        SIDEBAR_EXPANDED_W
-    };
-    let inner_w = bar_w - if collapsed { 20.0 } else { 28.0 };
-
-    let toggle_label = if collapsed {
-        i18n::sidebar_expand()
-    } else {
-        i18n::sidebar_collapse()
-    };
-    let collapse_btn = IconButton::new(&shell::SIDEBAR)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Regular)
-        .expanded(!collapsed)
-        .label(toggle_label)
-        .help(toggle_label)
-        .on_press(|st: &mut State| st.toggle_sidebar_collapsed())
-        .build(kit)
-        .key("sidebar-toggle");
-
-    let brand_logo = el()
-        .key("brand-logo")
-        .size(36.0, 36.0)
-        .child(icons::shiv_logo(p, 36.0));
-    let brand = if collapsed {
-        col()
-            .w_full()
-            .gap(8.0)
-            .pb(10.0)
-            .center_y()
-            .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
-            .child(brand_logo)
-            .child(collapse_btn)
-    } else {
-        row()
-            .w_full()
-            .gap(10.0)
-            .pb(12.0)
-            .center_y()
-            .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
-            .child(brand_logo)
-            .child(text("SHIV").font(BRAND_TITLE).color(p.text))
-            .child(spacer())
-            .child(collapse_btn)
-    };
-
-    let items = visible_nav_items(
-        &s.app_settings,
-        s.repair.fixable_count(),
-        s.activity.active_count(),
-    );
-    let active_idx = items.iter().position(|item| item.target == s.screen);
-    let nav_h = (items.len() as f32) * NAV_PITCH - (NAV_PITCH - NAV_ROW_H);
-
-    let mut nav = el().key("sidebar-nav").w(inner_w).h(nav_h);
-    if let Some(idx) = active_idx {
-        // Distinct key per collapsed state prevents horizontal stretch artifacts while keeping
-        // smooth vertical tab gliding.
-        let sel_key = if collapsed {
-            "nav-sel-mini"
-        } else {
-            "nav-sel-full"
-        };
-        nav = nav.child(
-            el().key(sel_key)
-                .absolute(0.0, (idx as f32) * NAV_PITCH)
-                .size(inner_w, NAV_ROW_H)
-                .radius(radius::SM)
-                .fill(p.surface_raised)
-                .border(1.0, p.accent.alpha(0.75))
-                .lead(Spring::new(0.08, 0.0), Spring::new(0.11, 0.0)),
-        );
-    }
-    for (idx, item) in items.into_iter().enumerate() {
-        let active = item.target == s.screen;
-        nav = nav.child(
-            nav_item(item, active, collapsed, inner_w, p).absolute(0.0, (idx as f32) * NAV_PITCH),
-        );
-    }
-
-    let mut bar = col()
-        .key("sidebar")
-        .w(bar_w)
-        .h_full()
-        .clip_rounded(0.0)
-        .px(if collapsed { 10.0 } else { 14.0 })
-        .py(14.0)
-        .gap(12.0)
-        .fill(p.sidebar)
-        .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
-        .child(brand);
-
-    if !collapsed && shiv_core::profiles::supported() && !s.app_settings.hidden.profiles {
-        let qs = profiles::quick_switcher(&s.profiles, s.launch.running, p, profiles_hooks());
-        if s.profiles.active_name().is_some() {
-            bar = bar.child(qs);
-        }
-    }
-
-    bar.child(nav)
-        .child(spacer())
-        .child(sidebar_footer(s, p, collapsed))
-}
-
-fn tracker_icon_button(site: TrackerSite, url: String, icon_px: f32, p: &Palette) -> El {
-    el().key(format!("tracker-{}", site.id()))
-        .size(32.0, 32.0)
-        .center()
-        .cursor(Cursor::Pointer)
-        .radius(radius::SM)
-        .fill(p.pill)
-        .border(1.0, p.border)
-        .hover_fill(p.pill_hover)
-        .label(site.label())
-        .help(site.label())
-        .child(icons::tracker_favicon_el(site, icon_px))
-        .on_press(move |_: &mut State| {
-            spawn_open_link(
-                "shiv-rune-tracker",
-                url.clone(),
-                Arc::new(open_system_link),
-                |_| {},
-            );
-        })
-}
-
-fn update_notice_pill(updater: &UpdaterState, p: &Palette) -> Option<El> {
-    let (label, bg_fill, fg_col, ready) = match &updater.status {
-        UpdateStatus::Available { tag, .. } => {
-            (format!("Update {tag}"), p.accent_soft, p.accent, false)
-        }
-        UpdateStatus::ReadyToRestart { tag, .. } => {
-            (i18n::updates_restart(tag), p.ok.alpha(0.18), p.ok, true)
-        }
-        _ => return None,
-    };
-    Some(
-        el().key("sidebar-update-pill")
-            .w_full()
-            .h(28.0)
-            .px(10.0)
-            .cursor(Cursor::Pointer)
-            .radius(radius::SM)
-            .fill(bg_fill)
-            .border(1.0, fg_col.alpha(0.5))
-            .hover_fill(bg_fill)
-            .child(
-                row()
-                    .w_full()
-                    .h_full()
-                    .gap(6.0)
-                    .center_y()
-                    .child(icon(&icons::ALERT, 12.0).color(fg_col))
-                    .child(
-                        text(label)
-                            .font(type_::LABEL)
-                            .color(fg_col)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    ),
-            )
-            .on_press(move |s: &mut State| {
-                if ready {
-                    s.restart_update();
-                } else {
-                    s.set_screen(Screen::Settings);
-                }
-            }),
-    )
-}
-
-fn sidebar_footer(s: &State, p: &Palette, collapsed: bool) -> El {
-    let trackers = resolved_tracker_links(s);
-    if collapsed {
-        return sidebar_footer_collapsed(s, p, trackers);
-    }
-
-    let mut footer = col()
-        .w_full()
-        .gap(8.0)
-        .pt(10.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.border);
-
-    if !trackers.is_empty() {
-        let mut icon_row = row().w_full().gap(6.0).center_y();
-        for (site, url) in trackers {
-            icon_row = icon_row.child(tracker_icon_button(site, url, 20.0, p));
-        }
-        footer = footer.child(
-            col()
-                .key("sidebar-trackers")
-                .w_full()
-                .gap(5.0)
-                .child(
-                    text(i18n::sidebar_trackers())
-                        .font(KICKER)
-                        .color(p.text_subtle),
-                )
-                .child(icon_row),
-        );
-    }
-
-    if let Some(pill) = update_notice_pill(&s.updater, p) {
-        footer = footer.child(pill);
-    }
-
-    footer.child(launch::sidebar_panel(&s.launch, p, launch_hooks(), |st| {
-        st.set_screen(Screen::Settings);
-    }))
-}
-
-fn sidebar_footer_collapsed(s: &State, p: &Palette, trackers: Vec<(TrackerSite, String)>) -> El {
-    let mut footer = col()
-        .w_full()
-        .gap(6.0)
-        .pt(10.0)
-        .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.border);
-    for (site, url) in trackers {
-        footer = footer.child(tracker_icon_button(site, url, 18.0, p));
-    }
-    footer.child(launch::sidebar_panel_collapsed(
-        &s.launch,
-        p,
-        launch_hooks(),
-        |st| st.set_screen(Screen::Settings),
-    ))
-}
-
-fn nav_item(spec: NavSpec, active: bool, collapsed: bool, width: f32, p: &Palette) -> El {
-    let icon_key = if collapsed {
-        format!("{}-ico-m", spec.key)
-    } else {
-        format!("{}-ico", spec.key)
-    };
-    let icon_el =
-        icon(spec.glyph, 15.0)
-            .key(icon_key)
-            .color(if active { p.accent } else { p.text_muted });
-    let inner = if collapsed {
-        row().w_full().h_full().center().child(icon_el)
-    } else {
-        let mut r = row()
-            .w_full()
-            .h_full()
-            .gap(9.0)
-            .center_y()
-            .child(el().w(3.0).h(16.0).radius(1.5).fill(if active {
-                p.accent
-            } else {
-                Color::TRANSPARENT
-            }))
-            .child(icon_el)
-            .child(
-                text(spec.label)
-                    .font(if active { type_::LABEL } else { type_::BODY })
-                    .color(if active { p.text } else { p.text_muted })
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .shrink()
-                    .truncate(),
-            );
-        if spec.badge > 0 {
-            r = r.child(
-                el().px(5.0).py(1.0).radius(4.0).fill(p.accent_soft).child(
-                    text(spec.badge.to_string())
-                        .font(BADGE_FONT)
-                        .color(p.accent),
-                ),
-            );
-        }
-        r
-    };
-
-    let target = spec.target;
-    el().key(spec.key)
-        .label(spec.label)
-        .size(width, NAV_ROW_H)
-        .px(if collapsed { 0.0 } else { 8.0 })
-        .cursor(Cursor::Pointer)
-        .radius(radius::SM)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(if active {
-            Color::TRANSPARENT
-        } else {
-            p.pill.alpha(0.65)
-        })
-        .press_scale(0.985)
-        .child(inner)
-        .on_press(move |s: &mut State| s.set_screen(target))
-}
-
-fn top_bar(s: &State, p: &Palette) -> El {
-    let items = visible_nav_items(
-        &s.app_settings,
-        s.repair.fixable_count(),
-        s.activity.active_count(),
-    );
-    let mut tabs = row().key("top-nav-tabs").gap(3.0).center_y();
-    for spec in items {
-        let active = spec.target == s.screen;
-        tabs = tabs.child(
-            el().key(spec.key)
-                .h(32.0)
-                .px(9.0)
-                .cursor(Cursor::Pointer)
-                .radius(radius::SM)
-                .fill(if active {
-                    p.surface_raised
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border_sides(
-                    [0.0, 0.0, if active { 2.0 } else { 0.0 }, 0.0],
-                    if active { p.accent } else { Color::TRANSPARENT },
-                )
-                .hover_fill(if active { p.surface_raised } else { p.pill })
-                .child(
-                    row()
-                        .h_full()
-                        .gap(5.0)
-                        .center_y()
-                        .child(icon(spec.glyph, 14.0).color(if active {
-                            p.accent
-                        } else {
-                            p.text_muted
-                        }))
-                        .child(text(spec.label).font(type_::LABEL).color(if active {
-                            p.text
-                        } else {
-                            p.text_muted
-                        })),
-                )
-                .on_press(move |st: &mut State| st.set_screen(spec.target)),
-        );
-    }
-
-    row()
-        .key("topbar")
-        .w_full()
-        .h(52.0)
-        .px(12.0)
-        .gap(10.0)
-        .center_y()
-        .fill(p.sidebar)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    el().key("brand-logo")
-                        .size(28.0, 28.0)
-                        .child(icons::shiv_logo(p, 28.0)),
-                )
-                .child(text("SHIV").font(BRAND_TITLE).color(p.text)),
-        )
-        .child(el().w(1.0).h(20.0).fill(p.border))
-        .child(tabs)
-        .child(spacer())
-        .child(top_bar_controls(s, p))
-}
-
-fn top_bar_controls(s: &State, p: &Palette) -> El {
-    let mut strip = row().gap(5.0).center_y();
-    for (site, url) in resolved_tracker_links(s) {
-        strip = strip.child(tracker_icon_button(site, url, 18.0, p));
-    }
-    strip
-        .child(launch::topbar_controls(&s.launch, p, launch_hooks()))
-        .child(
-            el().key("nav-settings")
-                .size(32.0, 32.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .radius(radius::SM)
-                .fill(if s.screen == Screen::Settings {
-                    p.surface_raised
-                } else {
-                    p.pill
-                })
-                .border(
-                    1.0,
-                    if s.screen == Screen::Settings {
-                        p.accent
-                    } else {
-                        p.border
-                    },
-                )
-                .hover_fill(p.pill_hover)
-                .help(i18n::nav_settings())
-                .label(i18n::nav_settings())
-                .child(icon(&icons::SETTINGS, 15.0).color(p.text_muted))
-                .on_press(|st: &mut State| st.set_screen(Screen::Settings)),
-        )
 }
 
 fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
@@ -2313,41 +1425,19 @@ fn main() {
     };
 
     let spec = AppSpec {
-        scenes: &[
-            ("sample", load_browse_dark),
-            ("browse-brass", load_browse_dark),
-            ("browse-light", load_browse_light),
-            ("browse-deadchaps", load_browse_deadchaps),
-            ("browse-statlocker", load_browse_statlocker),
-            ("browse-detail", load_browse_detail),
-            ("browse-detail-light", load_browse_detail_light),
-            ("installed", load_installed_scene),
-            ("crosshair", load_crosshair_scene),
-            ("complock-dark", load_complock_dark),
-            ("complock-light", load_complock_light),
-            ("complock-compare", load_complock_compare),
-            ("complock-de", load_complock_de),
-            ("complock-ru", load_complock_ru),
-            ("complock-zh", load_complock_zh),
-            ("complock-ja", load_complock_ja),
-            ("gameinfo", load_gameinfo_scene),
-            ("repair", load_repair_scene),
-            ("profiles", load_profiles_scene),
-            ("activity", load_activity_scene),
-            ("settings-dark", load_settings_dark),
-            ("settings-brass", load_settings_brass),
-            ("settings-system", load_settings_system),
-            ("browse-registries", load_browse_registries),
-            ("sidebar-collapsed", load_sidebar_collapsed),
-            ("topbar", load_topbar),
-        ],
+        scenes: scenes::scene_table(),
         families: (
             "Inter, DejaVu Sans, Noto Sans CJK SC, Noto Sans CJK JP, Liberation Sans, sans-serif",
             "JetBrains Mono, IBM Plex Mono, DejaVu Sans Mono, Noto Sans Mono CJK SC, Noto Sans Mono CJK JP, monospace",
         ),
         setup: Some(setup_state),
         poll: Some(poll_state),
-        ..AppSpec::new("Shiv (Rune)", (1320.0, 840.0), || unreachable!(), view)
+        ..AppSpec::new(
+            "Shiv (Rune)",
+            (1320.0, 840.0),
+            || unreachable!(),
+            shell::view,
+        )
     };
 
     let init_probe = RefCell::new(Some(active_probe));
@@ -2409,12 +1499,12 @@ mod tests {
     use super::*;
     use crate::browse::{CategoryFilter, is_audio_mod};
     use crate::complock::{
-        estimate_fps_gain, format_signed_pct, fov_degrees, fov_stock_box_ratio, fov_stops,
-        fov_zoom_scale, resolve_manifest,
+        CompLockSection, estimate_fps_gain, format_signed_pct, fov_degrees, fov_stock_box_ratio,
+        fov_stops, fov_zoom_scale, resolve_manifest,
     };
-    use crate::theme::palette;
+    use crate::theme::{SystemThemeCtx, kit_for, palette, resolve_palette};
     use crate::thumbs_pool::ThumbPixels;
-    use rune::{Env, Runtime};
+    use rune::{Color, Env, Runtime};
     use shiv_api::SortKey;
 
     static I18N_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2429,7 +1519,7 @@ mod tests {
         let state = State::new_for_test();
         Runtime::new(
             state,
-            view,
+            shell::view,
             (1320.0, 840.0),
             Env {
                 system_dark: true,
@@ -2472,7 +1562,7 @@ mod tests {
                 .browse
                 .filtered
                 .iter()
-                .all(|&idx| is_audio_mod(&rt.state.browse.mods[idx]))
+                .all(|&idx| is_audio_mod(&rt.state.browse.bundle.mods[idx]))
         );
 
         let (mx, my) = rt.find("cat-Model Replacement").expect("models quick pill");
@@ -2489,7 +1579,7 @@ mod tests {
                 .browse
                 .filtered
                 .iter()
-                .all(|&idx| rt.state.browse.mods[idx].category.as_deref()
+                .all(|&idx| rt.state.browse.bundle.mods[idx].category.as_deref()
                     == Some("Model Replacement"))
         );
 
@@ -2508,7 +1598,10 @@ mod tests {
         rt.frame(0.3);
         assert_eq!(rt.state.browse.filtered.len(), 43);
         let first_idx = rt.state.browse.filtered[0];
-        assert_eq!(rt.state.browse.mods[first_idx].name, "Bebop Brass Overhaul");
+        assert_eq!(
+            rt.state.browse.bundle.mods[first_idx].name,
+            "Bebop Brass Overhaul"
+        );
 
         let (cx, cy) = rt
             .find("src-2-community-pack")
@@ -2739,7 +1832,7 @@ mod tests {
 
         let mut rt = Runtime::new(
             s,
-            view,
+            shell::view,
             (1320.0, 900.0),
             Env {
                 system_dark: true,
@@ -2823,7 +1916,7 @@ mod tests {
 
     #[test]
     fn responsive_settings_and_new_themes_and_centered_collapsed_sidebar() {
-        let om = showcase_omarchy().expect("sample omarchy theme");
+        let om = scenes::showcase_omarchy().expect("sample omarchy theme");
         let sys_om = SystemThemeCtx {
             system_dark: true,
             os_accent: rgb_test(0x11, 0x22, 0x33),
@@ -2876,7 +1969,7 @@ mod tests {
         s_full.omarchy_theme = Some(om);
         let mut rt_full = Runtime::new(
             s_full,
-            view,
+            shell::view,
             (1920.0, 1080.0),
             Env {
                 system_dark: true,
@@ -2902,7 +1995,7 @@ mod tests {
         s_narrow.screen = Screen::Settings;
         let mut rt_narrow = Runtime::new(
             s_narrow,
-            view,
+            shell::view,
             (800.0, 840.0),
             Env {
                 system_dark: true,
@@ -2934,7 +2027,7 @@ mod tests {
 
         let mut rt = Runtime::new(
             s,
-            view,
+            shell::view,
             (1320.0, 900.0),
             Env {
                 system_dark: true,

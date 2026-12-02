@@ -27,11 +27,14 @@ const AGENT_PREFIX: &str = "Agent";
 const LIB_FILE: &str = "src/lib.rs";
 
 const MODULES_UNDER_GUARD: &[&str] = &[
+    "complock_calc",
     "game_locator",
+    "omarchy",
     "pack_store",
     "runtime",
     "source_filter",
     "thumbs",
+    "update_target",
 ];
 
 const MODULES_OUTSIDE_THE_GUARDS: &[(&str, &str)] = &[

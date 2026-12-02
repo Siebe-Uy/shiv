@@ -1,0 +1,730 @@
+//! Application shell chrome: collapsible Sidebar, `TopBar` layout, navigation, overlays, and screen router.
+
+use std::sync::Arc;
+
+use rune::tok::{TextStyle, radius, type_};
+use rune::{Color, Cursor, Cx, El, Spring, col, el, icon, row, spacer, text};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, shell};
+use shiv_app::runtime::{open_system_link, spawn_open_link};
+use shiv_core::settings::{AppSettings, NavLayout};
+use shiv_core::steam_user::TrackerSite;
+
+use crate::browse::{self};
+use crate::i18n;
+use crate::icons;
+use crate::installed;
+use crate::performance;
+use crate::settings;
+use crate::theme::{Palette, SystemThemeCtx, kit_for, resolve_palette};
+use crate::updater::{UpdateStatus, UpdaterState};
+use crate::{
+    Screen, State, activity, activity_hooks, browse_hooks, complock, conflict, conflict_hooks,
+    crosshair, crosshair_hooks, installed_hooks, launch, launch_hooks, perf_hooks, profiles,
+    profiles_hooks, repair, repair_hooks,
+};
+
+const BRAND_TITLE: TextStyle = TextStyle::new(19.0, 800.0).tracking(1.6);
+const KICKER: TextStyle = TextStyle::new(9.5, 700.0).mono().tracking(0.8);
+const BADGE_FONT: TextStyle = TextStyle::new(10.0, 700.0).mono();
+
+fn resolved_tracker_links(s: &State) -> Vec<(TrackerSite, String)> {
+    let detected = s.settings_ui.steam_accounts.first().map(|a| a.account_id);
+    let Some(account_id) = s.app_settings.resolved_account_id(detected) else {
+        return Vec::new();
+    };
+    s.app_settings
+        .visible_trackers()
+        .into_iter()
+        .filter_map(|site| site.profile_url(account_id).map(|url| (site, url)))
+        .collect()
+}
+
+fn active_screen_content(
+    s: &State,
+    p: &Palette,
+    kit: &Kit,
+    sys_theme: SystemThemeCtx<'_>,
+    stage_width: f32,
+    overlay_layer: &mut Vec<El>,
+) -> El {
+    match s.screen {
+        Screen::Browse => browse::view(&s.browse, s.launch.running, p, kit, browse_hooks()),
+        Screen::Installed => {
+            installed::view(&s.installed, s.launch.running, p, kit, installed_hooks())
+        }
+        Screen::Crosshair => {
+            crosshair::view(&s.crosshair, s.launch.running, p, kit, crosshair_hooks())
+        }
+        Screen::CompLock => complock::view(
+            &s.complock,
+            &s.perf,
+            s.launch.running,
+            p,
+            kit,
+            |st| &mut st.complock,
+            perf_hooks(),
+        ),
+        Screen::Performance => performance::view(&s.perf, s.launch.running, p, kit, perf_hooks()),
+        Screen::Repair => repair::view(&s.repair, s.launch.running, p, kit, repair_hooks()),
+        Screen::Profiles => profiles::view(&s.profiles, s.launch.running, p, kit, profiles_hooks()),
+        Screen::Activity => activity::view(&s.activity, p, kit, activity_hooks()),
+        Screen::Settings => settings::view(
+            &settings::ViewCtx {
+                p,
+                kit,
+                prefs: s.prefs,
+                app: &s.app_settings,
+                ui: &s.settings_ui,
+                updater: &s.updater,
+                sys_theme,
+                stage_width,
+                registries_count: s.settings_ui.saved_sources.len(),
+                cache_counts: (
+                    s.browse.thumb_pixels.len() + s.installed.thumb_pixels.len(),
+                    s.complock.preview_pixels.len(),
+                ),
+            },
+            settings_hooks(),
+            overlay_layer,
+        ),
+    }
+}
+
+const fn settings_hooks() -> settings::Hooks<State> {
+    settings::Hooks {
+        mode: State::set_mode,
+        theme: State::set_theme,
+        lang: State::set_lang,
+        toggle_lang_dropdown: State::toggle_lang_dropdown,
+        close_lang_dropdown: State::close_lang_dropdown,
+        startup_screen: State::set_startup_screen,
+        toggle_startup_dropdown: State::toggle_startup_dropdown,
+        close_startup_dropdown: State::close_startup_dropdown,
+        show_nsfw_default: State::set_show_nsfw_default,
+        nav_layout: State::set_nav_layout,
+        toggle_compact: State::toggle_sidebar_collapsed,
+        toggle_section: State::toggle_section,
+        auto_updates: State::set_auto_updates,
+        check_updates: State::check_updates_manual,
+        apply_update: State::apply_update,
+        restart_update: State::restart_update,
+        game_path_edit: |st| &mut st.settings_ui.game_path_input,
+        browse_game_path: State::browse_game_path,
+        apply_game_path: State::apply_game_path,
+        reset_game_path: State::reset_game_path,
+        rescan_steam: State::rescan_steam,
+        steam_id_edit: |st| &mut st.settings_ui.steam_id_input,
+        apply_steam_id: State::apply_steam_id,
+        clear_steam_id: State::clear_steam_id,
+        pick_steam_account: State::pick_steam_account,
+        toggle_tracker_site: State::toggle_tracker_site,
+        open_registries_in_browse: State::open_registries_in_browse,
+    }
+}
+
+const fn sources_hooks() -> settings::SourcesHooks<State> {
+    settings::SourcesHooks {
+        gamebanana_enabled: State::set_gamebanana_enabled,
+        add_source_edit: |st| &mut st.settings_ui.add_source_input,
+        add_source: State::review_custom_source,
+        confirm_add_source: State::confirm_custom_source,
+        cancel_add_source: State::cancel_custom_source,
+        toggle_source: State::toggle_custom_source,
+        remove_source: State::remove_custom_source,
+    }
+}
+
+fn active_overlay(s: &State, p: &Palette, kit: &Kit) -> Option<El> {
+    if let Some(ov) = installed::overlay_view(&s.installed, p, kit, installed_hooks()) {
+        return Some(ov);
+    }
+    if let Some(modal) = conflict::modal_view(&s.conflict, p, kit, conflict_hooks()) {
+        return Some(modal);
+    }
+    if let Some(dlg) = launch::dialog_view(&s.launch, p, kit, launch_hooks()) {
+        return Some(dlg);
+    }
+    if let Some(dlg) = repair::dialog_view(&s.repair, p, kit, repair_hooks()) {
+        return Some(dlg);
+    }
+    if let Some(dlg) = browse::registries_modal(
+        &s.browse,
+        &s.settings_ui,
+        p,
+        kit,
+        |st| &mut st.browse,
+        sources_hooks(),
+    ) {
+        return Some(dlg);
+    }
+    browse::download_picker_modal(&s.browse, p, kit, browse_hooks())
+}
+
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let sys_theme = SystemThemeCtx {
+        system_dark: cx.system_dark(),
+        os_accent: cx.accent(),
+        omarchy: s.omarchy_theme.as_ref(),
+    };
+    let p = resolve_palette(s.prefs.theme, s.prefs.mode, &sys_theme);
+    let kit = kit_for(&p);
+
+    let (win_w, _) = cx.window_size();
+    let sidebar_w = if s.app_settings.nav_layout == NavLayout::TopBar {
+        0.0
+    } else if s.prefs.sidebar_collapsed {
+        SIDEBAR_COLLAPSED_W
+    } else {
+        SIDEBAR_EXPANDED_W
+    };
+    let stage_width = (win_w - sidebar_w).max(320.0);
+
+    let mut overlay_layer = Vec::new();
+    let content = active_screen_content(s, &p, &kit, sys_theme, stage_width, &mut overlay_layer);
+    let shell_el = if s.app_settings.nav_layout == NavLayout::TopBar {
+        col()
+            .key("app-shell")
+            .w_full()
+            .h_full()
+            .fill(p.bg)
+            .child(top_bar(s, &p))
+            .child(
+                el().key("main-stage")
+                    .grow(1.0)
+                    .w_full()
+                    .shrink()
+                    .min_h(0.0)
+                    .child(content),
+            )
+    } else {
+        row()
+            .key("app-shell")
+            .w_full()
+            .h_full()
+            .fill(p.bg)
+            .child(sidebar(s, &p, &kit))
+            .child(
+                el().key("main-stage")
+                    .grow(1.0)
+                    .h_full()
+                    .shrink()
+                    .min_h(0.0)
+                    .child(content),
+            )
+    };
+
+    let mut root = el()
+        .key("window-root")
+        .w_full()
+        .h_full()
+        .accepts_files(|_| true)
+        .on_drop_files(|st: &mut State, files, _| {
+            st.set_screen(Screen::Installed);
+            installed::enqueue_dropped_files(st, files, installed_hooks());
+        })
+        .child(shell_el);
+
+    for layer_el in overlay_layer {
+        root = root.child(layer_el);
+    }
+
+    if let Some(overlay) = active_overlay(s, &p, &kit) {
+        root = root.child(overlay);
+    }
+    root
+}
+
+const SIDEBAR_EXPANDED_W: f32 = 224.0;
+const SIDEBAR_COLLAPSED_W: f32 = 64.0;
+const NAV_ROW_H: f32 = 34.0;
+const NAV_PITCH: f32 = 37.0;
+
+#[derive(Clone, Copy)]
+struct NavSpec {
+    target: Screen,
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static rune::Icon,
+    badge: usize,
+}
+
+fn visible_nav_items(
+    app: &AppSettings,
+    repair_count: usize,
+    activity_count: usize,
+) -> Vec<NavSpec> {
+    let mut items = vec![
+        NavSpec {
+            target: Screen::Browse,
+            key: "nav-browse",
+            label: i18n::nav_browse(),
+            glyph: &icons::BROWSE,
+            badge: 0,
+        },
+        NavSpec {
+            target: Screen::Installed,
+            key: "nav-installed",
+            label: i18n::nav_installed(),
+            glyph: &icons::INSTALLED,
+            badge: 0,
+        },
+    ];
+    if !app.hidden.crosshair {
+        items.push(NavSpec {
+            target: Screen::Crosshair,
+            key: "nav-crosshair",
+            label: i18n::nav_crosshair(),
+            glyph: &icons::CROSSHAIR,
+            badge: 0,
+        });
+    }
+    if !app.hidden.complock {
+        items.push(NavSpec {
+            target: Screen::CompLock,
+            key: "nav-complock",
+            label: i18n::nav_complock(),
+            glyph: &icons::COMPLOCK,
+            badge: 0,
+        });
+    }
+    if !app.hidden.performance {
+        items.push(NavSpec {
+            target: Screen::Performance,
+            key: "nav-performance",
+            label: i18n::nav_performance(),
+            glyph: &icons::GAMEINFO,
+            badge: 0,
+        });
+    }
+    if !app.hidden.repair {
+        items.push(NavSpec {
+            target: Screen::Repair,
+            key: "nav-repair",
+            label: i18n::nav_repair(),
+            glyph: &icons::REPAIR,
+            badge: repair_count,
+        });
+    }
+    if shiv_core::profiles::supported() && !app.hidden.profiles {
+        items.push(NavSpec {
+            target: Screen::Profiles,
+            key: "nav-profiles",
+            label: i18n::nav_profiles(),
+            glyph: &icons::PROFILES,
+            badge: 0,
+        });
+    }
+    if !app.hidden.activity {
+        items.push(NavSpec {
+            target: Screen::Activity,
+            key: "nav-activity",
+            label: i18n::nav_activity(),
+            glyph: &icons::ACTIVITY,
+            badge: activity_count,
+        });
+    }
+    items
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
+    let collapsed = s.prefs.sidebar_collapsed;
+    let bar_w = if collapsed {
+        SIDEBAR_COLLAPSED_W
+    } else {
+        SIDEBAR_EXPANDED_W
+    };
+    let inner_w = bar_w - if collapsed { 20.0 } else { 28.0 };
+
+    let toggle_label = if collapsed {
+        i18n::sidebar_expand()
+    } else {
+        i18n::sidebar_collapse()
+    };
+    let collapse_btn = IconButton::new(&shell::SIDEBAR)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .expanded(!collapsed)
+        .label(toggle_label)
+        .help(toggle_label)
+        .on_press(|st: &mut State| st.toggle_sidebar_collapsed())
+        .build(kit)
+        .key("sidebar-toggle");
+
+    let brand_logo = el()
+        .key("brand-logo")
+        .size(36.0, 36.0)
+        .child(icons::shiv_logo(p, 36.0));
+    let brand = if collapsed {
+        col()
+            .w_full()
+            .gap(8.0)
+            .pb(10.0)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+            .child(brand_logo)
+            .child(collapse_btn)
+    } else {
+        row()
+            .w_full()
+            .gap(10.0)
+            .pb(12.0)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+            .child(brand_logo)
+            .child(text("SHIV").font(BRAND_TITLE).color(p.text))
+            .child(spacer())
+            .child(collapse_btn)
+    };
+
+    let items = visible_nav_items(
+        &s.app_settings,
+        s.repair.fixable_count(),
+        s.activity.active_count(),
+    );
+    let active_idx = items.iter().position(|item| item.target == s.screen);
+    let nav_h = (items.len() as f32) * NAV_PITCH - (NAV_PITCH - NAV_ROW_H);
+
+    let mut nav = el().key("sidebar-nav").w(inner_w).h(nav_h);
+    if let Some(idx) = active_idx {
+        // Distinct key per collapsed state prevents horizontal stretch artifacts while keeping
+        // smooth vertical tab gliding.
+        let sel_key = if collapsed {
+            "nav-sel-mini"
+        } else {
+            "nav-sel-full"
+        };
+        nav = nav.child(
+            el().key(sel_key)
+                .absolute(0.0, (idx as f32) * NAV_PITCH)
+                .size(inner_w, NAV_ROW_H)
+                .radius(radius::SM)
+                .fill(p.surface_raised)
+                .border(1.0, p.accent.alpha(0.75))
+                .lead(Spring::new(0.08, 0.0), Spring::new(0.11, 0.0)),
+        );
+    }
+    for (idx, item) in items.into_iter().enumerate() {
+        let active = item.target == s.screen;
+        nav = nav.child(
+            nav_item(item, active, collapsed, inner_w, p).absolute(0.0, (idx as f32) * NAV_PITCH),
+        );
+    }
+
+    let mut bar = col()
+        .key("sidebar")
+        .w(bar_w)
+        .h_full()
+        .clip_rounded(0.0)
+        .px(if collapsed { 10.0 } else { 14.0 })
+        .py(14.0)
+        .gap(12.0)
+        .fill(p.sidebar)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
+        .child(brand);
+
+    if !collapsed && shiv_core::profiles::supported() && !s.app_settings.hidden.profiles {
+        let qs = profiles::quick_switcher(&s.profiles, s.launch.running, p, profiles_hooks());
+        if s.profiles.active_name().is_some() {
+            bar = bar.child(qs);
+        }
+    }
+
+    bar.child(nav)
+        .child(spacer())
+        .child(sidebar_footer(s, p, collapsed))
+}
+
+fn tracker_icon_button(site: TrackerSite, url: String, icon_px: f32, p: &Palette) -> El {
+    el().key(format!("tracker-{}", site.id()))
+        .size(32.0, 32.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .radius(radius::SM)
+        .fill(p.pill)
+        .border(1.0, p.border)
+        .hover_fill(p.pill_hover)
+        .label(site.label())
+        .help(site.label())
+        .child(icons::tracker_favicon_el(site, icon_px))
+        .on_press(move |_: &mut State| {
+            spawn_open_link(
+                "shiv-rune-tracker",
+                url.clone(),
+                Arc::new(open_system_link),
+                |_| {},
+            );
+        })
+}
+
+fn update_notice_pill(updater: &UpdaterState, p: &Palette) -> Option<El> {
+    let (label, bg_fill, fg_col, ready) = match &updater.status {
+        UpdateStatus::Available { tag, .. } => {
+            (format!("Update {tag}"), p.accent_soft, p.accent, false)
+        }
+        UpdateStatus::ReadyToRestart { tag, .. } => {
+            (i18n::updates_restart(tag), p.ok.alpha(0.18), p.ok, true)
+        }
+        _ => return None,
+    };
+    Some(
+        el().key("sidebar-update-pill")
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .cursor(Cursor::Pointer)
+            .radius(radius::SM)
+            .fill(bg_fill)
+            .border(1.0, fg_col.alpha(0.5))
+            .hover_fill(bg_fill)
+            .child(
+                row()
+                    .w_full()
+                    .h_full()
+                    .gap(6.0)
+                    .center_y()
+                    .child(icon(&icons::ALERT, 12.0).color(fg_col))
+                    .child(
+                        text(label)
+                            .font(type_::LABEL)
+                            .color(fg_col)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    ),
+            )
+            .on_press(move |s: &mut State| {
+                if ready {
+                    s.restart_update();
+                } else {
+                    s.set_screen(Screen::Settings);
+                }
+            }),
+    )
+}
+
+fn sidebar_footer(s: &State, p: &Palette, collapsed: bool) -> El {
+    let trackers = resolved_tracker_links(s);
+    if collapsed {
+        return sidebar_footer_collapsed(s, p, trackers);
+    }
+
+    let mut footer = col()
+        .w_full()
+        .gap(8.0)
+        .pt(10.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.border);
+
+    if !trackers.is_empty() {
+        let mut icon_row = row().w_full().gap(6.0).center_y();
+        for (site, url) in trackers {
+            icon_row = icon_row.child(tracker_icon_button(site, url, 20.0, p));
+        }
+        footer = footer.child(
+            col()
+                .key("sidebar-trackers")
+                .w_full()
+                .gap(5.0)
+                .child(
+                    text(i18n::sidebar_trackers())
+                        .font(KICKER)
+                        .color(p.text_subtle),
+                )
+                .child(icon_row),
+        );
+    }
+
+    if let Some(pill) = update_notice_pill(&s.updater, p) {
+        footer = footer.child(pill);
+    }
+
+    footer.child(launch::sidebar_panel(&s.launch, p, launch_hooks(), |st| {
+        st.set_screen(Screen::Settings);
+    }))
+}
+
+fn sidebar_footer_collapsed(s: &State, p: &Palette, trackers: Vec<(TrackerSite, String)>) -> El {
+    let mut footer = col()
+        .w_full()
+        .gap(6.0)
+        .pt(10.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.border);
+    for (site, url) in trackers {
+        footer = footer.child(tracker_icon_button(site, url, 18.0, p));
+    }
+    footer.child(launch::sidebar_panel_collapsed(
+        &s.launch,
+        p,
+        launch_hooks(),
+        |st| st.set_screen(Screen::Settings),
+    ))
+}
+
+fn nav_item(spec: NavSpec, active: bool, collapsed: bool, width: f32, p: &Palette) -> El {
+    let icon_key = if collapsed {
+        format!("{}-ico-m", spec.key)
+    } else {
+        format!("{}-ico", spec.key)
+    };
+    let icon_el =
+        icon(spec.glyph, 15.0)
+            .key(icon_key)
+            .color(if active { p.accent } else { p.text_muted });
+    let inner = if collapsed {
+        row().w_full().h_full().center().child(icon_el)
+    } else {
+        let mut r = row()
+            .w_full()
+            .h_full()
+            .gap(9.0)
+            .center_y()
+            .child(el().w(3.0).h(16.0).radius(1.5).fill(if active {
+                p.accent
+            } else {
+                Color::TRANSPARENT
+            }))
+            .child(icon_el)
+            .child(
+                text(spec.label)
+                    .font(if active { type_::LABEL } else { type_::BODY })
+                    .color(if active { p.text } else { p.text_muted })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate(),
+            );
+        if spec.badge > 0 {
+            r = r.child(
+                el().px(5.0).py(1.0).radius(4.0).fill(p.accent_soft).child(
+                    text(spec.badge.to_string())
+                        .font(BADGE_FONT)
+                        .color(p.accent),
+                ),
+            );
+        }
+        r
+    };
+
+    let target = spec.target;
+    el().key(spec.key)
+        .label(spec.label)
+        .size(width, NAV_ROW_H)
+        .px(if collapsed { 0.0 } else { 8.0 })
+        .cursor(Cursor::Pointer)
+        .radius(radius::SM)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(if active {
+            Color::TRANSPARENT
+        } else {
+            p.pill.alpha(0.65)
+        })
+        .press_scale(0.985)
+        .child(inner)
+        .on_press(move |s: &mut State| s.set_screen(target))
+}
+
+fn top_bar(s: &State, p: &Palette) -> El {
+    let items = visible_nav_items(
+        &s.app_settings,
+        s.repair.fixable_count(),
+        s.activity.active_count(),
+    );
+    let mut tabs = row().key("top-nav-tabs").gap(3.0).center_y();
+    for spec in items {
+        let active = spec.target == s.screen;
+        tabs = tabs.child(
+            el().key(spec.key)
+                .h(32.0)
+                .px(9.0)
+                .cursor(Cursor::Pointer)
+                .radius(radius::SM)
+                .fill(if active {
+                    p.surface_raised
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border_sides(
+                    [0.0, 0.0, if active { 2.0 } else { 0.0 }, 0.0],
+                    if active { p.accent } else { Color::TRANSPARENT },
+                )
+                .hover_fill(if active { p.surface_raised } else { p.pill })
+                .child(
+                    row()
+                        .h_full()
+                        .gap(5.0)
+                        .center_y()
+                        .child(icon(spec.glyph, 14.0).color(if active {
+                            p.accent
+                        } else {
+                            p.text_muted
+                        }))
+                        .child(text(spec.label).font(type_::LABEL).color(if active {
+                            p.text
+                        } else {
+                            p.text_muted
+                        })),
+                )
+                .on_press(move |st: &mut State| st.set_screen(spec.target)),
+        );
+    }
+
+    row()
+        .key("topbar")
+        .w_full()
+        .h(52.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .fill(p.sidebar)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    el().key("brand-logo")
+                        .size(28.0, 28.0)
+                        .child(icons::shiv_logo(p, 28.0)),
+                )
+                .child(text("SHIV").font(BRAND_TITLE).color(p.text)),
+        )
+        .child(el().w(1.0).h(20.0).fill(p.border))
+        .child(tabs)
+        .child(spacer())
+        .child(top_bar_controls(s, p))
+}
+
+fn top_bar_controls(s: &State, p: &Palette) -> El {
+    let mut strip = row().gap(5.0).center_y();
+    for (site, url) in resolved_tracker_links(s) {
+        strip = strip.child(tracker_icon_button(site, url, 18.0, p));
+    }
+    strip
+        .child(launch::topbar_controls(&s.launch, p, launch_hooks()))
+        .child(
+            el().key("nav-settings")
+                .size(32.0, 32.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .radius(radius::SM)
+                .fill(if s.screen == Screen::Settings {
+                    p.surface_raised
+                } else {
+                    p.pill
+                })
+                .border(
+                    1.0,
+                    if s.screen == Screen::Settings {
+                        p.accent
+                    } else {
+                        p.border
+                    },
+                )
+                .hover_fill(p.pill_hover)
+                .help(i18n::nav_settings())
+                .label(i18n::nav_settings())
+                .child(icon(&icons::SETTINGS, 15.0).color(p.text_muted))
+                .on_press(|st: &mut State| st.set_screen(Screen::Settings)),
+        )
+}

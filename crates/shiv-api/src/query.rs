@@ -47,6 +47,31 @@ impl Default for ModQuery {
     }
 }
 
+/// Borrowed filter and sort view for [`CatalogIndex::query_ref`] so interactive
+/// keystrokes avoid cloning filter strings.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ModQueryRef<'a> {
+    pub search: Option<&'a str>,
+    pub sort: SortKey,
+    pub category: Option<&'a str>,
+    pub heroes: &'a [String],
+    pub author_id: Option<&'a str>,
+}
+
+impl<'a> ModQueryRef<'a> {
+    /// Borrows the filter and sort fields of an owned [`ModQuery`].
+    #[must_use]
+    pub fn from_owned(q: &'a ModQuery) -> Self {
+        Self {
+            search: q.search.as_deref(),
+            sort: q.sort,
+            category: q.category.as_deref(),
+            heroes: &q.heroes,
+            author_id: q.author_id.as_deref(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModPage {
     pub items: Vec<ModDto>,
@@ -180,6 +205,8 @@ impl CatalogIndex {
                 search_ranges.push((u32::MAX, 0));
             }
         }
+        search_blob.shrink_to_fit();
+        search_ranges.shrink_to_fit();
         let len = mods.len();
         Self {
             search_blob,
@@ -212,12 +239,12 @@ impl CatalogIndex {
     }
 
     /// Filter `mods` using pre-sorted index order and the precomputed
-    /// lowercase search corpus. Falls back to [`query_indices`] if `mods`
-    /// does not match the indexed length.
+    /// lowercase search corpus without requiring owned filter strings. Falls
+    /// back to linear scan if `mods` does not match the indexed length.
     #[must_use]
-    pub fn query(&self, mods: &[ModDto], q: &ModQuery) -> Vec<usize> {
+    pub fn query_ref(&self, mods: &[ModDto], q: &ModQueryRef<'_>) -> Vec<usize> {
         if self.search_ranges.len() != mods.len() {
-            return query_indices(mods, q);
+            return query_indices_ref(mods, q);
         }
         let ordered = match q.sort {
             SortKey::Newest => &self.by_newest,
@@ -228,18 +255,17 @@ impl CatalogIndex {
         };
         let needle = q
             .search
-            .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_lowercase);
-        let category = q.category.as_deref().map(str::to_lowercase);
+        let category = q.category.map(str::to_lowercase);
         let heroes: Vec<String> = q.heroes.iter().map(|h| h.to_lowercase()).collect();
 
         let mut hits = Vec::new();
         for &raw_idx in ordered {
             let idx = raw_idx as usize;
             let m = &mods[idx];
-            if let Some(a) = q.author_id.as_deref()
+            if let Some(a) = q.author_id
                 && m.mod_author_id.as_deref() != Some(a)
             {
                 continue;
@@ -269,19 +295,23 @@ impl CatalogIndex {
         }
         hits
     }
+
+    /// Filter `mods` using pre-sorted index order and the precomputed
+    /// lowercase search corpus. Falls back to [`query_indices`] if `mods`
+    /// does not match the indexed length.
+    #[must_use]
+    pub fn query(&self, mods: &[ModDto], q: &ModQuery) -> Vec<usize> {
+        self.query_ref(mods, &ModQueryRef::from_owned(q))
+    }
 }
 
-/// Filter and sort `mods` according to `q`, returning matching indices into
-/// `mods` in sorted order without cloning any [`ModDto`].
-#[must_use]
-pub fn query_indices(mods: &[ModDto], q: &ModQuery) -> Vec<usize> {
+fn query_indices_ref(mods: &[ModDto], q: &ModQueryRef<'_>) -> Vec<usize> {
     let needle = q
         .search
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase);
-    let category = q.category.as_deref().map(str::to_lowercase);
+    let category = q.category.map(str::to_lowercase);
     let heroes: Vec<String> = q.heroes.iter().map(|h| h.to_lowercase()).collect();
 
     let mut hits: Vec<usize> = mods
@@ -289,7 +319,6 @@ pub fn query_indices(mods: &[ModDto], q: &ModQuery) -> Vec<usize> {
         .enumerate()
         .filter(|(_, m)| {
             q.author_id
-                .as_deref()
                 .is_none_or(|a| m.mod_author_id.as_deref() == Some(a))
         })
         .filter(|(_, m)| {
@@ -324,6 +353,13 @@ pub fn query_indices(mods: &[ModDto], q: &ModQuery) -> Vec<usize> {
     }
 
     hits
+}
+
+/// Filter and sort `mods` according to `q`, returning matching indices into
+/// `mods` in sorted order without cloning any [`ModDto`].
+#[must_use]
+pub fn query_indices(mods: &[ModDto], q: &ModQuery) -> Vec<usize> {
+    query_indices_ref(mods, &ModQueryRef::from_owned(q))
 }
 
 /// Filter, sort and paginate `mods` according to `q`.
@@ -583,7 +619,13 @@ mod tests {
                     sort,
                     ..ModQuery::default()
                 };
+                let borrowed = ModQueryRef::from_owned(&q);
                 assert_eq!(index.query(&mods, &q), query_indices(&mods, &q), "{q:?}");
+                assert_eq!(
+                    index.query_ref(&mods, &borrowed),
+                    index.query(&mods, &q),
+                    "{q:?}"
+                );
             }
         }
     }

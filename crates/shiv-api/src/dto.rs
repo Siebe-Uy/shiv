@@ -114,7 +114,63 @@ fn non_empty(s: Option<&str>) -> Option<&str> {
     s.filter(|s| !s.is_empty())
 }
 
+fn shrink_opt(opt: &mut Option<String>) {
+    if let Some(s) = opt {
+        s.shrink_to_fit();
+    }
+}
+
+fn shrink_str_vec(vec: &mut Vec<String>) {
+    for s in vec.iter_mut() {
+        s.shrink_to_fit();
+    }
+    vec.shrink_to_fit();
+}
+
+impl DonationLink {
+    /// Release excess capacity from parsed URL and platform buffers.
+    pub fn shrink_to_fit(&mut self) {
+        shrink_opt(&mut self.url);
+        shrink_opt(&mut self.platform);
+    }
+}
+
+impl ModMetadata {
+    /// Release excess capacity from nested donation link allocations.
+    pub fn shrink_to_fit(&mut self) {
+        if let Some(links) = &mut self.donation_links {
+            for link in links.iter_mut() {
+                link.shrink_to_fit();
+            }
+            links.shrink_to_fit();
+        }
+    }
+}
+
 impl ModDto {
+    /// Release excess capacity across every owned string and vector field so a
+    /// long-lived catalog keeps minimal heap slack.
+    pub fn shrink_to_fit(&mut self) {
+        self.remote_id.shrink_to_fit();
+        self.id.shrink_to_fit();
+        self.name.shrink_to_fit();
+        shrink_opt(&mut self.description);
+        shrink_opt(&mut self.remote_url);
+        shrink_opt(&mut self.category);
+        shrink_opt(&mut self.author);
+        shrink_str_vec(&mut self.tags);
+        shrink_str_vec(&mut self.images);
+        shrink_opt(&mut self.thumbnail_url);
+        shrink_opt(&mut self.hero);
+        shrink_opt(&mut self.remote_added_at);
+        shrink_opt(&mut self.remote_updated_at);
+        shrink_opt(&mut self.files_updated_at);
+        shrink_opt(&mut self.mod_author_id);
+        if let Some(meta) = &mut self.metadata {
+            meta.shrink_to_fit();
+        }
+    }
+
     /// The first donation link the author offers on a known host, as
     /// `(platform, url)`. The platform falls back to `"Support the author"`.
     #[must_use]
@@ -960,5 +1016,49 @@ mod tests {
         assert_eq!(rows.0.len(), 2);
         assert_eq!(rows.0[0].id, "ok");
         assert_eq!(rows.0[1].id, "ok2");
+    }
+
+    #[test]
+    fn shrink_to_fit_trims_spare_capacity_without_altering_values() {
+        let mut s = String::with_capacity(256);
+        s.push_str("abc");
+        let mut tags = Vec::with_capacity(16);
+        tags.push(String::with_capacity(64));
+        tags[0].push_str("tag");
+        let mut dto = ModDto {
+            id: s.clone(),
+            remote_id: "1".into(),
+            name: "Mod".into(),
+            description: Some(s.clone()),
+            tags,
+            metadata: Some(ModMetadata {
+                donation_links: Some({
+                    let mut v = Vec::with_capacity(8);
+                    let mut url = String::with_capacity(128);
+                    url.push_str("https://ko-fi.com/x");
+                    v.push(DonationLink {
+                        url: Some(url),
+                        platform: Some(String::with_capacity(32)),
+                    });
+                    v
+                }),
+            }),
+            ..ModDto::default()
+        };
+        dto.shrink_to_fit();
+        assert_eq!(dto.id, "abc");
+        assert_eq!(dto.id.capacity(), dto.id.len());
+        assert_eq!(dto.description.as_ref().unwrap().capacity(), 3);
+        assert_eq!(dto.tags.capacity(), dto.tags.len());
+        assert_eq!(dto.tags[0].capacity(), dto.tags[0].len());
+        let links = dto
+            .metadata
+            .as_ref()
+            .unwrap()
+            .donation_links
+            .as_ref()
+            .unwrap();
+        assert_eq!(links.capacity(), links.len());
+        assert_eq!(links[0].url.as_ref().unwrap().capacity(), 19);
     }
 }
