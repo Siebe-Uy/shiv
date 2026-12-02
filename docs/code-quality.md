@@ -51,7 +51,7 @@ commented-out code, and untracked `TODO`s are forbidden. Keep inline comments
 strictly to 1–2 lines explaining non-obvious **why** (OS/allocator/protocol
 quirks, `SAFETY` invariants, ordering hazards). Doc comments (`///`) state
 contracts on public items and on private items only when an automated guard
-reads them (e.g., `/// Worker body` in `shiv-ui/tests/guards.rs`).
+reads them (e.g., `/// Worker body` in `crates/shiv-rune/tests/guards.rs`).
 
 ## Error messages name the actual cause
 
@@ -130,7 +130,8 @@ action, and serialize rapid overlapping persistence writes through
 snapshot. Never read or mutate UI-thread `thread_local!` state from worker
 threads (`spawn_worker`'s `work` or `done` closures): snapshot needed data on
 the UI thread before spawning and perform all UI-state mutations inside
-`upgrade_in_event_loop`. `crates/shiv-ui/tests/guards.rs` and `crates/shiv-app/tests/guards.rs` enforce that
+`upgrade_in_event_loop` (or `AppHandle::update` in Rune). `crates/shiv-rune/tests/guards.rs`,
+`crates/shiv-app/tests/guards.rs`, and `frontends/slint/tests/guards.rs` enforce that
 blocking calls (both raw I/O and `shiv_core` disk/process wrappers) and
 `/// Worker body` helpers do not run on the event loop, that workers never
 access `UPPER_CASE.with(` `thread_local!` cells, and that workers park on a

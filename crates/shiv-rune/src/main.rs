@@ -1176,6 +1176,7 @@ fn conflict_hooks() -> conflict::Hooks<State> {
     }
 }
 
+/// Worker body: fetches enabled native-registry descriptors and catalogs.
 fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
     let paths = locate_game().map_err(|e| e.to_string())?;
     let detected = Some(paths.root.clone());

@@ -45,6 +45,7 @@ fn candidate_theme_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Worker body: reads up to `max_bytes` from a theme metadata file.
 fn read_bounded_utf8(path: &std::path::Path, max_bytes: u64) -> Option<String> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > max_bytes {
@@ -53,9 +54,7 @@ fn read_bounded_utf8(path: &std::path::Path, max_bytes: u64) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-/// Reads the active Omarchy theme from disk when running under an Omarchy setup.
-///
-/// Worker body: performs synchronous filesystem metadata/reads.
+/// Worker body: reads the active Omarchy theme from disk when running under an Omarchy setup.
 #[must_use]
 pub(crate) fn load_omarchy_theme() -> Option<OmarchyTheme> {
     for dir in candidate_theme_dirs() {

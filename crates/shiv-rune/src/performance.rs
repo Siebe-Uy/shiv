@@ -293,6 +293,7 @@ type DiskScanPayload = (
     Option<Result<Catalog, String>>,
 );
 
+/// Worker body: scans installed CompLock packs and fetches the performance catalog.
 fn scan_disk_blocking(load_catalog: bool) -> DiskScanPayload {
     let paths = locate_game().ok();
     let mut installed = BTreeMap::new();
@@ -439,6 +440,7 @@ pub(crate) struct PackInstallRequest {
 
 type StagedPackParts = (Vec<PathBuf>, Vec<(usize, shiv_core::complock::Part)>);
 
+/// Worker body: downloads and unpacks CompLock pack parts into `staging_dir`.
 #[allow(clippy::too_many_arguments)]
 fn download_pack_parts_blocking<S: 'static>(
     req: &PackInstallRequest,
@@ -531,6 +533,7 @@ fn download_pack_parts_blocking<S: 'static>(
     Ok((final_paths, reused_records))
 }
 
+/// Worker body: downloads and installs a CompLock pack under the install guard.
 #[allow(clippy::too_many_arguments)]
 fn download_and_install_pack_blocking<S: 'static>(
     req: &PackInstallRequest,

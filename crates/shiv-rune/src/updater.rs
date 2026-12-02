@@ -213,6 +213,7 @@ pub(crate) fn check_for_updates<S: 'static>(
     );
 }
 
+/// Worker body: swaps in or launches a staged self-update binary.
 fn install_staged_update(
     staged: &Path,
     asset_name: &str,
@@ -255,6 +256,7 @@ fn install_staged_update(
     }
 }
 
+/// Worker body: downloads, verifies, and applies a self-update in the background.
 fn apply_self_update_blocking<S: 'static>(
     asset_name: &str,
     bin_url: &str,

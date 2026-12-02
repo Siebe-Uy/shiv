@@ -197,8 +197,8 @@ impl BrowseState {
             source_mods: Vec::new(),
             registry_listings: BTreeMap::new(),
             unavailable_reasons: BTreeMap::new(),
-            active_source: source_filter::load(),
-            gamebanana_enabled: source_filter::load_gamebanana_enabled(),
+            active_source: SourceKey::All,
+            gamebanana_enabled: true,
             mods: Vec::new(),
             index: CatalogIndex::default(),
             filtered: Vec::new(),
@@ -828,6 +828,7 @@ fn start_registry_install<S: 'static>(
     download_and_install_file(s, mod_dto, file, art.sha256, resolver, hooks);
 }
 
+/// Worker body: downloads and installs a mod archive on a background thread.
 #[allow(clippy::too_many_arguments)]
 fn run_download_install_blocking<S: 'static>(
     api_base: &str,

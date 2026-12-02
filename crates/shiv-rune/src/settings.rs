@@ -1430,6 +1430,7 @@ struct SourceRowSpec<S: 'static> {
 }
 
 fn source_list_row<S: 'static>(p: &Palette, kit: &Kit, spec: SourceRowSpec<S>) -> El {
+    let switch_label = format!("Enable {}", spec.title);
     let mut info = row()
         .grow(1.0)
         .min_w(0.0)
@@ -1501,6 +1502,8 @@ fn source_list_row<S: 'static>(p: &Palette, kit: &Kit, spec: SourceRowSpec<S>) -
         .child(
             el().key(spec.switch_key).child(
                 Switch::new(spec.enabled)
+                    .label(switch_label)
+                    .hide_label()
                     .on_toggle(move |s: &mut S| toggle(s))
                     .build(kit),
             ),

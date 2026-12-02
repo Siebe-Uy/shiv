@@ -1,6 +1,6 @@
 //! Atomic persisted UI preferences (`theme`, `mode`, `lang`) for the Rune frontend.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -91,7 +91,7 @@ pub(crate) fn default_path() -> Option<PathBuf> {
     shiv_core::settings_dir().map(|dir| dir.join(PREFS_FILE))
 }
 
-/// Loads preferences from `path`, falling back to defaults when missing or invalid.
+/// Worker body: loads preferences from `path`, falling back to defaults when missing or invalid.
 pub(crate) fn load_from(path: &Path) -> UiPrefs {
     let Ok(meta) = fs::metadata(path) else {
         return UiPrefs::default();
@@ -102,6 +102,7 @@ pub(crate) fn load_from(path: &Path) -> UiPrefs {
     fs::read_to_string(path).map_or_else(|_| UiPrefs::default(), |s| UiPrefs::decode(&s))
 }
 
+/// Worker body: writes preferences atomically via a temporary sibling file.
 fn write_prefs_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -112,7 +113,7 @@ fn write_prefs_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let written = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp)?;
+        let mut file = fs::File::create(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())

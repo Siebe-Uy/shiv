@@ -39,7 +39,7 @@ Pick one issue or one coherent concern per PR, with its own proof.
 |---|---|
 | New pak numbers come from `pak_slot::occupied` / `pak_slot::free_slots`, never from files alone | Private `file_pak_numbers` in `pak_slot.rs` + `scripts/check_pak_occupancy.py` (`cargo test -p shiv-core --test pak_occupancy`) |
 | Every pak rename or slot allocation takes `InstallPermit`, minted only by `InstallGuard`; `addons::next_pak` is `pub(crate)` | Type system + `const fn` signature pins & compile-fail check in `crates/shiv-core/tests/install_permit.rs` |
-| No blocking I/O or `Worker body` helper calls on the UI event loop; workers never touch `thread_local!` handles and park on `Condvar` instead of polling | `frontends/slint/tests/guards.rs` & `crates/shiv-app/tests/guards.rs` |
+| No blocking I/O or `Worker body` helper calls on the UI event loop; workers never touch `thread_local!` handles and park on `Condvar` instead of polling | `crates/shiv-rune/tests/guards.rs`, `crates/shiv-app/tests/guards.rs` & `frontends/slint/tests/guards.rs` |
 | No `unwrap`/`expect` in production code of `shiv-core`, `shiv-api`, `shiv-repair`, `shiv-app`, `shiv-rune` | `#![deny(clippy::unwrap_used, clippy::expect_used)]` at each crate root |
 | First-party crates stay clean under Clippy's pedantic group | `#![deny(clippy::pedantic)]` + `clippy.toml` (`doc-valid-idents`) |
 | CI bench diffs fail closed on empty/missing logs or >25% significant regressions | `.github/workflows/perf.yml` + `scripts/bench_diff_summary.py` |
