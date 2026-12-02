@@ -3157,6 +3157,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "procwatch"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=763a7ba7a0a70700deefb591f4d8aea8a38e5884#763a7ba7a0a70700deefb591f4d8aea8a38e5884"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3609,6 +3617,15 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=763a7ba7a0a70700deefb591f4d8aea8a38e5884#763a7ba7a0a70700deefb591f4d8aea8a38e5884"
 
 [[package]]
+name = "rune-perf"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=763a7ba7a0a70700deefb591f4d8aea8a38e5884#763a7ba7a0a70700deefb591f4d8aea8a38e5884"
+dependencies = [
+ "procwatch",
+ "serde_json",
+]
+
+[[package]]
 name = "rune-spell"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=763a7ba7a0a70700deefb591f4d8aea8a38e5884#763a7ba7a0a70700deefb591f4d8aea8a38e5884"
@@ -3979,10 +3996,12 @@ version = "0.13.0"
 dependencies = [
  "arboard",
  "image",
+ "procwatch",
  "rfd",
  "rune",
  "rune-i18n",
  "rune-kit",
+ "rune-perf",
  "shiv-api",
  "shiv-app",
  "shiv-core",

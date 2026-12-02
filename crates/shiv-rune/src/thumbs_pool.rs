@@ -190,10 +190,19 @@ fn thumb_worker(cache: &Cache<RgbaImage>, shared: &(Mutex<ThumbQueue>, Condvar))
 
 /// UI-thread LRU of `rune::Pixels` handles so Rune's `ImageAtlas` reuses slots
 /// across frames without re-uploading unchanged thumbnails.
+static THUMB_PIXELS_GAUGE: procwatch::Gauge = procwatch::Gauge::new("shiv.thumb_pixels");
+
+fn rgba_byte_len(width: u32, height: u32) -> usize {
+    (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4)
+}
+
 pub(crate) struct ThumbPixels {
     cap: usize,
     clock: u64,
-    entries: HashMap<String, (u64, Pixels, Option<Pixels>)>,
+    entries: HashMap<String, (u64, Pixels, Option<Pixels>, usize, usize)>,
+    tracked_bytes: usize,
 }
 
 impl ThumbPixels {
@@ -202,33 +211,53 @@ impl ThumbPixels {
             cap: cap.max(1),
             clock: 0,
             entries: HashMap::new(),
+            tracked_bytes: 0,
+        }
+    }
+
+    fn adjust_tracked(&mut self, old: usize, new: usize) {
+        if new > old {
+            let delta = new - old;
+            self.tracked_bytes += delta;
+            THUMB_PIXELS_GAUGE.add(delta);
+        } else if old > new {
+            let delta = old - new;
+            self.tracked_bytes -= delta;
+            THUMB_PIXELS_GAUGE.sub(delta);
         }
     }
 
     pub(crate) fn get(&self, url: &str) -> Option<&Pixels> {
-        self.entries.get(url).map(|(_, px, _)| px)
+        self.entries.get(url).map(|(_, px, _, _, _)| px)
     }
 
     /// Fail-closed thumbnail lookup: when `obscure` is true, never falls back to the raw image.
     pub(crate) fn get_display(&self, url: &str, obscure: bool) -> Option<&Pixels> {
-        let (_, px, blurred) = self.entries.get(url)?;
+        let (_, px, blurred, _, _) = self.entries.get(url)?;
         if obscure { blurred.as_ref() } else { Some(px) }
     }
 
     pub(crate) fn ensure_obscured(&mut self, url: &str) {
-        let Some((_, px, blurred)) = self.entries.get_mut(url) else {
-            return;
-        };
-        if blurred.is_some() {
-            return;
-        }
-        if let Some(Some(img)) = px.with_rgba(|w, h, raw| {
-            let src = RgbaImage::from_rgba(w, h, raw);
-            obscured_any(&src)
-        }) {
+        let added = {
+            let Some((_, px, blurred, _, blur_bytes)) = self.entries.get_mut(url) else {
+                return;
+            };
+            if blurred.is_some() {
+                return;
+            }
+            let Some(Some(img)) = px.with_rgba(|w, h, raw| {
+                let src = RgbaImage::from_rgba(w, h, raw);
+                obscured_any(&src)
+            }) else {
+                return;
+            };
             let (bw, bh) = (img.width(), img.height());
+            let bytes = rgba_byte_len(bw, bh);
             *blurred = Some(Pixels::from_rgba(bw, bh, img.into_rgba()));
-        }
+            *blur_bytes = bytes;
+            bytes
+        };
+        self.adjust_tracked(0, added);
     }
 
     pub(crate) fn ensure_obscured_matching<F>(&mut self, mut is_nsfw: F)
@@ -241,7 +270,7 @@ impl ThumbPixels {
         let keys: Vec<String> = self
             .entries
             .iter()
-            .filter(|(url, (_, _, blurred))| blurred.is_none() && is_nsfw(url))
+            .filter(|(url, (_, _, blurred, _, _))| blurred.is_none() && is_nsfw(url))
             .map(|(url, _)| url.clone())
             .collect();
         for url in keys {
@@ -262,42 +291,70 @@ impl ThumbPixels {
         blurred_img: Option<RgbaImage>,
     ) {
         self.clock = self.clock.wrapping_add(1);
+        let px_bytes = rgba_byte_len(width, height);
+        let mut blur_bytes = 0;
         let bpx = blurred_img.map(|img| {
             let (bw, bh) = (img.width(), img.height());
+            blur_bytes = rgba_byte_len(bw, bh);
             Pixels::from_rgba(bw, bh, img.into_rgba())
         });
-        if let Some((used_at, existing, existing_blur)) = self.entries.get_mut(&url) {
+        if let Some((used_at, existing, existing_blur, old_px, old_blur)) =
+            self.entries.get_mut(&url)
+        {
+            let mut old_total = *old_px;
+            let mut new_total = px_bytes;
             *used_at = self.clock;
             existing.set(width, height, rgba);
+            *old_px = px_bytes;
             if bpx.is_some() {
+                old_total += *old_blur;
+                new_total += blur_bytes;
                 *existing_blur = bpx;
+                *old_blur = blur_bytes;
             }
+            self.adjust_tracked(old_total, new_total);
             return;
         }
         let px = Pixels::from_rgba(width, height, rgba);
-        self.entries.insert(url, (self.clock, px, bpx));
+        self.entries
+            .insert(url, (self.clock, px, bpx, px_bytes, blur_bytes));
+        self.adjust_tracked(0, px_bytes + blur_bytes);
         while self.entries.len() > self.cap {
             let Some(oldest) = self
                 .entries
                 .iter()
-                .min_by_key(|(_, (used_at, _, _))| *used_at)
+                .min_by_key(|(_, (used_at, _, _, _, _))| *used_at)
                 .map(|(k, _)| k.clone())
             else {
                 break;
             };
-            self.entries.remove(&oldest);
+            if let Some((_, _, _, evicted_px, evicted_blur)) = self.entries.remove(&oldest) {
+                self.adjust_tracked(evicted_px + evicted_blur, 0);
+            }
         }
     }
 
     pub(crate) fn clear_and_trim(&mut self) {
         if !self.entries.is_empty() {
             self.entries.clear();
+            self.adjust_tracked(self.tracked_bytes, 0);
             release_freed_memory();
         }
     }
 
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_bytes(&self) -> usize {
+        self.tracked_bytes
+    }
+}
+
+impl Drop for ThumbPixels {
+    fn drop(&mut self) {
+        self.adjust_tracked(self.tracked_bytes, 0);
     }
 }
 
@@ -320,5 +377,32 @@ mod tests {
             last,
             Some(format!("https://example.test/{}.png", MAX_COMPLETED + 9).as_str())
         );
+    }
+
+    #[test]
+    fn thumb_pixels_tracks_bytes_across_insert_blur_evict_and_clear() {
+        let mut lru = ThumbPixels::new(2);
+        assert_eq!(lru.tracked_bytes(), 0);
+
+        lru.insert_rgba("a".into(), 4, 4, vec![0; 64]);
+        assert_eq!(lru.tracked_bytes(), 64);
+
+        lru.ensure_obscured("a");
+        let with_blur = lru.tracked_bytes();
+        assert!(with_blur > 64);
+
+        // Re-inserting without blur preserves existing blurred texture bytes.
+        lru.insert_rgba("a".into(), 4, 4, vec![1; 64]);
+        assert_eq!(lru.tracked_bytes(), with_blur);
+
+        lru.insert_rgba("b".into(), 2, 2, vec![0; 16]);
+        assert_eq!(lru.tracked_bytes(), with_blur + 16);
+
+        // Inserting `c` evicts `a` (oldest clock) together with its blur buffer.
+        lru.insert_rgba("c".into(), 2, 2, vec![0; 16]);
+        assert_eq!(lru.tracked_bytes(), 32);
+
+        lru.clear_and_trim();
+        assert_eq!(lru.tracked_bytes(), 0);
     }
 }
