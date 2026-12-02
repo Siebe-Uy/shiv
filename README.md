@@ -56,19 +56,21 @@ native binary that opens cleanly and stays responsive. Linux and Windows.
 
 ## Why it feels fast
 
-- **~230–295 MB RSS (`~115 MB` private heap)** on Linux with the 10k+
-  catalog and GPU compositor active — not gigabytes of Chromium tabs.
+- **~201–263 MB RSS (`~92 MB` private heap)** warm on Linux with the 10k+
+  catalog and GPU compositor active (`0` idle CPU ticks, `0 kB` 60 s leak growth)
+  — not gigabytes of Chromium tabs.
 - **GPU-accelerated UI** powered by Rune (`wgpu`) with virtualized mod
-  rows and an idle-evicted preview texture pool.
-- **Sub-millisecond search & sort** over the full catalog index.
-- **Single compact native binary** (~42 MiB stripped Linux ELF; no bundled
+  rows (`1.38 ms` p50 frame CPU during 60 s full-catalog scroll) and an
+  idle-evicted preview texture pool.
+- **Sub-millisecond search & sort** (`0.31–0.89 ms` per keystroke over the full
+  10k+ catalog index).
+- **Single compact native binary** (`~41.8 MiB` stripped Linux ELF; no bundled
   Electron or web engine).
 
 Regression gates for catalog indexing, `gameinfo`/pak allocation ceilings,
-and release dependency budgets live in [docs/code-quality.md](docs/code-quality.md)
-and [docs/proof-plan.md](docs/proof-plan.md). Hardware reference logs in
-[docs/perf-results.md](docs/perf-results.md) still archive the prior Slint
-baseline and will be re-baselined for `shiv-rune` separately.
+release dependency budgets, and Rune hardware baselines on `lea` live in
+[docs/code-quality.md](docs/code-quality.md), [docs/proof-plan.md](docs/proof-plan.md),
+and [docs/perf-results.md](docs/perf-results.md).
 
 ## Install
 
