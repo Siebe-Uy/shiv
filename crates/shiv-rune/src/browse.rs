@@ -15,8 +15,8 @@ use rune::{
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, SegmentedControl, Switch};
 use shiv_api::{
-    CatalogIndex, Client, DownloadFile, ModDto, ModQuery, NativeListing, SortKey, from_json_bytes,
-    origin_allowed,
+    CatalogIndex, Client, DownloadFile, ModDto, ModQueryRef, NativeListing, SortKey,
+    from_json_bytes, origin_allowed,
 };
 use shiv_app::describe;
 use shiv_app::format::{fmt_count, fmt_size};
@@ -196,6 +196,9 @@ pub(crate) fn build_catalog_bundle(
             source,
             range: start..end,
         });
+    }
+    for m in &mut catalog {
+        m.shrink_to_fit();
     }
     catalog.shrink_to_fit();
     let index = CatalogIndex::build(&catalog);
@@ -401,16 +404,22 @@ impl BrowseState {
     pub(crate) fn apply_filter(&mut self) {
         let cat_query = match &self.category {
             CategoryFilter::All | CategoryFilter::Sounds => None,
-            CategoryFilter::Category(c) => Some(c.clone()),
+            CategoryFilter::Category(c) => Some(c.as_str()),
         };
-        let query = ModQuery {
-            search: (!self.search.text.trim().is_empty()).then(|| self.search.text.clone()),
+        let heroes: Vec<String> = if self.selected_heroes.is_empty() {
+            Vec::new()
+        } else {
+            self.selected_heroes.iter().cloned().collect()
+        };
+        let search = self.search.text.trim();
+        let query = ModQueryRef {
+            search: (!search.is_empty()).then_some(search),
             sort: self.sort,
             category: cat_query,
-            heroes: self.selected_heroes.iter().cloned().collect(),
-            ..ModQuery::default()
+            heroes: &heroes,
+            author_id: None,
         };
-        let mut hits = self.bundle.index.query(&self.bundle.mods, &query);
+        let mut hits = self.bundle.index.query_ref(&self.bundle.mods, &query);
         let all_gb_and_sources = self.gamebanana_enabled
             && matches!(self.active_source, SourceKey::All)
             && self.bundle.source_spans.iter().all(|s| s.source.enabled);
