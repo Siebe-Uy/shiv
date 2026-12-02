@@ -53,12 +53,12 @@ opt-level = 2
 opt-level = 2
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }

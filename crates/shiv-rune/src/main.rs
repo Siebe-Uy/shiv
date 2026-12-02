@@ -1446,6 +1446,7 @@ fn main() {
             block_size: (4 * 1024 * 1024)..(8 * 1024 * 1024),
         })
         .frame_latency(1)
+        .task_pool_keep_threads(0)
         .on_focus(|st: &mut State, focused, _| {
             if !st.is_sample {
                 if focused {

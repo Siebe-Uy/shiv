@@ -226,10 +226,8 @@ impl ThumbPixels {
             let src = RgbaImage::from_rgba(w, h, raw);
             obscured_any(&src)
         }) {
-            let bpx = Pixels::new();
             let (bw, bh) = (img.width(), img.height());
-            bpx.set(bw, bh, img.into_rgba());
-            *blurred = Some(bpx);
+            *blurred = Some(Pixels::from_rgba(bw, bh, img.into_rgba()));
         }
     }
 
@@ -265,10 +263,8 @@ impl ThumbPixels {
     ) {
         self.clock = self.clock.wrapping_add(1);
         let bpx = blurred_img.map(|img| {
-            let p = Pixels::new();
             let (bw, bh) = (img.width(), img.height());
-            p.set(bw, bh, img.into_rgba());
-            p
+            Pixels::from_rgba(bw, bh, img.into_rgba())
         });
         if let Some((used_at, existing, existing_blur)) = self.entries.get_mut(&url) {
             *used_at = self.clock;
@@ -278,8 +274,7 @@ impl ThumbPixels {
             }
             return;
         }
-        let px = Pixels::new();
-        px.set(width, height, rgba);
+        let px = Pixels::from_rgba(width, height, rgba);
         self.entries.insert(url, (self.clock, px, bpx));
         while self.entries.len() > self.cap {
             let Some(oldest) = self

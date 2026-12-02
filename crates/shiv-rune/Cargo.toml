@@ -18,13 +18,13 @@ shiv-repair = { path = "../shiv-repair" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 tempfile = "3.27.0"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac", default-features = false, features = [
+rune = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884", default-features = false, features = [
     "png",
     "accessibility",
     "wayland-csd-title",
 ] }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac", default-features = false }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884", default-features = false }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 arboard = { version = "3.7.0", default-features = false }
@@ -33,4 +33,4 @@ arboard = { version = "3.7.0", default-features = false }
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 
 [build-dependencies]
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac", features = ["codegen"] }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "763a7ba7a0a70700deefb591f4d8aea8a38e5884", features = ["codegen"] }
