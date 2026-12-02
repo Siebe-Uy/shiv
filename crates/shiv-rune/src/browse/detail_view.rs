@@ -488,6 +488,7 @@ pub(crate) fn download_picker_modal<S: 'static>(
                                 file_cl.clone(),
                                 None,
                                 None,
+                                None,
                                 hooks,
                             );
                         })
