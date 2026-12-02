@@ -638,7 +638,7 @@ mod tests {
         std::fs::create_dir_all(&work).expect("work");
         let served = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../shiv-core/tests/data/complock-soundcap-part.z"
+            "/../../crates/shiv-core/tests/data/complock-soundcap-part.z"
         ))
         .expect("the soundcap fixture");
         let id = "complock-soundcap";
@@ -2080,7 +2080,7 @@ mod tests {
         let (flag, count, located) = (running.clone(), fetches.clone(), paths.clone());
         let pack_bytes = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../shiv-core/tests/data/complock-soundcap-part.z"
+            "/../../crates/shiv-core/tests/data/complock-soundcap-part.z"
         ))
         .expect("the soundcap fixture");
         let served = pack_bytes.clone();
@@ -2465,7 +2465,7 @@ mod tests {
 
         let fixture = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../shiv-core/tests/data/complock-soundcap-part.z"
+            "/../../crates/shiv-core/tests/data/complock-soundcap-part.z"
         ))
         .expect("the soundcap fixture");
         let (running, fetches, fail_pack_once) = (

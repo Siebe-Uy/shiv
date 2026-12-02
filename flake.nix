@@ -68,6 +68,7 @@
             fontconfig
             libxkbcommon
             wayland
+            vulkan-loader
           ]
         );
 
@@ -79,6 +80,7 @@
             wayland
             libxkbcommon
             fontconfig
+            vulkan-loader
             zstd
             dbus.lib
           ]
@@ -102,7 +104,7 @@
         pkgs:
         (rustPlatform pkgs).buildRustPackage {
           pname = "shiv";
-          version = (pkgs.lib.importTOML "${self}/crates/shiv-ui/Cargo.toml").package.version;
+          version = (pkgs.lib.importTOML "${self}/crates/shiv-rune/Cargo.toml").package.version;
 
           src = self;
           cargoLock.lockFile = "${self}/Cargo.lock";
@@ -159,6 +161,8 @@
               pkgs.lib.makeSearchPath "lib" [
                 pkgs.wayland
                 pkgs.libxkbcommon
+                pkgs.fontconfig
+                pkgs.vulkan-loader
                 pkgs.dbus.lib
               ]
             }"
@@ -195,6 +199,8 @@
             nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.wayland
               pkgs.libxkbcommon
+              pkgs.fontconfig
+              pkgs.vulkan-loader
               pkgs.dbus.lib
             ]
           );
@@ -222,7 +228,7 @@
               + ''
                 echo "shiv $(rustc --version)"
                 echo "cargo test --workspace          — everything"
-                echo "cargo run --release -p shiv-ui  — the app"
+                echo "cargo run --release -p shiv-rune — the app"
               '';
           };
         }
@@ -240,7 +246,7 @@
           # the GitHub CI, where the environment is a real one.
           tests = (rustPlatform pkgs).buildRustPackage {
             pname = "shiv-tests";
-            version = (pkgs.lib.importTOML "${self}/crates/shiv-ui/Cargo.toml").package.version;
+            version = (pkgs.lib.importTOML "${self}/crates/shiv-rune/Cargo.toml").package.version;
 
             src = self;
             cargoLock.lockFile = "${self}/Cargo.lock";

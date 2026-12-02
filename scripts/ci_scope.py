@@ -2,7 +2,7 @@
 """Decide how much CI has to run for a push or pull request.
 
 Full scope (every test, the Windows job, the perf gates) runs on a manual
-dispatch and on the commit that bumps the shiv-ui version, which is a release.
+dispatch and on the commit that bumps the shiv-rune version, which is a release.
 Every other change tests only the crates it touched plus the crates that
 depend on them.
 
@@ -18,13 +18,13 @@ import sys
 from pathlib import Path
 
 CRATES_DIR = "crates"
-VERSION_FILE = "crates/shiv-ui/Cargo.toml"
+VERSION_FILE = "crates/shiv-rune/Cargo.toml"
 NULL_SHA = "0" * 40
 CRATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 # Paths that cannot change what the cargo tests exercise. Anything else that
 # is not inside a known crate (lockfile, toolchain, workflows, build config)
 # is treated as affecting every crate.
-INERT_PREFIXES = ("docs/", "scripts/", "packaging/", "style/")
+INERT_PREFIXES = ("docs/", "scripts/", "packaging/", "style/", "frontends/")
 INERT_FILES = {"LICENSE", "AGENTS.md", "README.md", "cliff.toml", "flake.lock", "flake.nix"}
 
 

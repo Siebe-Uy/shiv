@@ -34,7 +34,7 @@ jobs:
         id: pending
         run: |
           set -euo pipefail
-          current=$(python3 scripts/data_release.py read-version crates/shiv-ui/Cargo.toml)
+          current=$(python3 scripts/data_release.py read-version crates/shiv-rune/Cargo.toml)
           latest=$(git tag --list 'v*' --sort=-v:refname | sed -n 1p)
           state=$(python3 scripts/data_release.py cmp-version \
             --current "$current" --tag "${latest:-v0.0.0}")

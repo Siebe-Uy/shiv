@@ -31,8 +31,8 @@ class NextVersion(unittest.TestCase):
         self.assert_next("0.6.0", ["fix(ui): one", "perf(ui): two"], "0.6.1")
 
     def test_apply_tree_updates_cargo_lock_and_metainfo(self) -> None:
-        cargo_in = '[package]\nname = "shiv-ui"\nversion = "0.9.0"\n'
-        lock_in = '[[package]]\nname = "shiv-ui"\nversion = "0.9.0"\n'
+        cargo_in = '[package]\nname = "shiv-rune"\nversion = "0.9.0"\n'
+        lock_in = '[[package]]\nname = "shiv-rune"\nversion = "0.9.0"\n'
         meta_in = "<component>\n  <releases>\n  </releases>\n</component>\n"
         cargo, lock, meta = data_release.apply_tree(
             cargo_in,

@@ -3,7 +3,8 @@ import unittest
 import ci_scope as cs
 
 DEPS = {
-    "shiv-ui": {"shiv-core", "shiv-api", "shiv-repair"},
+    "shiv-rune": {"shiv-app", "shiv-core", "shiv-api", "shiv-repair"},
+    "shiv-app": {"shiv-core", "shiv-api"},
     "shiv-core": {"vpkmanager"},
     "shiv-api": set(),
     "shiv-repair": {"vpkmanager"},
@@ -17,8 +18,11 @@ class CiScopeTests(unittest.TestCase):
         self.assertEqual(got, set(DEPS) - {"shiv-api"})
 
     def test_top_crate_change_stays_alone(self) -> None:
-        got = cs.affected_crates(["crates/shiv-ui/src/main.rs"], DEPS)
-        self.assertEqual(got, {"shiv-ui"})
+        got = cs.affected_crates(["crates/shiv-rune/src/main.rs"], DEPS)
+        self.assertEqual(got, {"shiv-rune"})
+
+    def test_legacy_frontend_changes_do_not_trigger_root_workspace(self) -> None:
+        self.assertEqual(cs.affected_crates(["frontends/slint/src/main.rs"], DEPS), set())
 
     def test_prose_and_scripts_affect_no_crate(self) -> None:
         self.assertEqual(cs.affected_crates(["README.md", "scripts/x.py"], DEPS), set())

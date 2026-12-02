@@ -173,9 +173,10 @@ impl ClipboardWatcher {
             ClipboardTarget::DeadlockerPage { slug } => {
                 self.resolve_deadlocker(&slug, from);
             }
-            ClipboardTarget::RegistryUrl { url } => {
+            ClipboardTarget::RegistryUrl { url } | ClipboardTarget::RegistryDescriptor { url } => {
                 self.open_registry_url(&url, from);
             }
+            ClipboardTarget::DirectDownload { .. } | ClipboardTarget::LocalModFile { .. } => {}
         }
     }
 

@@ -8,7 +8,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-version="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/shiv-ui/Cargo.toml" | head -1)}"
+version="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/shiv-rune/Cargo.toml" | head -1)}"
 id=io.github.Siebe_Uy.shiv
 dir="$root/packaging/flatpak"
 work="$(mktemp -d)"

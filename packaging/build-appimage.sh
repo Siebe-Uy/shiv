@@ -8,11 +8,11 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-version="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/shiv-ui/Cargo.toml" | head -1)}"
+version="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/shiv-rune/Cargo.toml" | head -1)}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-cargo build --release -p shiv-ui --manifest-path "$root/Cargo.toml"
+cargo build --release -p shiv-rune --manifest-path "$root/Cargo.toml"
 
 rsvg-convert -w 256 -h 256 "$root/style/svg/shiv-icon.svg" -o "$work/shiv.png"
 
