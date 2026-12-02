@@ -34,6 +34,7 @@ use crate::theme::Palette;
 use crate::ui_kit::{self, CARD_TITLE, KICKER, MICRO_MONO, Tone};
 
 const API_BASE: &str = "https://api.deadlockmods.app/api";
+const SHOWCASE_CATALOG_JSON: &[u8] = br#"{"schemaVersion":1,"version":"6860","generatedAt":"2026-11-27T00:00:00Z","categories":[{"id":"render","label":"Rendering","weight":1}],"convars":[{"name":"r_aspectratio","kind":"float","default":"0","min":0.0,"max":2.6,"step":0.05,"category":"render","help":"Field of view aspect scale."},{"name":"r_shadows","kind":"bool","default":"1","category":"render","help":"Enable dynamic scene shadows."},{"name":"cl_disable_ragdolls","kind":"bool","default":"false","category":"render","help":"Disable ragdoll simulation."}],"stock":[],"community":[],"presets":[{"id":"sweaty-sample","name":"Sweaty","author":"Shiv","tier":"sweaty","blurb":"Sample sweaty preset","recommended":true,"source":{"kind":"bundled"},"entries":[{"path":["ConVars","r_shadows"],"value":"0"},{"path":["ConVars","cl_disable_ragdolls"],"value":"true"}]}],"rules":{"excludedSections":[],"guardedSections":[],"denied":[]}}"#;
 
 /// Metadata about an installed CompLock pak on disk.
 #[derive(Clone, Debug)]
@@ -255,10 +256,10 @@ impl PerfState {
             path: vec!["ConVars".into(), "r_shadows".into()],
             value: Some("0".into()),
         }];
-        self.catalog = CatalogCache::default_dir().and_then(|d| CatalogCache::new(d).load()).map(|(_, c)| c).or_else(|| {
-            let sample = br#"{"version":"6860","generatedAt":"2026-11-27","categories":[{"id":"render","label":"Rendering"}],"convars":[{"name":"r_aspectratio","kind":"float","default":"0","min":0.0,"max":2.6,"step":0.05,"category":"render","help":"Field of view aspect scale."},{"name":"r_shadows","kind":"bool","default":"1","category":"render","help":"Enable dynamic scene shadows."},{"name":"cl_disable_ragdolls","kind":"bool","default":"false","category":"render","help":"Disable ragdoll simulation."}],"rules":{},"presets":{}}"#;
-            Catalog::parse(sample).ok()
-        });
+        self.catalog = CatalogCache::default_dir()
+            .and_then(|d| CatalogCache::new(d).load())
+            .map(|(_, c)| c)
+            .or_else(|| Catalog::parse(SHOWCASE_CATALOG_JSON).ok());
         if self.selected_convar.is_none() {
             self.select_convar("r_shadows".into());
         }
@@ -1862,5 +1863,12 @@ mod tests {
             vpks: Vec::new(),
         };
         assert!(is_complock_or_builder_mod(&complock));
+    }
+
+    #[test]
+    fn showcase_catalog_json_parses_and_populates_sweaty_preset() {
+        let cat = Catalog::parse(SHOWCASE_CATALOG_JSON).expect("showcase catalog parses");
+        let entries = cat.preset(Tier::Sweaty);
+        assert!(!entries.is_empty(), "sweaty tier preset should exist");
     }
 }
