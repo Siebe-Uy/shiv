@@ -6,8 +6,8 @@ import check_dep_budget as cdb
 
 
 CLEAN_TREE = """\
-shiv-ui v0.9.0 (/repo/crates/shiv-ui)
-image v0.25.10 jpeg,png,webp
+shiv-rune v0.12.0 (/repo/crates/shiv-rune)
+image v0.25.10 bmp,gif,ico,jpeg,png,webp
 shiv-repair v0.1.0 (/repo/crates/shiv-repair)
 """
 
@@ -26,7 +26,7 @@ class CheckDepBudgetTests(unittest.TestCase):
 
     def test_dedup_star_suffix_is_ignored(self) -> None:
         lines = [
-            "shiv-ui v0.9.0 (/repo/crates/shiv-ui)",
+            "shiv-rune v0.12.0 (/repo/crates/shiv-rune)",
             "image v0.25.10 jpeg,png,webp (*)",
             "image v0.25.10 jpeg,png,webp \x1b[33m\x1b[2m(*)\x1b[39m\x1b[22m",
         ]
@@ -34,7 +34,7 @@ class CheckDepBudgetTests(unittest.TestCase):
 
     def test_extra_image_feature_fails(self) -> None:
         lines = [
-            "shiv-ui v0.9.0 (/repo/crates/shiv-ui)",
+            "shiv-rune v0.12.0 (/repo/crates/shiv-rune)",
             "image v0.25.10 jpeg,png,tiff,webp",
         ]
         problems = cdb.check_tree_lines(lines)

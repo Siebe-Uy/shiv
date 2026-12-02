@@ -10,7 +10,7 @@ finish-args:
   - --share=network
   - --socket=wayland
   - --socket=fallback-x11
-  # Software renderer: no GPU access needed.
+  - --device=dri
   # Native Steam, and the Flatpak Steam's data folder. Shiv edits gameinfo.gi
   # and writes mods into the game folder, so this is read-write. Steam libraries
   # on other drives need `flatpak override --user --filesystem=<path>`.
@@ -28,7 +28,7 @@ modules:
     buildsystem: simple
     build-commands:
       - cargo --offline fetch --manifest-path Cargo.toml --verbose
-      - cargo --offline build --release --verbose -p shiv-ui
+      - cargo --offline build --release --verbose -p shiv-rune
       - install -Dm755 target/release/shiv -t /app/bin
       - install -Dm644 packaging/flatpak/io.github.Siebe_Uy.shiv.desktop -t /app/share/applications
       - install -Dm644 packaging/flatpak/io.github.Siebe_Uy.shiv.metainfo.xml -t /app/share/metainfo

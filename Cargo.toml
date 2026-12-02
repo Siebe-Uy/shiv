@@ -1,12 +1,65 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["frontends/slint"]
 
 [profile.release]
 lto = true
 opt-level = 3
 codegen-units = 1
-# Unwind so a panicking worker thread reports an error (shiv-ui `spawn_worker`)
+# Unwind so a panicking worker thread reports an error (`spawn_worker`)
 # instead of killing the app.
 panic = "unwind"
 strip = true
+
+# Optimize CPU-bound codec, archive, hash, and Source 2 parsing leaf dependencies in dev/test
+# builds while keeping first-party `shiv-*` crates at opt-level 0 for fast incremental rebuilds.
+[profile.dev.package.lzma-rust2]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.zune-core]
+opt-level = 2
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+[profile.dev.package.crc32fast]
+opt-level = 2
+[profile.dev.package.blake3]
+opt-level = 2
+[profile.dev.package.lz4_flex]
+opt-level = 2
+[profile.dev.package.ruzstd]
+opt-level = 2
+[profile.dev.package.bzip2]
+opt-level = 2
+[profile.dev.package.libbz2-rs-sys]
+opt-level = 2
+[profile.dev.package.sevenz-rust2]
+opt-level = 2
+[profile.dev.package.vpk-parser]
+opt-level = 2
+[profile.dev.package.kv-parser]
+opt-level = 2
+[profile.dev.package.source2-model]
+opt-level = 2
+[profile.dev.package.vpkmanager]
+opt-level = 2
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "2ba27b2649348fa77ab2b13cee722e9a09163fac" }

@@ -5,15 +5,14 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-c9a84c?labelColor=121110"></a>
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-c9a84c?labelColor=121110">
-  <img alt="UI: Slint" src="https://img.shields.io/badge/UI-Slint-c9a84c?labelColor=121110">
+  <img alt="UI: Rune" src="https://img.shields.io/badge/UI-Rune-c9a84c?labelColor=121110">
   <img alt="Platform: Linux and Windows" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-c9a84c?labelColor=121110">
 </p>
 
 **Shiv** is a mod manager for
 [Deadlock](https://store.steampowered.com/app/1422450/Deadlock/) — native,
-tiny, and fast. No Electron, no web engine: the whole app is a ~21 MB
-download that opens in a blink and stays out of the way. Linux and
-Windows.
+GPU-accelerated, and fast. No Electron, no Chromium web engine: a compact
+native binary that opens cleanly and stays responsive. Linux and Windows.
 
 ## What you get
 
@@ -26,24 +25,25 @@ Windows.
   retry, and lands in your **Activity** history.
 - **Update everything** from Installed: one button checks every mod
   against its source and updates what changed, in place.
-- **Shiv updates itself** where it can: the AppImage and the portable
-  `.exe` download a new release, verify its published SHA-256 and swap
-  it in, all from the sidebar. Flatpak, Nix and AUR installs are pointed
-  at their package manager instead.
+- **Shiv updates itself** where it can: the AppImage, portable `.exe`,
+  and Windows installer fetch the new release, verify its published SHA-256,
+  and apply it from the app. Flatpak, Nix, and distro/AUR packages (`/usr/bin/shiv`)
+  point you to your package manager instead.
 - **Mod pages** with an image gallery, description, files, changelog,
   comments, and the author's support links.
 - **CompLock built in** ([deadlockconfig.com](https://deadlockconfig.com/)):
-  stage CompLock engine settings, install their published HUD++/pak packages
-  CRC-checked with live build links, and receive compatible pack updates
-  automatically without waiting on an app release.
+  stage CompLock engine settings (and restore your `gameinfo.gi` backup or
+  remove CompLock any time), install their published HUD++/pak packages
+  CRC-checked with live build links and HP Bars / Hitsound detection, and
+  receive compatible pack updates automatically without waiting on an app release.
 - **Crosshair editor** with a live preview, and **performance presets**
   (pretty, balanced, sweaty, potato) with per-setting tweaks, written to
   the game's config.
-- **Settings & tracker profile links**: choose your startup screen, hide
-  unused sidebar sections (CompLock, Performance, Crosshair, Profile links),
-  auto-detect local Steam accounts for one-click links to Deadlock Tracker
-  sites (Deadlock Labs, Deadchaps, Statlocker, Deadlock API), and manage custom
-  mod sources.
+- **Themes, languages & tracker profile links**: switch themes live (including
+  System / OS accent & live Omarchy sync, Brass Noir, CompLock, Deadchaps,
+  Statlocker, Cursed Jade), Light/Dark mode, and 8 UI languages (`en`, `de`,
+  `nl`, `fr`, `es`, `ru`, `zh-hans`, `ja`), hide unused sidebar sections, and
+  auto-detect local Steam accounts for Deadlock tracker links.
 - **Profiles** — separate mod sets with their own addons folders, switch
   any time.
 - **Health check and repair**: finds truncated or broken mods and fixes
@@ -56,17 +56,21 @@ Windows.
 
 ## Why it feels fast
 
-- **~100 MB of RAM** with the whole catalog loaded — not gigabytes.
-- **Opens in ~0.2 s** warm, ~0.5 s cold.
-- **No dropped frame** while flinging the 10k-mod list — measured, not
-  felt: no frame over 16 ms across full-list scrolls.
-- **Search answers in ~5 ms** per keystroke.
-- **The whole app is a 21 MB AppImage.**
+- **~201–263 MB RSS (`~92 MB` private heap)** warm on Linux with the 10k+
+  catalog and GPU compositor active (`0` idle CPU ticks, `0 kB` 60 s leak growth)
+  — not gigabytes of Chromium tabs.
+- **GPU-accelerated UI** powered by Rune (`wgpu`) with virtualized mod
+  rows (`1.38 ms` p50 frame CPU during 60 s full-catalog scroll) and an
+  idle-evicted preview texture pool.
+- **Sub-millisecond search & sort** (`0.31–0.89 ms` per keystroke over the full
+  10k+ catalog index).
+- **Single compact native binary** (`~41.8 MiB` stripped Linux ELF; no bundled
+  Electron or web engine).
 
-These are gates, not vibes: every number is re-measured on the same
-reference machine, recorded with date and method in
-[docs/perf-results.md](docs/perf-results.md), and a regression that
-loses the margin fails the build.
+Regression gates for catalog indexing, `gameinfo`/pak allocation ceilings,
+release dependency budgets, and Rune hardware baselines on `lea` live in
+[docs/code-quality.md](docs/code-quality.md), [docs/proof-plan.md](docs/proof-plan.md),
+and [docs/perf-results.md](docs/perf-results.md).
 
 ## Install
 
@@ -125,23 +129,25 @@ Shiv finds your Deadlock install through the Steam library on its own.
 ```sh
 git clone https://github.com/Siebe-Uy/shiv.git
 cd shiv
-nix develop                # pinned toolchain + Wayland/fontconfig libs
-cargo run --release -p shiv-ui
+nix develop                # pinned toolchain + Wayland/fontconfig/Vulkan libs
+cargo run --release -p shiv-rune
 cargo test --workspace     # the full suite
 ```
 
 Without Nix you need a recent stable Rust (edition 2024) and the usual
-Wayland/X11, `libxkbcommon` and `fontconfig` libraries. On macOS
+Wayland/X11, `libxkbcommon`, `fontconfig`, and Vulkan/Mesa libraries. On macOS
 (dev only, not shipped) export `CC=/usr/bin/cc CXX=/usr/bin/cc` for the
 unrar C++ build.
 
 | Crate | Purpose |
 |---|---|
-| `shiv-ui` | The Slint application: screens, state, thumbnail pipeline |
+| `shiv-rune` | Primary Rune GPU desktop frontend (`crates/shiv-rune`), themes, and i18n |
+| `shiv-app` | UI-agnostic app logic: game locator, worker runtime, `PackStore`, thumbnail pool, CLI, link classification |
 | `shiv-core` | Game detection, install, load order, profiles, health checks, launch, crosshair, performance, interchange, registries, CompLock |
 | `shiv-api` | Clients for the Deadlock Mods API, GameBanana, and native `dmm-source` registries |
 | `shiv-repair` | Content repair for VPKs broken by game updates |
 | `vpkmanager`, `vpk-parser`, `kv-parser`, `source2-model` | VPK, KeyValues and Source 2 parsing, derived from the Deadlock Mod Manager |
+| `frontends/slint` | Legacy Slint 1.18 frontend (isolated outside the default workspace) |
 
 The rules of the codebase are enforced by the build, not by review: no
 panics on production paths, nothing blocks the UI thread, allocation

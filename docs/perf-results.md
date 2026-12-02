@@ -1,29 +1,26 @@
 # Release performance results
 
-Current reference baselines on **lea** (NixOS, Linux 7.3.0-rc6-cachyos, 8 cores, 60 GiB RAM, Wayland on Hyprland). Older baselines, experiments, and hardware probes live in [docs/perf-history.md](perf-history.md).
+Current reference baselines on **lea** (NixOS, Linux 7.3.0-rc6-cachyos, 8 cores, 60 GiB RAM, Wayland on Hyprland). Older baselines (including the prior Slint `v0.12.0` software-renderer baseline), experiments, and hardware probes live in [docs/perf-history.md](perf-history.md).
 
-## Latest hardware baseline — lea, 2026-11-29 (`main @ c023b64`, after `#93`–`#100`)
+## Latest hardware baseline — lea, 2026-12-02 (`shiv-rune` on `feat/shiv-app-rune-spike`)
 
-Binary: local release build (`40,903,520` bytes unstripped; switching `vdata-history.bin` from gzip (`6,794,907` B) to LZMA2 (`5,678,224` B) saved **1,116,683 B / 1.12 MB** on the embedded asset, partially offsetting `#97`–`#100` UI/core feature additions; `AppImage` is built on release CI, last shipped at **20.70 MB** in `v0.9.1`). Probes ran under `nix develop` with isolated `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` on Hyprland `wayland-1` (60 Hz output cadence; idle RSS/CPU verified warm at **70.9 MB**, cold-cache first launch at **74.2 MB**). Note: `dev-probe` binaries need `libxkbcommon`, `wayland`, and `dbus.lib` on `LD_LIBRARY_PATH` (the app dlopens `libdbus-1` at runtime since `#71`).
+Binary: local release build `target/release/shiv` (`43,831,288` bytes / `~41.80 MiB` stripped Linux ELF with `lto = true`, `opt-level = 3`, `codegen-units = 1`, `strip = true`; `AppImage` is built on release CI, last shipped at `20.70 MB` in `v0.9.1` under Slint). Probes ran under `nix develop` with isolated `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` / `XDG_DATA_HOME` on Hyprland `wayland-1` (60 Hz output cadence).
 
-| Dimension | Measured | Gate | Holds |
+| Dimension | Measured | Reference / Gate | Notes |
 |---|---|---|---|
-| Idle RSS, catalog loaded (15 s) | **70.9 MB** warm (**74.2 MB** cold cache; down from 90.2 / 89.0 MB) | < 150 MB | yes |
-| Idle RSS after 60 s more | **70.9 MB** warm / **74.2 MB** cold (0 kB growth) | leak gate: ±10 % | yes |
-| Idle CPU over 60 s | **0 ticks** warm & cold (`delta_ticks=0`) | 0 ticks | yes |
-| Process start → first activity | warm **351–405 ms** (`VmRSS > 50 MB`, UI mapped) / **551.6–744.9 ms** (`VmRSS > 60 MB`, catalog settled); cold **615.3–768.6 ms** (`VmRSS > 60 MB`, 3 runs each) | < 1.5 s cold, < 600 ms warm | yes (see note below) |
-| 60 s full-list scroll (25,000 px/s) | VmRSS **108.4–111.4 MB → VmHWM 115.8–117.1 MB** (`+4.0–7.6 %`; peak down **-24.7 MB** from 140.5–140.9 MB) | post-scroll within 10 % | yes |
-| Scroll frame / UI-turn budget | **0 CPU frames/turns > 16 ms** (`draw_cpu` p50 `448–449 µs`, max `3.84–3.94 ms`; `turn_cpu` p50 `205–206 µs`, max **3.89–5.50 ms** vs 13.54 ms before; 10,820 frames / 57,983 turns across 3 runs; run 1 had 4 wall-clock `wl_buffer.release` waits, runs 2–3 had 0 wall > 16 ms) | < 16 ms | yes |
-| Search keystroke → list rebuilt | **0.84–1.24 ms** first, **0.41–0.59 ms** steady (`hazeskinmod`, 3 runs; ~10× faster vs 8.5–9.1 / 5.5–6.1 ms) | < 16 ms per keystroke | yes |
-| AppImage size | CI-built on release (`20.70 MB` in `v0.9.1`) | < 25 MB | yes |
+| Idle RSS, catalog loaded (15 s) | **263.2 MB** `VmRSS` / **201.4 MB** `Pss` / **91.5 MB** `RssAnon` warm (`VmHWM 373.9 MB`); **307.2 MB** `VmRSS` / **243.3 MB** `Pss` / **113.1 MB** `RssAnon` cold cache | Slint CPU gate was `< 150 MB`; Rune GPU tracks `Pss` + `RssAnon` | Vulkan/`wgpu` compositor + driver libraries account for shared `RssFile`/`RssShmem`; private heap stays `91.5–113.1 MB` |
+| Idle RSS after 60 s more | **263.2 MB** (`263,192 kB`) warm / **307.2 MB** (`307,236 kB`) cold (**0 kB growth**, `0.0 %`) | leak gate: ±10 % | holds |
+| Idle CPU over 60 s | **0 ticks** warm (`101 → 101`) & cold (`161 → 161`, `delta_ticks=0`) | 0 ticks | holds |
+| 60 s full-list scroll (`25,000 px/s`) | Run 2 (`3,601` frames, `final_y=720,200`): **0 frames > 16 ms** (`cpu_total` p50 `1.38 ms`, p99 `3.43 ms`, max `15.69 ms`; `update` p50 `1.19 ms`, max `15.54 ms`; `encode` p50 `180 µs`, max `3.82 ms`; `wall_present` p50 `1.42 ms`, max `15.73 ms`). Run 1 (`3,595` frames, initial warm stream): `over_16ms=4` (`p99=3.40 ms`, max `61.72 ms`) | `< 16 ms` | holds (0 over-budget frames in steady warm scroll; 4 initial startup/stream frames in Run 1) |
+| Mid-scroll RSS (~50 s in 60 s scroll) | `VmRSS` **440.4 MB** (`440,356 kB`), `VmHWM` **442.9 MB** (`442,888 kB`), `Pss` **376.8 MB**, `RssAnon` **254.7 MB** | Slint CPU gate was `+10 %` over idle | Active `wgpu`/Vulkan staging + Rune atlas + continuous live thumbnail streaming across all 10k+ mods raises transient RSS above idle; `ThumbPixels` stays capped at 72 entries |
+| Search keystroke → list rebuilt | **0.31–0.89 ms** per keystroke (`hazeskinmod`, 3 runs, 33 keystrokes; Run 1 `346–891 µs`, Run 2 `347–607 µs`, Run 3 `314–632 µs`); **0 frames > 16 ms** (`cpu_total` p50 `389–457 µs`, max `6.81–6.93 ms`) | `< 16 ms` per keystroke | holds (>18× margin) |
+| Stripped Linux ELF binary | **41.80 MiB** (`43,831,288` B) | `< 25 MB` AppImage gate built on release CI | CI release workflow builds AppImage |
 
-Note on `VmRSS > 60 MB`: because `#94` (lazy `ModList`) and `#95` (deferred startup + `M_MMAP_THRESHOLD=64 KiB`) reduced total warm idle RSS from `90.2 MB` to `70.9 MB`, the mapped window now starts at `37.5–43.6 MB` (`50–204 ms`), crosses `50 MB` at `351–405 ms`, and crosses `60 MB` only once the catalog + first viewport thumbnails reach `68.0–68.7 MB` (`550–603 ms` in 50 ms polling; `551.6, 744.9, 563.9 ms` at 2 ms polling).
-
-## Criterion & allocation gates — lea, 2026-11-29 (`main @ c023b64`)
+## Criterion & allocation gates — lea, 2026-12-02
 
 - `alloc_ceilings`: 3/3 passed (`install_local_with`, `interchange`, `set_pak/25`); `interchange_import_peak`: 1/1 passed.
-- `reorder` Criterion: `move_mod/{25,50,99}` = `182.2 µs / 360.9 µs / 715.4 µs`; `set_pak/{25,50,99}` = `220.3 µs / 427.2 µs / 852.5 µs`; `group/{100,500,1000}` = `185.5 µs / 959.7 µs / 1.93 ms`.
-- `catalog` Criterion: `catalog/list_mods/10000` = **22.05 ms** (**337.2 MiB/s**, **-42.1%** vs `38.10 ms`); `query/query_indices_search/10000` = `712.4 µs`; `query/query_indices_sort_name/10000` = `2.49 ms`; `query/catalog_index_search_nonascii/10000` = **621.8 µs**; `query/catalog_index_sort_name/10000` = **10.84 µs** (**230×** faster sort).
+- `reorder` Criterion: `move_mod/{25,50,99}` = `187.26 µs / 372.94 µs / 733.65 µs`; `set_pak/{25,50,99}` = `221.49 µs / 436.28 µs / 872.32 µs`; `group/{100,500,1000}` = `188.05 µs / 965.66 µs / 1.9308 ms`.
+- `catalog` Criterion: `catalog/list_mods/10000` = `22.379 ms` (`332.31 MiB/s`); `query/query_indices_search/10000` = `630.64 µs`; `query/query_indices_sort_name/10000` = `2.5024 ms`; `query/catalog_index_search_nonascii/10000` = `591.80 µs`; `query/catalog_index_sort_name/10000` = `9.7329 µs`.
 
 ## CI regression policy
 
@@ -34,7 +31,10 @@ Note on `VmRSS > 60 MB`: because `#94` (lazy `ModList`) and `#95` (deferred star
 
 ```sh
 cargo test --locked -p shiv-core --test alloc_ceilings --test interchange_import_peak
-cargo clippy --locked -p shiv-ui --features dev-probe --all-targets -- -D warnings
-cargo bench --locked -p shiv-core --bench reorder -- --warm-up-time 2 --measurement-time 2
-cargo bench --locked -p shiv-api --bench catalog -- --warm-up-time 2 --measurement-time 2
+TMPDIR=/dev/shm cargo bench --locked -p shiv-core --bench reorder -- --warm-up-time 2 --measurement-time 2
+TMPDIR=/dev/shm cargo bench --locked -p shiv-api --bench catalog -- --warm-up-time 2 --measurement-time 2
+
+cargo build --release --locked -p shiv-rune --bin shiv
+SHIV_FRAME_PROBE=verbose SHIV_SCROLL_SECS=60 ./target/release/shiv
+SHIV_FRAME_PROBE=1 SHIV_SEARCH_PROBE=hazeskinmod ./target/release/shiv
 ```

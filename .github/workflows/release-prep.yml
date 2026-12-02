@@ -41,7 +41,7 @@ jobs:
         id: next
         run: |
           set -euo pipefail
-          current=$(python3 scripts/data_release.py read-version crates/shiv-ui/Cargo.toml)
+          current=$(python3 scripts/data_release.py read-version crates/shiv-rune/Cargo.toml)
           latest=$(git tag --list 'v*' --sort=-v:refname | sed -n 1p)
           state=$(python3 scripts/data_release.py cmp-version \
             --current "$current" --tag "${latest:-v0.0.0}")
@@ -81,7 +81,7 @@ jobs:
           python3 scripts/data_release.py apply \
             --from "$CURRENT" --to "$NEXT" --date "$(date +%F)" \
             --summary "$summary" \
-            --cargo crates/shiv-ui/Cargo.toml \
+            --cargo crates/shiv-rune/Cargo.toml \
             --lock Cargo.lock \
             --metainfo packaging/flatpak/io.github.Siebe_Uy.shiv.metainfo.xml
           # The notes as they will publish: the unreleased commits under
@@ -102,7 +102,7 @@ jobs:
           git config user.email "actions@users.noreply.github.com"
           branch="release-v$NEXT"
           git checkout -b "$branch"
-          git add crates/shiv-ui/Cargo.toml Cargo.lock \
+          git add crates/shiv-rune/Cargo.toml Cargo.lock \
             packaging/flatpak/io.github.Siebe_Uy.shiv.metainfo.xml
           git commit -m "release $NEXT"
           git push -f origin "$branch"

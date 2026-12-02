@@ -1,5 +1,6 @@
 # Build output
 /target/
+/frontends/slint/target/
 /dist/
 
 # AI assistant tooling and plans

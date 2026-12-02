@@ -262,7 +262,55 @@ where
 }
 
 #[derive(Deserialize)]
+struct RawClip {
+    #[serde(default)]
+    poster: Option<String>,
+    #[serde(default)]
+    webm: Option<String>,
+    #[serde(default)]
+    mp4: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawPreviewShot {
+    #[serde(default)]
+    area: String,
+    #[serde(default)]
+    src: Option<String>,
+    #[serde(default)]
+    clip: Option<RawClip>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    caption: String,
+    #[serde(default)]
+    alt: String,
+}
+
+#[derive(Deserialize)]
+struct RawPreviewPic {
+    #[serde(default)]
+    src: String,
+    #[serde(default)]
+    caption: String,
+    #[serde(default)]
+    alt: String,
+}
+
+#[derive(Deserialize)]
+struct RawEstScale {
+    #[serde(default)]
+    n: f64,
+    #[serde(default)]
+    avg: f64,
+    #[serde(default)]
+    low: f64,
+}
+
+#[derive(Deserialize)]
 struct RawDoc {
+    #[serde(default)]
+    est_scale: Option<RawEstScale>,
     #[serde(default)]
     base: Vec<RawBase>,
     #[serde(default)]
@@ -305,6 +353,24 @@ struct RawOption {
     avg: Option<String>,
     #[serde(default)]
     low: Option<String>,
+    #[serde(default)]
+    est_avg: Option<String>,
+    #[serde(default)]
+    est_low: Option<String>,
+    #[serde(default)]
+    on: bool,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+    #[serde(default)]
+    before_label: Option<String>,
+    #[serde(default)]
+    after_label: Option<String>,
+    #[serde(default)]
+    split: Option<u8>,
+    #[serde(default, rename = "pic")]
+    pics: Vec<RawPreviewPic>,
     #[serde(default, deserialize_with = "deserialize_updated_date")]
     updated: Option<String>,
     #[serde(default)]
@@ -330,6 +396,12 @@ struct RawChoice {
     avg: Option<String>,
     #[serde(default)]
     low: Option<String>,
+    #[serde(default)]
+    est_avg: Option<String>,
+    #[serde(default)]
+    est_low: Option<String>,
+    #[serde(default)]
+    clip: Option<RawClip>,
     #[serde(default)]
     flag: Option<String>,
     #[serde(default)]
@@ -369,6 +441,8 @@ struct RawBase {
     choice_label: Option<String>,
     #[serde(default)]
     choice: Vec<RawChoice>,
+    #[serde(default, rename = "shot")]
+    shots: Vec<RawPreviewShot>,
     #[serde(default, deserialize_with = "convar_map")]
     gameinfo: Vec<ConfigEntry>,
     #[serde(default)]
@@ -386,6 +460,12 @@ struct RawFov {
     to: f64,
     #[serde(default)]
     by: f64,
+    #[serde(default)]
+    src: Option<String>,
+    #[serde(default)]
+    src_at: Option<f64>,
+    #[serde(default)]
+    alt: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -437,6 +517,32 @@ impl Pak {
     }
 }
 
+/// Feature preview shot attached to HUD++.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewShot {
+    pub area: String,
+    pub src: String,
+    pub title: String,
+    pub caption: String,
+    pub alt: String,
+}
+
+/// Option preview image without a before/after pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewPic {
+    pub src: String,
+    pub caption: String,
+    pub alt: String,
+}
+
+/// Overlap exponent scaling curve used by the Pack Builder FPS estimator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EstScale {
+    pub n: f64,
+    pub avg: f64,
+    pub low: f64,
+}
+
 /// A version of an option or the HUD base: its own pak and convar lines,
 /// and the lines it comments out (`off_convars`) when it is the one picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,6 +553,11 @@ pub struct Choice {
     pub warn: Option<String>,
     pub avg: Option<String>,
     pub low: Option<String>,
+    pub est_avg: Option<String>,
+    pub est_low: Option<String>,
+    pub poster: Option<String>,
+    pub clip_webm: Option<String>,
+    pub clip_mp4: Option<String>,
     /// The HUD variant this choice swaps the base pak for.
     pub flag: Option<String>,
     pub default: bool,
@@ -469,9 +580,18 @@ pub struct PackOption {
     pub link_text: Option<String>,
     pub avg: Option<String>,
     pub low: Option<String>,
+    pub est_avg: Option<String>,
+    pub est_low: Option<String>,
+    pub default_on: bool,
     pub text: Option<String>,
     pub how: Option<String>,
     pub warn: Option<String>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub before_label: Option<String>,
+    pub after_label: Option<String>,
+    pub split: Option<u8>,
+    pub pics: Vec<PreviewPic>,
     pub updated: Option<String>,
     pub pak: Option<Pak>,
     pub convars: Vec<ConfigEntry>,
@@ -496,6 +616,7 @@ pub struct Hud {
     pub default_pak: Option<Pak>,
     pub variants: BTreeMap<String, Pak>,
     pub choices: Vec<Choice>,
+    pub shots: Vec<PreviewShot>,
 }
 
 impl Hud {
@@ -520,6 +641,9 @@ pub struct Fov {
     pub from: f64,
     pub to: f64,
     pub by: f64,
+    pub src: Option<String>,
+    pub src_at: Option<f64>,
+    pub alt: Option<String>,
 }
 
 /// The gameinfo card of the pack: the convar lines every pack the site
@@ -551,6 +675,7 @@ pub struct Group {
 /// looked up in the site's files list.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct PackData {
+    est_scale: Option<EstScale>,
     hud: Option<Hud>,
     gameinfo: Option<GameinfoCard>,
     groups: Vec<Group>,
@@ -597,6 +722,11 @@ fn pack_from_raw(raw: &RawDoc) -> PackData {
         warn: c.warn.clone(),
         avg: c.avg.clone(),
         low: c.low.clone(),
+        est_avg: c.est_avg.clone(),
+        est_low: c.est_low.clone(),
+        poster: c.clip.as_ref().and_then(|clip| clip.poster.clone()),
+        clip_webm: c.clip.as_ref().and_then(|clip| clip.webm.clone()),
+        clip_mp4: c.clip.as_ref().and_then(|clip| clip.mp4.clone()),
         flag: c.flag.clone(),
         default: c.default,
         pak: pak(&c.pak),
@@ -606,6 +736,11 @@ fn pack_from_raw(raw: &RawDoc) -> PackData {
     let hud = raw.base.iter().find(|b| !b.choice.is_empty());
     let gameinfo = raw.base.iter().find(|b| b.fov.is_some());
     PackData {
+        est_scale: raw.est_scale.as_ref().map(|s| EstScale {
+            n: s.n,
+            avg: s.avg,
+            low: s.low,
+        }),
         hud: hud.map(|h| parse_hud(h, &pak, &choice)),
         gameinfo: gameinfo.map(parse_gameinfo),
         groups: raw
@@ -629,9 +764,26 @@ fn pack_from_raw(raw: &RawDoc) -> PackData {
                 link_text: o.link_text.clone(),
                 avg: o.avg.clone(),
                 low: o.low.clone(),
+                est_avg: o.est_avg.clone(),
+                est_low: o.est_low.clone(),
+                default_on: o.on,
                 text: o.text.clone(),
                 how: o.how.clone(),
                 warn: o.warn.clone(),
+                before: o.before.clone(),
+                after: o.after.clone(),
+                before_label: o.before_label.clone(),
+                after_label: o.after_label.clone(),
+                split: o.split,
+                pics: o
+                    .pics
+                    .iter()
+                    .map(|p| PreviewPic {
+                        src: p.src.clone(),
+                        caption: p.caption.clone(),
+                        alt: p.alt.clone(),
+                    })
+                    .collect(),
                 updated: o.updated.clone(),
                 pak: pak(&o.pak),
                 convars: o.gameinfo.clone(),
@@ -665,6 +817,23 @@ fn parse_hud(
             .filter_map(|(flag, name)| pak(&Some(name.clone())).map(|p| (flag.clone(), p)))
             .collect(),
         choices: hud.choice.iter().map(choice).collect(),
+        shots: hud
+            .shots
+            .iter()
+            .filter_map(|s| {
+                let src = s
+                    .src
+                    .clone()
+                    .or_else(|| s.clip.as_ref().and_then(|c| c.poster.clone()))?;
+                Some(PreviewShot {
+                    area: s.area.clone(),
+                    src,
+                    title: s.title.clone(),
+                    caption: s.caption.clone(),
+                    alt: s.alt.clone(),
+                })
+            })
+            .collect(),
     }
 }
 
@@ -686,6 +855,9 @@ fn parse_gameinfo(b: &RawBase) -> GameinfoCard {
             from: f.from,
             to: f.to,
             by: f.by,
+            src: f.src.clone(),
+            src_at: f.src_at,
+            alt: f.alt.clone(),
         }),
     }
 }
@@ -817,6 +989,12 @@ impl PackLoad {
     #[must_use]
     pub fn fov(&self) -> Option<&Fov> {
         self.data.gameinfo.as_ref().and_then(|c| c.fov.as_ref())
+    }
+
+    /// Overlap exponent scaling curve used by the Pack Builder FPS estimator.
+    #[must_use]
+    pub fn est_scale(&self) -> Option<&EstScale> {
+        self.data.est_scale.as_ref()
     }
 
     /// CompLock's ConVars as staged entries, from this pack's gameinfo text.
@@ -2766,5 +2944,42 @@ mod tests {
         )
         .expect("disable");
         assert!(!any_enabled(&addons));
+    }
+
+    #[test]
+    fn baked_pack_exposes_preview_metadata_and_est_scale() {
+        let pack = baked_pack();
+        let fov = pack.fov().expect("baked fov");
+        assert!(
+            fov.src
+                .as_deref()
+                .is_some_and(|s| s.starts_with("/docs/img/pack/fov-fight.webp")),
+            "unexpected fov.src: {:?}",
+            fov.src
+        );
+        assert_eq!(fov.src_at, Some(2.6));
+
+        let hud = pack.hud().expect("baked hud");
+        assert!(!hud.shots.is_empty(), "expected HUD++ shots");
+        assert!(
+            hud.shots
+                .iter()
+                .all(|s| site_url(&s.src).is_some_and(|u| u.starts_with(SITE)))
+        );
+
+        for id in ["particles", "lowdetailmap", "brighterlighting", "cloth"] {
+            let opt = pack
+                .options()
+                .iter()
+                .find(|o| o.id == id)
+                .unwrap_or_else(|| panic!("missing option {id}"));
+            let before = opt.before.as_deref().expect("before preview");
+            let after = opt.after.as_deref().expect("after preview");
+            assert!(site_url(before).is_some_and(|u| u.starts_with(SITE)));
+            assert!(site_url(after).is_some_and(|u| u.starts_with(SITE)));
+        }
+
+        let scale = pack.est_scale().expect("baked est_scale");
+        assert!(scale.n > 1.0);
     }
 }

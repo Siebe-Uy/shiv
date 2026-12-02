@@ -106,10 +106,10 @@ jobs:
         with:
           cache-on-failure: true
       - name: Build
-        run: cargo build --release --locked -p shiv-ui
+        run: cargo build --release --locked -p shiv-rune
       - name: Package
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/shiv-ui/Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/shiv-rune/Cargo.toml | head -1)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
           mkdir -p dist
           cp target/release/shiv.exe "dist/Shiv-$version-x64-portable.exe"

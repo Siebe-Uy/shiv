@@ -13,7 +13,7 @@ import argparse
 import sys
 from pathlib import Path
 
-PACKAGE = "shiv-ui"
+PACKAGE = "shiv-rune"
 
 
 class ReleaseError(Exception):

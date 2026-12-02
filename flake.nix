@@ -55,10 +55,16 @@
           cargo = toolchain pkgs;
         };
 
-      # What Slint needs to render, and pkg-config so the build scripts
+      # What Rune needs to render, and pkg-config so the build scripts
       # find it — on Linux. macOS development needs the toolchain alone.
       # winit dlopens the wayland client library at runtime, so it belongs
       # in buildInputs, not only in the build-time lookup path.
+      cargoLock = {
+        lockFile = "${self}/Cargo.lock";
+        outputHashes = {
+          "rune-0.0.1" = "sha256-yiF+tvV8N1WfmyQV2V8vgqstOvLcEUat6e4fJx2s3M8=";
+        };
+      };
       windowingDeps =
         pkgs:
         nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (
@@ -68,6 +74,7 @@
             fontconfig
             libxkbcommon
             wayland
+            vulkan-loader
           ]
         );
 
@@ -79,6 +86,7 @@
             wayland
             libxkbcommon
             fontconfig
+            vulkan-loader
             zstd
             dbus.lib
           ]
@@ -102,15 +110,15 @@
         pkgs:
         (rustPlatform pkgs).buildRustPackage {
           pname = "shiv";
-          version = (pkgs.lib.importTOML "${self}/crates/shiv-ui/Cargo.toml").package.version;
+          version = (pkgs.lib.importTOML "${self}/crates/shiv-rune/Cargo.toml").package.version;
 
           src = self;
-          cargoLock.lockFile = "${self}/Cargo.lock";
+          inherit cargoLock;
 
           # The install must not hinge on a UI test's environment: the
-          # sandbox has no $HOME or runtime dir, and the one integration
-          # test that inits the Slint platform needs one. The workspace
-          # tests run in `checks.tests` and on the GitHub CI instead.
+          # sandbox has no $HOME or runtime dir, and headless/GPU UI tests
+          # run on the GitHub CI instead. The workspace tests run in
+          # `checks.tests` and on the GitHub CI.
           doCheck = false;
 
           env = nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -159,6 +167,8 @@
               pkgs.lib.makeSearchPath "lib" [
                 pkgs.wayland
                 pkgs.libxkbcommon
+                pkgs.fontconfig
+                pkgs.vulkan-loader
                 pkgs.dbus.lib
               ]
             }"
@@ -186,7 +196,7 @@
         }
       );
 
-      # `nix develop` — the pinned toolchain and the libraries Slint
+      # `nix develop` — the pinned toolchain and the libraries Rune
       # renders with; cargo fetches the rest as usual.
       devShells = forAllSystems (
         pkgs:
@@ -195,6 +205,8 @@
             nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.wayland
               pkgs.libxkbcommon
+              pkgs.fontconfig
+              pkgs.vulkan-loader
               pkgs.dbus.lib
             ]
           );
@@ -222,7 +234,7 @@
               + ''
                 echo "shiv $(rustc --version)"
                 echo "cargo test --workspace          — everything"
-                echo "cargo run --release -p shiv-ui  — the app"
+                echo "cargo run --release -p shiv-rune — the app"
               '';
           };
         }
@@ -236,14 +248,14 @@
           shiv = shivPackage pkgs;
 
           # The library, core and API tests: everything that needs no
-          # windowing environment. The one Slint integration test runs on
-          # the GitHub CI, where the environment is a real one.
+          # windowing environment. The UI tests run on the GitHub CI,
+          # where the environment is a real one.
           tests = (rustPlatform pkgs).buildRustPackage {
             pname = "shiv-tests";
-            version = (pkgs.lib.importTOML "${self}/crates/shiv-ui/Cargo.toml").package.version;
+            version = (pkgs.lib.importTOML "${self}/crates/shiv-rune/Cargo.toml").package.version;
 
             src = self;
-            cargoLock.lockFile = "${self}/Cargo.lock";
+            inherit cargoLock;
 
             env = nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
               ZSTD_SYS_USE_PKG_CONFIG = "1";
@@ -258,6 +270,8 @@
             doBuild = false;
             doCheck = true;
             cargoTestFlags = [
+              "-p"
+              "shiv-app"
               "-p"
               "shiv-core"
               "-p"

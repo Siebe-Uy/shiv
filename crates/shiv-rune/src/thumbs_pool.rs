@@ -1,0 +1,266 @@
+//! Background thumbnail/preview fetch pool and bounded Rune atlas LRU cache.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+
+use rune::{Pixels, Waker};
+use shiv_app::runtime::{release_freed_memory, spawn_worker};
+use shiv_app::thumbs::{Cache, PixelBuffer, RgbaImage, Shape, obscured_any};
+
+/// Transient worker-side decode budget (decoded entries are dropped once handed to the UI).
+pub(crate) const THUMB_BUDGET: usize = 4 * 1024 * 1024;
+const THUMB_WORKERS: usize = 3;
+/// Pending requests; older off-screen items are dropped first.
+const THUMB_QUEUE: usize = 32;
+/// Maximum `rune::Pixels` handles kept for Browse rows (~9 screens of 104px rows).
+pub(crate) const PIXEL_CACHE_CAP: usize = 72;
+
+#[derive(Default)]
+struct ThumbQueue {
+    pending: VecDeque<String>,
+    need_blur: HashSet<String>,
+    in_flight: Vec<String>,
+    completed: Vec<(String, RgbaImage, Option<RgbaImage>)>,
+    closed: bool,
+    waker: Option<Waker>,
+}
+
+/// Bounded LIFO image worker pool backed by `shiv_app::thumbs::Cache`.
+pub(crate) struct ThumbPool {
+    cache: Arc<Cache<RgbaImage>>,
+    shared: Arc<(Mutex<ThumbQueue>, Condvar)>,
+    workers: usize,
+    spawned: OnceLock<()>,
+    name_prefix: &'static str,
+}
+
+impl ThumbPool {
+    /// Pool shaped for Browse card thumbnails (`240x135`).
+    pub(crate) fn new() -> Self {
+        Self::with_shape(
+            "shiv-rune-thumb",
+            THUMB_BUDGET,
+            THUMB_WORKERS,
+            Shape::Fill(shiv_app::thumbs::DISPLAY_W, shiv_app::thumbs::DISPLAY_H),
+        )
+    }
+
+    /// Pool with a caller-chosen decode shape and worker count (workers start on first request).
+    pub(crate) fn with_shape(
+        name_prefix: &'static str,
+        budget: usize,
+        workers: usize,
+        shape: Shape,
+    ) -> Self {
+        Self {
+            cache: Arc::new(Cache::fetching(budget, shape)),
+            shared: Arc::new((Mutex::new(ThumbQueue::default()), Condvar::new())),
+            workers: workers.max(1),
+            spawned: OnceLock::new(),
+            name_prefix,
+        }
+    }
+
+    fn ensure_workers(&self) {
+        self.spawned.get_or_init(|| {
+            for idx in 0..self.workers {
+                let worker_cache = Arc::clone(&self.cache);
+                let worker_shared = Arc::clone(&self.shared);
+                spawn_worker(
+                    &format!("{}-{idx}", self.name_prefix),
+                    move || thumb_worker(&worker_cache, &worker_shared),
+                    |_| {},
+                );
+            }
+        });
+    }
+
+    pub(crate) fn set_waker(&self, waker: Waker) {
+        let mut q = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        q.waker = Some(waker);
+    }
+
+    pub(crate) fn request(&self, url: &str) {
+        self.request_with_blur(url, false);
+    }
+
+    pub(crate) fn request_with_blur(&self, url: &str, blur: bool) {
+        if url.is_empty() || self.cache.has_failed(url) {
+            return;
+        }
+        self.ensure_workers();
+        let mut q = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if blur {
+            q.need_blur.insert(url.to_owned());
+        }
+        if q.in_flight.iter().any(|u| u == url) {
+            return;
+        }
+        if let Some(pos) = q.pending.iter().position(|u| u == url) {
+            q.pending.remove(pos);
+        } else if q.pending.len() >= THUMB_QUEUE {
+            q.pending.pop_front();
+        }
+        q.pending.push_back(url.to_owned());
+        self.shared.1.notify_one();
+    }
+
+    pub(crate) fn has_completed(&self) -> bool {
+        let q = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        !q.completed.is_empty()
+    }
+
+    pub(crate) fn drain_completed(&self) -> Vec<(String, RgbaImage, Option<RgbaImage>)> {
+        let mut q = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut q.completed)
+    }
+
+    pub(crate) fn clear(&self) {
+        self.cache.clear();
+        let mut q = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        q.pending.clear();
+        q.need_blur.clear();
+        q.completed.clear();
+    }
+}
+
+impl Drop for ThumbPool {
+    fn drop(&mut self) {
+        let mut q = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        q.closed = true;
+        self.shared.1.notify_all();
+    }
+}
+
+fn thumb_worker(cache: &Cache<RgbaImage>, shared: &(Mutex<ThumbQueue>, Condvar)) {
+    loop {
+        let (url, want_blur) = {
+            let mut q = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if q.closed {
+                    return;
+                }
+                if let Some(url) = q.pending.pop_back() {
+                    let blur = q.need_blur.remove(&url);
+                    q.in_flight.push(url.clone());
+                    break (url, blur);
+                }
+                q = shared.1.wait(q).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+
+        let decoded = cache.get_or_fetch(&url);
+        // Drop the worker-side decoded buffer immediately so only ThumbPixels owns CPU pixels.
+        cache.remove(&url);
+        let blurred = decoded
+            .as_ref()
+            .filter(|_| want_blur)
+            .and_then(obscured_any);
+        let mut q = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        q.in_flight.retain(|u| u != &url);
+        if let Some(img) = decoded {
+            q.completed.push((url, img, blurred));
+            if let Some(waker) = &q.waker {
+                waker();
+            }
+        }
+    }
+}
+
+/// UI-thread LRU of `rune::Pixels` handles so Rune's `ImageAtlas` reuses slots
+/// across frames without re-uploading unchanged thumbnails.
+pub(crate) struct ThumbPixels {
+    cap: usize,
+    clock: u64,
+    entries: HashMap<String, (u64, Pixels, Option<Pixels>)>,
+}
+
+impl ThumbPixels {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            clock: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn get(&self, url: &str) -> Option<&Pixels> {
+        self.entries.get(url).map(|(_, px, _)| px)
+    }
+
+    /// Fail-closed thumbnail lookup: when `obscure` is true, never falls back to the raw image.
+    pub(crate) fn get_display(&self, url: &str, obscure: bool) -> Option<&Pixels> {
+        let (_, px, blurred) = self.entries.get(url)?;
+        if obscure { blurred.as_ref() } else { Some(px) }
+    }
+
+    pub(crate) fn ensure_obscured(&mut self, url: &str) {
+        let Some((_, px, blurred)) = self.entries.get_mut(url) else {
+            return;
+        };
+        if blurred.is_some() {
+            return;
+        }
+        if let Some(Some(img)) = px.with_rgba(|w, h, raw| {
+            let src = RgbaImage::from_rgba(w, h, raw);
+            obscured_any(&src)
+        }) {
+            let bpx = Pixels::new();
+            bpx.set(img.width(), img.height(), img.rgba().to_vec());
+            *blurred = Some(bpx);
+        }
+    }
+
+    pub(crate) fn insert_rgba(&mut self, url: String, width: u32, height: u32, rgba: Vec<u8>) {
+        self.insert_with_blur(url, width, height, rgba, None);
+    }
+
+    pub(crate) fn insert_with_blur(
+        &mut self,
+        url: String,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        blurred_img: Option<&RgbaImage>,
+    ) {
+        self.clock = self.clock.wrapping_add(1);
+        let bpx = blurred_img.map(|img| {
+            let p = Pixels::new();
+            p.set(img.width(), img.height(), img.rgba().to_vec());
+            p
+        });
+        if let Some((used_at, existing, existing_blur)) = self.entries.get_mut(&url) {
+            *used_at = self.clock;
+            existing.set(width, height, rgba);
+            if bpx.is_some() {
+                *existing_blur = bpx;
+            }
+            return;
+        }
+        let px = Pixels::new();
+        px.set(width, height, rgba);
+        self.entries.insert(url, (self.clock, px, bpx));
+        while self.entries.len() > self.cap {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used_at, _, _))| *used_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    pub(crate) fn clear_and_trim(&mut self) {
+        if !self.entries.is_empty() {
+            self.entries.clear();
+            release_freed_memory();
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}

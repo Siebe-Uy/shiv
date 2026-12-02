@@ -14,6 +14,13 @@ rustflags = [
 # has no copy of. unrar-sys compiles its C++ without linking a stdlib
 # (`cpp_link_stdlib(None)`), so libc++ is spelled out here; its objects are
 # built with Apple clang when `CC`/`CXX` point at it too.
+[alias]
+test-ui = "test --locked -p shiv-rune -p shiv-app"
+test-fast = "test --locked --lib -p shiv-rune -p shiv-app -p shiv-core -p shiv-api"
+test-core = "test --locked -p shiv-core"
+test-repair = "test --locked -p shiv-repair"
+test-all = "test --locked --workspace"
+
 [target.'cfg(target_os = "macos")']
 linker = "/usr/bin/cc"
 rustflags = ["-C", "link-args=-lc++"]

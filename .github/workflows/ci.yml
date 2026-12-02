@@ -68,9 +68,6 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Clippy (dev-probe)
-        if: needs.scope.outputs.full == 'true'
-        run: cargo clippy --locked -p shiv-ui --features dev-probe --all-targets -- -D warnings
       - name: Script & dependency budget checks
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'

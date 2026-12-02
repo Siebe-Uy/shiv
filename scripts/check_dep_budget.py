@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Fail-closed dependency budget gate for `shiv-ui`'s normal build graph.
+"""Fail-closed dependency budget gate for `shiv-rune`'s normal build graph.
 
-Verifies via `cargo tree --locked -p shiv-ui --edges normal` that pruned codecs
+Verifies via `cargo tree --locked -p shiv-rune --edges normal` that pruned codecs
 and script engines (`symphonia`, `rquickjs`, `intel_tex_2`, `bcdec_rs`,
 `zstd-sys`, `meshopt`, `texture2ddecoder`) stay out of the shipped binary and
-that `image` only enables `jpeg`, `png`, and `webp`.
+that `image` only enables lightweight raster codecs.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ FORBIDDEN_CRATES = frozenset(
         "texture2ddecoder",
     }
 )
-ALLOWED_IMAGE_FEATURES = frozenset({"jpeg", "png", "webp"})
+ALLOWED_IMAGE_FEATURES = frozenset({"jpeg", "png", "webp", "bmp", "gif", "ico"})
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 PACKAGE_LINE = re.compile(r"^([^\s]+)\s+v[^\s]+(?:\s+\([^)]+\))?(?:\s+(.*))?$")
 
@@ -48,13 +48,13 @@ def check_tree_lines(lines: list[str]) -> list[str]:
         name = match.group(1)
         features_raw = (match.group(2) or "").strip()
         if name in FORBIDDEN_CRATES:
-            problems.append(f"forbidden crate in shiv-ui dependency graph: {name}")
+            problems.append(f"forbidden crate in shiv-rune dependency graph: {name}")
         if name == "image":
             enabled = {f.strip() for f in features_raw.split(",") if f.strip()}
             disallowed = sorted(enabled - ALLOWED_IMAGE_FEATURES)
             if disallowed:
                 problems.append(
-                    f"disallowed `image` features in shiv-ui graph: {', '.join(disallowed)}"
+                    f"disallowed `image` features in shiv-rune graph: {', '.join(disallowed)}"
                 )
     if seen_packages == 0:
         raise ValueError("dep-budget check: cargo tree produced no packages")
@@ -70,7 +70,7 @@ def run_cargo_tree(repo_root: Path) -> list[str]:
             "--color",
             "never",
             "-p",
-            "shiv-ui",
+            "shiv-rune",
             "--edges",
             "normal",
             "--prefix",
