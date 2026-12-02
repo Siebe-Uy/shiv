@@ -62,7 +62,7 @@
       cargoLock = {
         lockFile = "${self}/Cargo.lock";
         outputHashes = {
-          "rune-0.0.1" = "sha256-yiF+tvV8N1WfmyQV2V8vgqstOvLcEUat6e4fJx2s3M8=";
+          "rune-0.0.1" = "sha256-Vzr1LRv91jJrgVodp4/p1G6hX27RbBtzSz7NUuKY36U=";
         };
       };
       windowingDeps =

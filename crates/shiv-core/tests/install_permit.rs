@@ -195,6 +195,14 @@ fn forgotten_pak_change_does_not_compile() {
         ),
     )
     .expect("manifest");
+    if let Some(lock) = core
+        .parent()
+        .and_then(Path::parent)
+        .map(|ws| ws.join("Cargo.lock"))
+        .filter(|p| p.is_file())
+    {
+        let _ = std::fs::copy(lock, root.path().join("Cargo.lock"));
+    }
     std::fs::write(src.join("lib.rs"), FORGOTTEN).expect("lib");
     let output = Command::new("cargo")
         .args(["check", "--offline", "--manifest-path"])

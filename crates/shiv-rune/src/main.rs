@@ -6,6 +6,10 @@
     allow(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)
 )]
 
+#[cfg(feature = "perf-diag")]
+#[global_allocator]
+static ALLOC: procwatch::alloc::Counting = procwatch::alloc::Counting::system();
+
 mod activity;
 mod browse;
 mod clipboard;
@@ -1415,6 +1419,8 @@ fn main() {
     let wait_for_scroll = std::env::var("SHIV_SCROLL_SECS").is_ok_and(|v| v.parse::<u64>().is_ok());
     let recorder = (probe_mode != FrameProbeMode::Off)
         .then(|| FrameRecorder::new(probe_mode, wait_for_scroll));
+    let perf_recorder =
+        probe::start_perf_recorder_from_env().map(|rec| Rc::new(RefCell::new(Some(rec))));
 
     let active_probe = if let Some(scroll) = ScrollProbe::from_env(recorder.clone()) {
         ActiveProbe::Scroll(scroll)
@@ -1446,6 +1452,7 @@ fn main() {
             block_size: (4 * 1024 * 1024)..(8 * 1024 * 1024),
         })
         .frame_latency(1)
+        .task_pool_keep_threads(0)
         .on_focus(|st: &mut State, focused, _| {
             if !st.is_sample {
                 if focused {
@@ -1472,10 +1479,18 @@ fn main() {
             State::minimal(api_url.clone(), probe)
         });
 
-    if let Some(rec) = &recorder {
-        let rec_frame = Rc::clone(rec);
+    if recorder.is_some() || perf_recorder.is_some() {
+        let rec_frame = recorder.clone();
+        let perf_frame = perf_recorder.clone();
         app = app.on_frame_encoded(move |frame| {
-            rec_frame.borrow_mut().record(frame);
+            if let Some(rec) = &rec_frame {
+                rec.borrow_mut().record(frame);
+            }
+            if let Some(prec) = &perf_frame
+                && let Some(r) = prec.borrow().as_ref()
+            {
+                let _ = r.record(probe::to_perf_frame(frame));
+            }
         });
     }
 
@@ -1491,6 +1506,11 @@ fn main() {
 
     if let Some(rec) = recorder {
         rec.borrow_mut().report();
+    }
+    if let Some(prec) = perf_recorder
+        && let Some(r) = prec.borrow_mut().take()
+    {
+        let _ = r.shutdown();
     }
 }
 

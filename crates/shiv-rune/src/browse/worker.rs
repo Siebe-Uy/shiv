@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use rune::AppHandle;
-use shiv_api::{Client, DownloadFile, ModDto, NativeListing, from_json_bytes, origin_allowed};
+use shiv_api::{
+    Client, DownloadFile, ModDto, NativeListing, from_json_bytes, is_safe_basename, origin_allowed,
+};
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
 use shiv_core::game;
@@ -104,7 +106,7 @@ pub(crate) fn start_install<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<
                     }
                     Ok(Ok(mut files)) if files.len() == 1 => {
                         if let Some(file) = files.pop() {
-                            download_and_install_file(app, mod_dto, file, None, None, hooks);
+                            download_and_install_file(app, mod_dto, file, None, None, None, hooks);
                         }
                     }
                     Ok(Ok(files)) => {
@@ -152,10 +154,26 @@ fn start_registry_install<S: 'static>(
         size: art.size,
         md5_checksum: None,
     };
-    let resolver = art
-        .resolver_url
-        .map(|r| (r, source.download_origins.clone()));
-    download_and_install_file(s, mod_dto, file, art.sha256, resolver, hooks);
+    let allowed_origins = Some(source.download_origins.clone());
+    download_and_install_file(
+        s,
+        mod_dto,
+        file,
+        art.sha256,
+        art.resolver_url,
+        allowed_origins,
+        hooks,
+    );
+}
+
+fn stage_filename(raw: &str) -> Result<&str, String> {
+    if raw.is_empty() {
+        Ok("mod.zip")
+    } else if is_safe_basename(raw) {
+        Ok(raw)
+    } else {
+        Err("Unsafe download filename.".to_owned())
+    }
 }
 
 /// Worker body: downloads and installs a mod archive on a background thread.
@@ -165,7 +183,8 @@ fn run_download_install_blocking<S: 'static>(
     mod_dto: &ModDto,
     file: &DownloadFile,
     sha256: Option<&str>,
-    resolver: Option<(String, Vec<String>)>,
+    resolver: Option<String>,
+    allowed_origins: Option<&[String]>,
     cancel: &Arc<AtomicBool>,
     handle: &AppHandle<S>,
     hooks: Hooks<S>,
@@ -178,20 +197,17 @@ fn run_download_install_blocking<S: 'static>(
     }
     let client = Client::new(api_base);
     let mut url = file.url.clone();
-    if let Some((res_url, origins)) = resolver
+    if let Some(res_url) = resolver
+        && let Some(origins) = allowed_origins
         && let Ok(bytes) = client.fetch_json_bytes(&res_url)
         && let Ok(parsed) = from_json_bytes(&bytes)
         && let Some(fresh) = parsed.url
-        && origin_allowed(&fresh, &origins)
+        && origin_allowed(&fresh, origins)
     {
         url = fresh;
     }
     let tempdir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let safe_name = if file.name.is_empty() {
-        "mod.zip"
-    } else {
-        &file.name
-    };
+    let safe_name = stage_filename(&file.name)?;
     let dest = tempdir.path().join(safe_name);
 
     let h = handle.clone();
@@ -220,7 +236,7 @@ fn run_download_install_blocking<S: 'static>(
                     write_act(app).update_progress(&m2, done, tot);
                 });
             },
-            None,
+            allowed_origins,
         )
         .map_err(|e| e.to_string())?;
 
@@ -275,7 +291,8 @@ pub(super) fn download_and_install_file<S: 'static>(
     mod_dto: ModDto,
     file: DownloadFile,
     sha256: Option<String>,
-    resolver: Option<(String, Vec<String>)>,
+    resolver: Option<String>,
+    allowed_origins: Option<Vec<String>>,
     hooks: Hooks<S>,
 ) {
     let write = hooks.write;
@@ -319,6 +336,7 @@ pub(super) fn download_and_install_file<S: 'static>(
                 &file,
                 sha256.as_deref(),
                 resolver,
+                allowed_origins.as_deref(),
                 &cancel,
                 &handle,
                 hooks,
@@ -368,4 +386,33 @@ pub(super) fn download_and_install_file<S: 'static>(
             });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stage_filename;
+
+    #[test]
+    fn stage_filename_accepts_safe_basenames_and_empty_fallback() {
+        assert_eq!(stage_filename(""), Ok("mod.zip"));
+        assert_eq!(stage_filename("cool_mod.zip"), Ok("cool_mod.zip"));
+    }
+
+    #[test]
+    fn stage_filename_rejects_traversal_and_unsafe_paths() {
+        for bad in [
+            "../victim.zip",
+            "/etc/passwd",
+            "sub/file.zip",
+            "sub\\file.zip",
+            "..",
+            ".",
+            "bad\0name.zip",
+        ] {
+            assert!(
+                stage_filename(bad).is_err(),
+                "expected `{bad}` to be rejected"
+            );
+        }
+    }
 }

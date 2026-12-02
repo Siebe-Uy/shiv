@@ -169,6 +169,7 @@ fn install_staged_update(
             let keep = std::env::temp_dir().join(asset_name);
             fs::copy(staged, &keep).map_err(|e| e.to_string())?;
             Command::new(&keep).spawn().map_err(|e| e.to_string())?;
+            rune::shutdown_gpu();
             std::process::exit(0);
         }
         Target::Managed(_) | Target::Dev => Ok(None),
@@ -303,6 +304,7 @@ pub(crate) fn restart_if_ready<S: 'static>(s: &mut S, lens: fn(&mut S) -> &mut U
         "shiv-rune-restart",
         move || {
             let _ = Command::new(&exe).spawn();
+            rune::shutdown_gpu();
             std::process::exit(0);
         },
         |_| {},

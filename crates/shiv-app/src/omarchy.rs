@@ -60,14 +60,30 @@ fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-/// Worker body: reads the active Omarchy `colors.toml` and metadata from disk.
+fn has_required_colors(kv: &BTreeMap<String, String>) -> bool {
+    let background_valid = kv
+        .get("background")
+        .is_some_and(|v| parse_hex_rgba(v).is_some());
+    let foreground_valid = kv
+        .get("foreground")
+        .and_then(|v| parse_hex_rgba(v))
+        .or_else(|| kv.get("bright_foreground").and_then(|v| parse_hex_rgba(v)))
+        .is_some();
+    background_valid && foreground_valid
+}
+
+/// Worker body: scans candidate theme directories in priority order for the first valid theme.
 #[must_use]
-pub fn read_raw_omarchy_theme() -> Option<RawOmarchyTheme> {
-    for dir in candidate_theme_dirs() {
+pub fn read_raw_omarchy_from_dirs(dirs: &[PathBuf]) -> Option<RawOmarchyTheme> {
+    for dir in dirs {
         let colors_path = dir.join("colors.toml");
         let Some(contents) = read_bounded_utf8(&colors_path, MAX_COLORS_BYTES) else {
             continue;
         };
+        let kv = parse_flat_kv(&contents);
+        if !has_required_colors(&kv) {
+            continue;
+        }
         let parent = dir.parent();
         let name = parent
             .and_then(|p| read_bounded_utf8(&p.join("theme.name"), MAX_META_BYTES))
@@ -77,16 +93,19 @@ pub fn read_raw_omarchy_theme() -> Option<RawOmarchyTheme> {
             .and_then(|p| read_bounded_utf8(&p.join("theme.generation"), MAX_META_BYTES))
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        let kv = parse_flat_kv(&contents);
-        if kv.contains_key("background") {
-            return Some(RawOmarchyTheme {
-                name,
-                generation,
-                kv,
-            });
-        }
+        return Some(RawOmarchyTheme {
+            name,
+            generation,
+            kv,
+        });
     }
     None
+}
+
+/// Worker body: reads the active Omarchy `colors.toml` and metadata from disk.
+#[must_use]
+pub fn read_raw_omarchy_theme() -> Option<RawOmarchyTheme> {
+    read_raw_omarchy_from_dirs(&candidate_theme_dirs())
 }
 
 fn strip_toml_comment(line: &str) -> &str {
@@ -135,7 +154,7 @@ pub fn parse_flat_kv(src: &str) -> BTreeMap<String, String> {
 #[must_use]
 pub fn parse_hex_rgba(raw: &str) -> Option<Rgba8> {
     let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
-    if hex.len() != 6 && hex.len() != 8 {
+    if !hex.is_ascii() || (hex.len() != 6 && hex.len() != 8) {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -190,5 +209,38 @@ empty = ""
         );
         assert_eq!(parse_hex_rgba("#zzz"), None);
         assert_eq!(parse_hex_rgba("#12345"), None);
+        assert_eq!(parse_hex_rgba("#1éabc"), None);
+        assert_eq!(parse_hex_rgba("é12345"), None);
+        assert_eq!(parse_hex_rgba("#123456é"), None);
+    }
+
+    #[test]
+    fn read_raw_omarchy_skips_incomplete_candidate_dirs() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let bad_dir = root.path().join("first/current/theme");
+        let good_parent = root.path().join("second/current");
+        let good_dir = good_parent.join("theme");
+        fs::create_dir_all(&bad_dir).expect("create bad dir");
+        fs::create_dir_all(&good_dir).expect("create good dir");
+
+        fs::write(
+            bad_dir.join("colors.toml"),
+            "background = \"#1a1b26\"\nforeground = \"#1éabc\"\n",
+        )
+        .expect("write bad colors");
+        fs::write(good_parent.join("theme.name"), "fallback\n").expect("write theme.name");
+        fs::write(
+            good_dir.join("colors.toml"),
+            "background = \"#1a1b26\"\nbright_foreground = \"#c0caf5\"\n",
+        )
+        .expect("write good colors");
+
+        let theme = read_raw_omarchy_from_dirs(&[bad_dir, good_dir])
+            .expect("falls back past incomplete candidate dir");
+        assert_eq!(theme.name.as_deref(), Some("fallback"));
+        assert_eq!(
+            theme.kv.get("bright_foreground").map(String::as_str),
+            Some("#c0caf5")
+        );
     }
 }

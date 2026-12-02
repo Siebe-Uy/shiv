@@ -13,12 +13,12 @@ const STATLOCKER_PNG: &[u8] = include_bytes!("../assets/trackers/statlocker.png"
 const DEADLOCK_API_PNG: &[u8] = include_bytes!("../assets/trackers/deadlock-api.png");
 
 fn decode_embedded_png(bytes: &[u8]) -> Pixels {
-    let px = Pixels::new();
     if let Ok(img) = image::load_from_memory(bytes) {
         let rgba = img.to_rgba8();
-        px.set(rgba.width(), rgba.height(), rgba.into_raw());
+        Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
+    } else {
+        Pixels::new()
     }
-    px
 }
 
 /// Decoded embedded 64x64 PNG favicon for `site` (cached once process-wide).
