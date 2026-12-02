@@ -741,10 +741,22 @@ pub fn restore_original(paths: &GamePaths) -> Result<bool, PerfError> {
     };
     let text = read_text(&path)?;
     let mut restored = read_text(backup)?;
-    if crate::health::mounts_addons(&text).unwrap_or(false)
-        && let Ok(Some(mounted)) = crate::mount::with_addons_mount(&restored)
-    {
-        restored = mounted;
+    let _ = parse_doc(backup, &restored)?;
+    let current_mounted =
+        crate::health::mounts_addons(&text).map_err(|err| PerfError::Unparsable {
+            path: path.clone(),
+            reason: err.to_string(),
+        })?;
+    if current_mounted {
+        if let Some(mounted) =
+            crate::mount::with_addons_mount(&restored).map_err(|err| PerfError::Unparsable {
+                path: backup.clone(),
+                reason: err.to_string(),
+            })?
+        {
+            restored = mounted;
+        }
+        let _ = parse_doc(backup, &restored)?;
     }
     if let Some(error) = edit_error(&path) {
         return Err(if error.kind() == io::ErrorKind::PermissionDenied {

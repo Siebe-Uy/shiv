@@ -95,6 +95,50 @@ fn is_registry_descriptor_url(url: &str) -> bool {
         .is_some_and(|last| last.eq_ignore_ascii_case("dmm-source.json"))
 }
 
+fn parse_file_uri(raw: &str) -> Option<String> {
+    let rest = after_scheme(raw, "file://")?;
+    let raw_path = if rest.starts_with('/') {
+        rest
+    } else if rest
+        .get(..10)
+        .is_some_and(|head| head.eq_ignore_ascii_case("localhost/"))
+    {
+        &rest["localhost".len()..]
+    } else {
+        return None;
+    };
+    let raw_path = raw_path.split(['?', '#']).next().unwrap_or(raw_path);
+    let mut bytes = Vec::with_capacity(raw_path.len());
+    let raw_bytes = raw_path.as_bytes();
+    let mut i = 0;
+    while i < raw_bytes.len() {
+        if raw_bytes[i] == b'%' {
+            let hi = char::from(*raw_bytes.get(i + 1)?).to_digit(16)?;
+            let lo = char::from(*raw_bytes.get(i + 2)?).to_digit(16)?;
+            bytes.push(u8::try_from((hi << 4) | lo).ok()?);
+            i += 3;
+        } else {
+            bytes.push(raw_bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(bytes).ok()?;
+    if decoded.chars().any(char::is_control) {
+        return None;
+    }
+    let d_bytes = decoded.as_bytes();
+    if d_bytes.len() >= 4
+        && d_bytes[0] == b'/'
+        && d_bytes[1].is_ascii_alphabetic()
+        && d_bytes[2] == b':'
+        && (d_bytes[3] == b'/' || d_bytes[3] == b'\\')
+    {
+        Some(decoded[1..].to_owned())
+    } else {
+        Some(decoded)
+    }
+}
+
 fn classify_local_mod_path(text: &str) -> Option<String> {
     let mut s = text.trim();
     if s.is_empty() || s.len() > MAX_CLIPBOARD_BYTES || s.chars().any(char::is_control) {
@@ -105,13 +149,8 @@ fn classify_local_mod_path(text: &str) -> Option<String> {
     {
         s = s[1..s.len() - 1].trim();
     }
-    let normalized = if let Some(rest) = after_scheme(s, "file://") {
-        if rest.starts_with('/') {
-            rest.to_owned()
-        } else {
-            let after_host = rest.strip_prefix("localhost/")?;
-            format!("/{after_host}")
-        }
+    let normalized = if after_scheme(s, "file://").is_some() {
+        parse_file_uri(s)?
     } else {
         s.to_owned()
     };
@@ -632,6 +671,24 @@ mod tests {
                 path: "/tmp/test.7z".into(),
             })
         );
+        assert_eq!(
+            classify_clipboard("file:///tmp/my%20mod.vpk"),
+            Some(ClipboardTarget::LocalModFile {
+                path: "/tmp/my mod.vpk".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("file://LOCALHOST/tmp/my%20mod.zip"),
+            Some(ClipboardTarget::LocalModFile {
+                path: "/tmp/my mod.zip".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("file:///C:/Users/Alice/my%20mod.vpk"),
+            Some(ClipboardTarget::LocalModFile {
+                path: "C:/Users/Alice/my mod.vpk".into(),
+            })
+        );
 
         let oversized = format!(
             "https://gamebanana.com/mods/{}",
@@ -648,6 +705,11 @@ mod tests {
             "grimoire:https://files.gamebanana.com/x.zip",
             "dlmm:https://evil.com/x,mod,1",
             "http://mods.example.org/files/haze.vpk",
+            "file://evil.example/tmp/mod.vpk",
+            "file:///tmp/mod%2.vpk",
+            "file:///tmp/mod%zz.vpk",
+            "file:///tmp/mod%00.vpk",
+            "file:///tmp/mod%0a.vpk",
             oversized.as_str(),
         ] {
             assert_eq!(
