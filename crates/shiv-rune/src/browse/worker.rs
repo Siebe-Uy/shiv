@@ -61,7 +61,7 @@ pub(crate) fn start_install<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    let Some(mod_dto) = read(s).bundle.mods.iter().find(|m| m.id == mod_id).cloned() else {
+    let Some(mod_dto) = read(s).find_mod(&mod_id).cloned() else {
         return;
     };
     if read(s).active_installs.contains_key(&mod_id) {

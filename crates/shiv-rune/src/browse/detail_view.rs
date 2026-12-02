@@ -59,7 +59,6 @@ pub(super) fn detail_view<S: 'static>(
             )
             .child(detail_tabs::tabs_panel(
                 &state.detail_tabs,
-                None,
                 p,
                 kit,
                 hooks.read_tabs,
@@ -100,7 +99,6 @@ pub(super) fn detail_view<S: 'static>(
         .child(row().w_full().gap(16.0).child(gallery_box).child(side_col))
         .child(detail_tabs::tabs_panel(
             &state.detail_tabs,
-            Some(m),
             p,
             kit,
             hooks.read_tabs,
@@ -210,7 +208,15 @@ fn detail_gallery<S: 'static>(
         .as_ref()
         .map_or((&[][..], 0), |d| (d.gallery.as_slice(), d.gallery_idx));
 
-    let active_url = urls.get(active_idx).cloned().or_else(|| thumb_url(m));
+    let active_url = urls
+        .get(active_idx)
+        .map(|s| std::borrow::Cow::Borrowed(s.as_str()))
+        .or_else(|| {
+            state
+                .find_thumb_url(&m.id)
+                .map(std::borrow::Cow::Borrowed)
+                .or_else(|| thumb_url(m).map(std::borrow::Cow::Owned))
+        });
     let mut main_img = el()
         .size(416.0, 234.0)
         .clip_rounded(radius::MD)
