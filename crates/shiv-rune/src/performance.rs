@@ -880,12 +880,16 @@ pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 }
 
 fn is_complock_or_builder_mod(m: &sidecar::InstalledMod) -> bool {
-    if m.sidecar
-        .as_ref()
-        .is_some_and(|sc| sc.mod_id.starts_with("complock-"))
-        || complock::is_enabled_mod(m)
-    {
-        return true;
+    if let Some(sc) = m.sidecar.as_ref() {
+        if sc.mod_id.starts_with("complock-") || complock::is_legacy_generated_id(&sc.mod_id) {
+            return true;
+        }
+        // Registry / GameBanana / catalog-managed mods keep their own ownership even if their VPK
+        // contains an older CompLock addoninfo.txt or web-builder signature.
+        if shiv_core::registry::split_mod_id(&sc.mod_id).is_some() || !sidecar::is_local(&sc.mod_id)
+        {
+            return false;
+        }
     }
     m.vpks
         .iter()
@@ -1817,5 +1821,46 @@ fn editor_controls<S: 'static>(
             choices
         }
         _ => editor_numeric_controls(name, meta, eff, state, p, kit, write),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_all_complock_skips_registry_and_gamebanana_owned_mods() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let addons = dir.path();
+        std::fs::write(addons.join("pak10_dir.vpk"), b"dummy").expect("write dummy");
+
+        let reg = sidecar::InstalledMod {
+            sidecar: Some(sidecar::Sidecar {
+                mod_id: "src-luxus-no_sound".into(),
+                name: "No Sound".into(),
+                version: Some("1".into()),
+                version_label: None,
+                thumbnail_url: None,
+                vpks: vec!["pak10_dir.vpk".into()],
+                nsfw: None,
+                hero: None,
+                category: None,
+                notes: None,
+                source: None,
+                stamps: None,
+                unverified: None,
+            }),
+            vpks: Vec::new(),
+        };
+        assert!(!is_complock_or_builder_mod(&reg));
+
+        let complock = sidecar::InstalledMod {
+            sidecar: Some(sidecar::Sidecar {
+                mod_id: "complock-hud".into(),
+                ..reg.sidecar.clone().expect("sidecar")
+            }),
+            vpks: Vec::new(),
+        };
+        assert!(is_complock_or_builder_mod(&complock));
     }
 }

@@ -24,7 +24,7 @@ use shiv_core::install::{
     Inspected, InstallGuard, UpdateMatch, find_update_target, inspect, install_local_with_cancel,
     replace_local_with, uninstall_with,
 };
-use shiv_core::registry::{AddedSource, Registry};
+use shiv_core::registry::{AddedSource, Registry, split_mod_id};
 use shiv_core::reset::{Backup, latest_backup, restore_previous};
 use shiv_core::sidecar::{self, InstalledMod, Move};
 use shiv_repair::{OverlayState, overlay_state};
@@ -457,10 +457,14 @@ fn build_row_item(
     );
     let cat_match = sc.and_then(|s| catalog.iter().find(|c| c.id == s.mod_id));
     let (source_kind, source_label) = classify_source(sc, reg_sources, is_complock_vpk);
-    let published = complock_title
-        .as_deref()
-        .filter(|_| matches!(pack.published(&id), Published::Unknown))
-        .map_or_else(|| pack.published(&id), |t| pack.published_for_title(t));
+    let published = published_for_mod(
+        &id,
+        sc,
+        cat_match,
+        complock_title.as_deref(),
+        builder_pak.is_some(),
+        pack,
+    );
     let drift_state = drift::state(
         drift::files_untouched(m),
         sc.and_then(|s| s.version.as_deref()),
@@ -517,6 +521,33 @@ fn build_row_item(
     }
 }
 
+fn published_for_mod(
+    id: &str,
+    sc: Option<&sidecar::Sidecar>,
+    cat_match: Option<&ModDto>,
+    complock_title: Option<&str>,
+    is_builder: bool,
+    pack: &PackLoad,
+) -> Published {
+    if complock::is_legacy_generated_id(id) {
+        return Published::Unknown;
+    }
+    if id.starts_with(complock::MOD_PREFIX) {
+        return pack.published(id);
+    }
+    if split_mod_id(id).is_some() {
+        return cat_match
+            .and_then(ModDto::version)
+            .map_or(Published::Unknown, |ver| {
+                Published::Current(std::iter::once(ver.to_owned()).collect())
+            });
+    }
+    if sc.is_some_and(|s| !sidecar::is_local(&s.mod_id)) || is_builder {
+        return Published::Unknown;
+    }
+    complock_title.map_or(Published::Unknown, |t| pack.published_for_title(t))
+}
+
 fn classify_source(
     sc: Option<&sidecar::Sidecar>,
     reg_sources: &[AddedSource],
@@ -529,20 +560,22 @@ fn classify_source(
             (SourceKind::Manual, "Manual".into())
         };
     };
-    if s.mod_id.starts_with(complock::MOD_PREFIX)
-        || complock::is_legacy_generated_id(&s.mod_id)
-        || is_complock_vpk
-    {
+    if s.mod_id.starts_with(complock::MOD_PREFIX) || complock::is_legacy_generated_id(&s.mod_id) {
         return (SourceKind::CompLock, "CompLock".into());
     }
-    if s.mod_id.starts_with("local-") {
-        return (SourceKind::Manual, "Manual".into());
+    if let Some((source_id, _)) = split_mod_id(&s.mod_id) {
+        let label = reg_sources
+            .iter()
+            .find(|src| src.source_id == source_id)
+            .map_or(source_id, |src| src.name.clone());
+        return (SourceKind::Registry, label);
     }
-    for src in reg_sources {
-        let prefix = format!("src-{}-", src.source_id);
-        if s.mod_id.starts_with(&prefix) {
-            return (SourceKind::Registry, src.name.clone());
-        }
+    if sidecar::is_local(&s.mod_id) {
+        return if is_complock_vpk {
+            (SourceKind::CompLock, "CompLock".into())
+        } else {
+            (SourceKind::Manual, "Manual".into())
+        };
     }
     (SourceKind::GameBanana, "GameBanana".into())
 }
@@ -2187,4 +2220,126 @@ fn restore_dialog<S: 'static>(modal: &RestoreModal, p: &Palette, kit: &Kit, hook
         card,
         Some(Box::new(move |s: &mut S| write(s).restore_modal = None)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_vpk_v1(entries: &[(&str, &str, &str, &[u8])]) -> Vec<u8> {
+        let mut tree = Vec::new();
+        let mut blobs = Vec::new();
+        for (ext, dir, name, data) in entries {
+            tree.extend_from_slice(ext.as_bytes());
+            tree.push(0);
+            tree.extend_from_slice(dir.as_bytes());
+            tree.push(0);
+            tree.extend_from_slice(name.as_bytes());
+            tree.push(0);
+            tree.extend_from_slice(&complock::crc32(data).to_le_bytes());
+            tree.extend_from_slice(&0u16.to_le_bytes());
+            tree.extend_from_slice(&0x7fffu16.to_le_bytes());
+            let off = u32::try_from(blobs.len()).expect("test blob offset");
+            let len = u32::try_from(data.len()).expect("test blob length");
+            tree.extend_from_slice(&off.to_le_bytes());
+            tree.extend_from_slice(&len.to_le_bytes());
+            tree.extend_from_slice(&0xffffu16.to_le_bytes());
+            blobs.extend_from_slice(data);
+            tree.push(0);
+            tree.push(0);
+        }
+        tree.push(0);
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x55aa_1234u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        let tree_len = u32::try_from(tree.len()).expect("test tree len");
+        out.extend_from_slice(&tree_len.to_le_bytes());
+        out.extend_from_slice(&tree);
+        out.extend_from_slice(&blobs);
+        out
+    }
+
+    fn dummy_sidecar(addons: &Path, mod_id: &str, name: &str, vpk_name: &str) -> sidecar::Sidecar {
+        let vpk_path = addons.join(vpk_name);
+        let stamp = sidecar::Stamp::of_files([vpk_path.as_path()]).expect("stamp vpk");
+        sidecar::Sidecar {
+            mod_id: mod_id.into(),
+            name: name.into(),
+            version: Some("rev-1".into()),
+            version_label: Some("1.0".into()),
+            thumbnail_url: None,
+            vpks: vec![vpk_name.into()],
+            nsfw: None,
+            hero: None,
+            category: None,
+            notes: None,
+            source: None,
+            stamps: Some(vec![stamp]),
+            unverified: None,
+        }
+    }
+
+    #[test]
+    fn custom_registry_and_catalog_mods_with_complock_addoninfo_keep_their_source_and_are_not_retired()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let addons = dir.path();
+        let retired_addoninfo = b"\"AddonInfo\"\n{\n\t\"addontitle\"\t\"No Sound - jcStani\"\n\t\"addonauthor\"\t\"jcStani\"\n}\n";
+        let vpk_bytes = test_vpk_v1(&[("txt", " ", "addoninfo", retired_addoninfo)]);
+
+        let reg_src = AddedSource {
+            descriptor_url: "https://mods.example.com/dmm-source.json".into(),
+            origin: "https://mods.example.com".into(),
+            source_id: "luxus-packs".into(),
+            name: "Luxus Registry".into(),
+            api_origins: vec!["https://mods.example.com".into()],
+            download_origins: vec!["https://mods.example.com".into()],
+            enabled: true,
+        };
+        let reg_mod_id = reg_src.mod_id_of("no-sound");
+        std::fs::write(addons.join("pak10_dir.vpk"), &vpk_bytes).expect("write reg vpk");
+        sidecar::write(
+            addons,
+            &dummy_sidecar(addons, &reg_mod_id, "No Sound", "pak10_dir.vpk"),
+        )
+        .expect("write reg sidecar");
+
+        std::fs::write(addons.join("pak11_dir.vpk"), &vpk_bytes).expect("write gb vpk");
+        sidecar::write(
+            addons,
+            &dummy_sidecar(addons, "gb-9999", "Thicker Outlines", "pak11_dir.vpk"),
+        )
+        .expect("write gb sidecar");
+
+        std::fs::write(addons.join("pak12_dir.vpk"), &vpk_bytes).expect("write unmanaged vpk");
+
+        let grouped = sidecar::group(addons);
+        let pack = complock::baked_pack();
+        let sources = [reg_src];
+
+        let reg_mod = grouped
+            .iter()
+            .find(|m| m.sidecar.as_ref().is_some_and(|s| s.mod_id == reg_mod_id))
+            .expect("registry mod grouped");
+        let reg_row = build_row_item(reg_mod, 0, addons, &[], &sources, &pack);
+        assert_eq!(reg_row.source_kind, SourceKind::Registry);
+        assert_eq!(reg_row.source_label, "Luxus Registry");
+        assert_eq!(reg_row.drift, Drift::Pristine);
+
+        let gb_mod = grouped
+            .iter()
+            .find(|m| m.sidecar.as_ref().is_some_and(|s| s.mod_id == "gb-9999"))
+            .expect("gb mod grouped");
+        let gb_row = build_row_item(gb_mod, 1, addons, &[], &sources, &pack);
+        assert_eq!(gb_row.source_kind, SourceKind::GameBanana);
+        assert_eq!(gb_row.drift, Drift::Pristine);
+
+        let manual_mod = grouped
+            .iter()
+            .find(|m| m.sidecar.is_none())
+            .expect("unmanaged mod grouped");
+        let manual_row = build_row_item(manual_mod, 2, addons, &[], &sources, &pack);
+        assert_eq!(manual_row.source_kind, SourceKind::CompLock);
+        assert_eq!(manual_row.drift, Drift::Retired);
+    }
 }
