@@ -17,6 +17,7 @@ dev-probe = []
 
 [dependencies]
 shiv-api = { path = "../shiv-api" }
+shiv-app = { path = "../shiv-app" }
 shiv-core = { path = "../shiv-core" }
 shiv-repair = { path = "../shiv-repair" }
 # Software renderer only (docs/toolkit.md): no GPU stack is linked, so the
@@ -32,8 +33,6 @@ slint = { version = "1.18.1", default-features = false, features = [
     "unstable-fontique-011",
     "renderer-software",
 ] }
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
-ureq = { version = "3.5.1", default-features = false, features = ["rustls"] }
 tempfile = "3.27.0"
 # System file dialog for installing a mod from a local file. Pinned to the
 # audited Linux backends (rfd's default): the freedesktop portal plus the
@@ -70,6 +69,8 @@ slint-build = "1.18.1"
 winresource = "0.1"
 
 [dev-dependencies]
+shiv-app = { path = "../shiv-app", features = ["test-support"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # Headless Slint platform for driving the UI in tests (same version as slint).
 i-slint-backend-testing = { version = "=1.18.1", default-features = false, features = ["renderer-software"] }
 tiny_http = "0.12.0"

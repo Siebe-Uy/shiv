@@ -21,6 +21,7 @@ use slint::{
     VecModel, Weak,
 };
 
+use crate::thumbs::{small_variant, thumb_url};
 use crate::{
     App, BrowseState, DownloadRow, GalleryThumb, HeroOption, ImageState, InstallState, LoadState,
     ModDetail, ModRow, Screen,
@@ -44,7 +45,6 @@ const THUMB_QUEUE: usize = 48;
 /// Blurred NSFW thumbnails kept (about 32 KB each).
 const OBSCURED_KEEP: usize = 128;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
-const GAMEBANANA_SS: &str = "https://images.gamebanana.com/img/ss/mods/";
 /// Gallery images are decoded to fit this box (aspect kept).
 pub(crate) const GALLERY_BOX: (u32, u32) = (960, 540);
 /// Decoded gallery images kept while a detail page is open: the image shown
@@ -84,35 +84,7 @@ fn with_browse(f: impl FnOnce(&Rc<Browse>)) {
     }
 }
 
-/// `1234567` -> `1,234,567`.
-pub(crate) fn fmt_count(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "one decimal of megabytes cannot distinguish past 2^53 bytes"
-)]
-pub(crate) fn fmt_mb(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
-}
-
-/// A download's size for the file picker; the API reports 0 when unknown.
-pub(crate) fn fmt_size(bytes: Option<u64>) -> String {
-    match bytes {
-        None | Some(0) => "Size unknown".into(),
-        Some(b) if b < 1_000_000 => format!("{} KB", b.div_ceil(1000)),
-        Some(b) => fmt_mb(b),
-    }
-}
+pub(crate) use shiv_app::format::{fmt_count, fmt_mb, fmt_size};
 
 /// Rows for the download picker; a file without a name shows its URL's last segment.
 fn download_rows(files: &[DownloadFile]) -> Vec<DownloadRow> {
@@ -197,30 +169,6 @@ pub(crate) fn now_epoch() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
-/// Thumbnail URL for a mod. `GameBanana` screenshots are rewritten to their
-/// 530 px variant, which is a fraction of the full image's size.
-fn thumb_url(m: &ModDto) -> Option<String> {
-    let raw = m
-        .thumbnail_url
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| m.images.first().map(String::as_str))
-        .filter(|s| !s.is_empty())?;
-    Some(small_variant(raw))
-}
-
-/// The 530 px variant of a `GameBanana` screenshot; other URLs unchanged.
-fn small_variant(raw: &str) -> String {
-    if let Some(file) = raw.strip_prefix(GAMEBANANA_SS)
-        && !file.is_empty()
-        && !file.contains('/')
-        && !file.contains("-90_")
-    {
-        return format!("{GAMEBANANA_SS}530-90_{file}");
-    }
-    raw.to_owned()
 }
 
 /// One gallery image: the full picture for the large view and the small

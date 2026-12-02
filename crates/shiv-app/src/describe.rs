@@ -37,6 +37,7 @@ const BBCODE: [&str; 17] = [
 
 /// Plain text for a description: never contains markup, at most
 /// [`MAX_CHARS`] characters (plus an ellipsis when cut).
+#[must_use]
 pub fn to_plain_text(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     let html = looks_like_html(raw);

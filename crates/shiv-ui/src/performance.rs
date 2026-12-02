@@ -1834,7 +1834,7 @@ impl Perf {
         if !self.on_screen.get() {
             return;
         }
-        PackStore::refresh_if_due(&self.weak, &self.deps.pack);
+        crate::pack_store::refresh_if_due(&self.weak, &self.deps.pack);
     }
 
     fn pack_updated(&self) {

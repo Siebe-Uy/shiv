@@ -15,7 +15,8 @@ project-specific rules and gates below.
 
 | Crate | Tier / Standard | Responsibility |
 |---|---|---|
-| `shiv-ui` | **First-Party** (`#![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]`) | Slint shell (`ui/*.slint`) + non-blocking async controllers (`src/*.rs`) + thumbnail pipeline |
+| `shiv-ui` | **First-Party** (`#![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]`) | Slint shell (`ui/*.slint`) + non-blocking async controllers (`src/*.rs`) + Slint pixel/pack adapters |
+| `shiv-app` | **First-Party** (same strict lints + worker guards) | UI-agnostic app logic: CLI, logging, formatting, descriptions, link classification, source filter, `PackStore`, worker runtime, game locator, zero-copy generic `thumbs` |
 | `shiv-core` | **First-Party** (same strict lints + trust boundaries) | Game discovery, VPK install (`InstallGuard`/`InstallPermit`), pak slots (`pak_slot`), sidecars, profiles, CompLock, repair overlays, settings, Steam accounts, interchange |
 | `shiv-api` | **First-Party** (same strict lints + TLS/redirect/size bounds) | Deadlock Mods catalog + query filtering, GameBanana, native `dmm-source` registries, `ureq` download helpers |
 | `shiv-repair` | **First-Party wrapper + upstream-synced port** (`#![deny(clippy::unwrap_used, clippy::expect_used)]`, `CacheScope` idle-released caches) | Shiv-owned: `lib.rs`, `api.rs`, `gameinfo.rs`, `repair_backup.rs`; upstream-synced (`docs/upstream.json`): `mod_health.rs`, `vdata_history.rs`, `localization_overlay/` (minimize gratuitous diffs here) |
@@ -37,8 +38,8 @@ Pick one issue or one coherent concern per PR, with its own proof.
 |---|---|
 | New pak numbers come from `pak_slot::occupied` / `pak_slot::free_slots`, never from files alone | Private `file_pak_numbers` in `pak_slot.rs` + `scripts/check_pak_occupancy.py` (`cargo test -p shiv-core --test pak_occupancy`) |
 | Every pak rename or slot allocation takes `InstallPermit`, minted only by `InstallGuard`; `addons::next_pak` is `pub(crate)` | Type system + `const fn` signature pins & compile-fail check in `crates/shiv-core/tests/install_permit.rs` |
-| No blocking I/O or `Worker body` helper calls on the Slint event loop; workers never touch `thread_local!` handles and park on `Condvar` instead of polling | `crates/shiv-ui/tests/guards.rs` |
-| No `unwrap`/`expect` in production code of `shiv-core`, `shiv-api`, `shiv-repair`, `shiv-ui` | `#![deny(clippy::unwrap_used, clippy::expect_used)]` at each crate root |
+| No blocking I/O or `Worker body` helper calls on the Slint event loop; workers never touch `thread_local!` handles and park on `Condvar` instead of polling | `crates/shiv-ui/tests/guards.rs` & `crates/shiv-app/tests/guards.rs` |
+| No `unwrap`/`expect` in production code of `shiv-core`, `shiv-api`, `shiv-repair`, `shiv-app`, `shiv-ui` | `#![deny(clippy::unwrap_used, clippy::expect_used)]` at each crate root |
 | First-party crates stay clean under Clippy's pedantic group | `#![deny(clippy::pedantic)]` + `clippy.toml` (`doc-valid-idents`) |
 | CI bench diffs fail closed on empty/missing logs or >25% significant regressions | `.github/workflows/perf.yml` + `scripts/bench_diff_summary.py` |
 | Release dependency budget forbids heavy codecs (`symphonia`, `intel_tex_2`, `bcdec_rs`, `meshopt`, `zstd-sys`, `texture2ddecoder`, extra `image` features) | `scripts/check_dep_budget.py` in `.github/workflows/ci.yml` |

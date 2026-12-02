@@ -79,7 +79,6 @@ const MODULES_UNDER_GUARD: &[&str] = &[
     "profiles",
     "repair",
     "settings",
-    "source_filter",
     "sources",
     "thumbs",
     "updater",
@@ -87,25 +86,7 @@ const MODULES_UNDER_GUARD: &[&str] = &[
 
 /// main.rs modules the guards do not read, each with the reason that is
 /// sound: recorded here rather than silently skipped.
-const MODULES_OUTSIDE_THE_GUARDS: &[(&str, &str)] = &[
-    (
-        "cli",
-        "pure argument parsing; main prints its answer before the event loop exists",
-    ),
-    (
-        "describe",
-        "pure view-model text; it performs no I/O of any kind",
-    ),
-    (
-        "link_target",
-        "pure pasted-link classification; it performs no I/O of any kind",
-    ),
-    (
-        "log",
-        "the cfg(windows) diagnostics appender: a Mutex-guarded bounded \
-         write, a deliberate exception",
-    ),
-];
+const MODULES_OUTSIDE_THE_GUARDS: &[(&str, &str)] = &[];
 
 #[derive(Debug, PartialEq)]
 struct Finding {

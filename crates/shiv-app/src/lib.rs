@@ -1,0 +1,18 @@
+//! Toolkit-agnostic application logic shared across Shiv frontends.
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
+#![cfg_attr(
+    test,
+    allow(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)
+)]
+
+pub mod cli;
+pub mod describe;
+pub mod format;
+pub mod game_locator;
+pub mod link_target;
+pub mod log;
+pub mod pack_store;
+pub mod runtime;
+pub mod source_filter;
+pub mod thumbs;

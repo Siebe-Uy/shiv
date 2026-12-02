@@ -4378,6 +4378,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "shiv-app"
+version = "0.12.0"
+dependencies = [
+ "image",
+ "libc",
+ "shiv-api",
+ "shiv-core",
+ "tempfile",
+ "tiny_http",
+ "ureq",
+]
+
+[[package]]
 name = "shiv-core"
 version = "0.1.0"
 dependencies = [
@@ -4430,13 +4443,13 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "shiv-api",
+ "shiv-app",
  "shiv-core",
  "shiv-repair",
  "slint",
  "slint-build",
  "tempfile",
  "tiny_http",
- "ureq",
  "vpkmanager",
  "wayland-backend",
  "wayland-client",

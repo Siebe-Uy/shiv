@@ -1,0 +1,324 @@
+//! Shared live CompLock pack store.
+//!
+//! Holds the active `complock::PackLoad` and the latest known released Shiv
+//! tag, refreshed in the background on startup and periodically thereafter.
+//! Controllers snapshot `current()` instead of keeping independent copies.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Instant;
+
+use shiv_core::complock;
+
+use crate::runtime::spawn_worker;
+
+/// Fetches an artifact text file (`meta.json` or `pack-data.json`) by URL.
+pub type PackFetch = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+/// Shared CompLock pack and release state read by UI controllers.
+pub struct PackStore {
+    pack: RwLock<Arc<complock::PackLoad>>,
+    latest_release: RwLock<Option<String>>,
+    fetch: Option<PackFetch>,
+    cache_dir: Option<PathBuf>,
+    fetched_at: Mutex<Option<Instant>>,
+    busy: AtomicBool,
+}
+
+impl PackStore {
+    /// Production store backed by pinned GitHub release assets and the user
+    /// cache directory; offline and baked-only under tests or `test-support`.
+    #[must_use]
+    pub fn system(app_version: &str) -> Self {
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            let user_agent = format!("shiv/{app_version}");
+            Self::new(
+                Arc::new(move |url| fetch_artifact(url, &user_agent)),
+                complock::pack_cache_dir(),
+            )
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let _ = app_version;
+            Self::baked()
+        }
+    }
+
+    /// Store using `fetch` and `cache_dir`, seeded immediately with
+    /// [`complock::baked_pack`].
+    #[must_use]
+    pub fn new(fetch: PackFetch, cache_dir: Option<PathBuf>) -> Self {
+        Self {
+            pack: RwLock::new(Arc::new(complock::baked_pack())),
+            latest_release: RwLock::new(None),
+            fetch: Some(fetch),
+            cache_dir,
+            fetched_at: Mutex::new(None),
+            busy: AtomicBool::new(false),
+        }
+    }
+
+    /// Offline store pinned to [`complock::baked_pack`].
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn baked() -> Self {
+        Self::fixed(complock::baked_pack())
+    }
+
+    /// Offline store pinned to `pack`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn fixed(pack: complock::PackLoad) -> Self {
+        Self {
+            pack: RwLock::new(Arc::new(pack)),
+            latest_release: RwLock::new(None),
+            fetch: None,
+            cache_dir: None,
+            fetched_at: Mutex::new(None),
+            busy: AtomicBool::new(false),
+        }
+    }
+
+    /// Snapshot of the currently active CompLock pack.
+    #[must_use]
+    pub fn current(&self) -> Arc<complock::PackLoad> {
+        self.pack
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether a background artifact fetch is currently in flight.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::Acquire)
+    }
+
+    /// Latest known published Shiv release tag (e.g. `v0.7.0`), if checked.
+    #[must_use]
+    pub fn latest_release(&self) -> Option<String> {
+        self.latest_release
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Record the latest published Shiv release tag observed by the updater.
+    pub fn set_latest_release(&self, tag: Option<String>) {
+        *self
+            .latest_release
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = tag;
+    }
+
+    /// Whether `pack` requires prompting the user to update Shiv given the
+    /// latest known release.
+    #[must_use]
+    pub fn needs_update(&self, pack: &complock::PackLoad) -> bool {
+        let latest = self.latest_release();
+        pack_needs_update(pack, latest.as_deref())
+    }
+
+    /// Refresh from the published artifact if [`complock::PACK_REFRESH`] has
+    /// elapsed since the last live check, invoking `on_updated` on completion.
+    pub fn refresh_if_due(store: &Arc<Self>, on_updated: impl FnOnce() + Send + 'static) {
+        let last = *store
+            .fetched_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if complock::pack_refresh_due(last, Instant::now()) {
+            Self::refresh(store, on_updated);
+        }
+    }
+
+    /// Start a background artifact refresh unless offline or already running,
+    /// invoking `on_updated` after storing a loaded pack.
+    pub fn refresh(store: &Arc<Self>, on_updated: impl FnOnce() + Send + 'static) {
+        let Some(fetch) = store.fetch.clone() else {
+            return;
+        };
+        if store.busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let cache = store.cache_dir.clone();
+        let store_done = store.clone();
+        let started = spawn_worker(
+            "shiv-complock-pack",
+            move || complock::load_pack(|url| fetch(url), cache.as_deref()),
+            move |result| {
+                if let Ok(load) = result {
+                    if load.origin() == complock::PackOrigin::Live
+                        || load.waiting()
+                        || load.too_old()
+                    {
+                        *store_done
+                            .fetched_at
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+                    }
+                    *store_done
+                        .pack
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner) = Arc::new(load);
+                    store_done.busy.store(false, Ordering::Release);
+                    on_updated();
+                } else {
+                    store_done.busy.store(false, Ordering::Release);
+                }
+            },
+        );
+        if !started {
+            store.busy.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Whether `pack` should prompt [`complock::UPDATE_NEEDED`] given `latest_release`.
+#[must_use]
+pub fn pack_needs_update(pack: &complock::PackLoad, latest_release: Option<&str>) -> bool {
+    pack.needs_update(|min| latest_release.is_some_and(|tag| shiv_api::tag_is_at_least(tag, min)))
+}
+
+/// Fetch a CompLock artifact file with a per-file size cap (invoked only
+/// from [`PackStore::refresh`] worker threads).
+#[cfg(not(any(test, feature = "test-support")))]
+fn fetch_artifact(url: &str, user_agent: &str) -> Result<String, String> {
+    let limit = if url == complock::ARTIFACT_META_URL {
+        complock::MAX_META_BYTES
+    } else {
+        complock::MAX_PACK_BYTES
+    };
+    let cap = u64::try_from(limit).unwrap_or(u64::MAX);
+    shiv_api::release_asset_text(url, user_agent, cap).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn live_meta_and_pack() -> (String, String) {
+        let pack_json = r#"{"game":"6860","gameinfo":"GameInfo { ConVars { fps_max \"1\" } }","files":{"soundcap":{"parts":[{"name":"pak10_dir.vpk","size":100,"crc":123456789,"csize":50,"url":["/dl/pack/soundcap-new.z"]}]}},"base":[],"option":[{"id":"soundcap","group":"perf","title":"Sound cap","pak":"soundcap","updated":{"date":"2026-12-01"}}]}"#.to_owned();
+        let meta_json = format!(
+            r#"{{"schema":{},"model":{},"requires_shiv":null,"game":"6860","fetched":"2026-12-01","source":"https://deadlockconfig.com/","source_sha256":"96a3daca089a305fc2fd57be42acd89e7e18937971783fa1113d310c47f3f9e4"}}"#,
+            complock::ARTIFACT_SCHEMA,
+            complock::MODEL_LEVEL,
+        );
+        (meta_json, pack_json)
+    }
+
+    #[test]
+    fn live_refresh_updates_pack_and_notifies_callback() {
+        let (meta_json, pack_json) = live_meta_and_pack();
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(PackStore::new(
+            Arc::new(move |url| {
+                if url == complock::ARTIFACT_META_URL {
+                    Ok(meta_json.clone())
+                } else if url == complock::ARTIFACT_PACK_URL {
+                    Ok(pack_json.clone())
+                } else {
+                    Err(format!("unexpected {url}"))
+                }
+            }),
+            Some(temp.path().to_path_buf()),
+        ));
+
+        let (tx, rx) = mpsc::channel();
+        PackStore::refresh(&store, move || {
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!store.is_busy());
+        assert_eq!(store.current().origin(), complock::PackOrigin::Live);
+    }
+
+    #[test]
+    fn failed_fetch_falls_back_to_cache_or_baked_without_hanging() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(PackStore::new(
+            Arc::new(|_| Err("network down".into())),
+            Some(temp.path().to_path_buf()),
+        ));
+        let (tx, rx) = mpsc::channel();
+        PackStore::refresh(&store, move || {
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!store.is_busy());
+        assert_eq!(store.current().origin(), complock::PackOrigin::Baked);
+    }
+
+    #[test]
+    fn concurrent_refresh_while_busy_is_deduplicated() {
+        let (meta_json, pack_json) = live_meta_and_pack();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let calls_in = calls.clone();
+
+        let store = Arc::new(PackStore::new(
+            Arc::new(move |url| {
+                calls_in.fetch_add(1, Ordering::SeqCst);
+                if url == complock::ARTIFACT_META_URL {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.lock().unwrap().recv();
+                    Ok(meta_json.clone())
+                } else {
+                    Ok(pack_json.clone())
+                }
+            }),
+            None,
+        ));
+
+        let (done_tx, done_rx) = mpsc::channel();
+        PackStore::refresh(&store, move || {
+            let _ = done_tx.send(());
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(store.is_busy());
+
+        // Second refresh while busy must be ignored cleanly.
+        let second_called = Arc::new(AtomicBool::new(false));
+        let second_flag = second_called.clone();
+        PackStore::refresh(&store, move || {
+            second_flag.store(true, Ordering::SeqCst);
+        });
+
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!store.is_busy());
+        assert!(!second_called.load(Ordering::SeqCst));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn pack_needs_update_checks_release_tag_against_app_min() {
+        let meta = format!(
+            r#"{{"schema":{},"model":{},"requires_shiv":"99.0.0","game":"6860","fetched":"2026-12-02","source_sha256":"{}"}}"#,
+            complock::ARTIFACT_SCHEMA,
+            complock::MODEL_LEVEL + 1,
+            "a".repeat(64),
+        );
+        let load = complock::load_pack(
+            |url| {
+                if url == complock::ARTIFACT_META_URL {
+                    Ok(meta.clone())
+                } else {
+                    Err("unexpected".into())
+                }
+            },
+            None,
+        );
+        assert!(load.waiting());
+        assert!(!pack_needs_update(&load, None));
+        assert!(!pack_needs_update(&load, Some("v98.9.9")));
+        assert!(pack_needs_update(&load, Some("v99.0.0")));
+    }
+}

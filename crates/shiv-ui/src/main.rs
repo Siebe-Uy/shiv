@@ -20,14 +20,14 @@ mod generated {
 }
 pub use generated::*;
 
-use shiv_core::game::{self, GameError, GamePaths};
+use shiv_core::game;
+#[cfg(test)]
+use shiv_core::game::GamePaths;
 
 mod browse;
-mod cli;
 mod clipboard;
 mod conflict;
 mod crosshair;
-mod describe;
 mod detail_tabs;
 mod dnd;
 mod downloads;
@@ -35,229 +35,24 @@ mod downloads;
 mod frame_probe;
 mod installed;
 mod launch;
-mod link_target;
-mod log;
 mod pack_store;
 mod performance;
 mod profiles;
 mod repair;
 mod settings;
-mod source_filter;
 mod sources;
 mod thumbs;
 mod updater;
 
+pub(crate) use shiv_app::game_locator::{game_running_here, locate_game, set_game_root_override};
+pub(crate) use shiv_app::runtime::{
+    SerialWriter, open_system_folder, open_system_link, release_freed_memory, spawn_open_link,
+    spawn_worker, tune_allocator,
+};
+pub(crate) use shiv_app::{cli, describe, link_target, log, source_filter};
+
 /// The API serves its routes under `/api` (`/api/v2/mods`, ...).
 pub(crate) const DEFAULT_API_URL: &str = "https://api.deadlockmods.app/api";
-
-static GAME_ROOT_OVERRIDE: std::sync::OnceLock<std::sync::RwLock<Option<std::path::PathBuf>>> =
-    std::sync::OnceLock::new();
-
-fn game_root_slot() -> &'static std::sync::RwLock<Option<std::path::PathBuf>> {
-    GAME_ROOT_OVERRIDE.get_or_init(|| std::sync::RwLock::new(None))
-}
-
-static GAME_LOCATE_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<Option<(std::time::Instant, GamePaths)>>,
-> = std::sync::OnceLock::new();
-
-pub(crate) fn set_game_root_override(root: Option<std::path::PathBuf>) {
-    if let Ok(mut guard) = game_root_slot().write() {
-        *guard = root;
-    }
-    if let Ok(mut cache) = GAME_LOCATE_CACHE
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-    {
-        *cache = None;
-    }
-}
-
-/// Worker body: where Deadlock lives. In debug builds, `SHIV_GAME_ROOT`
-/// (the `Deadlock` folder) overrides everything for testing against a
-/// throwaway install. Otherwise an explicit Settings path override wins when
-/// set, falling back to Steam auto-detection.
-pub(crate) fn locate_game() -> Result<GamePaths, GameError> {
-    const LOCATE_TTL: std::time::Duration = std::time::Duration::from_secs(3);
-
-    #[cfg(debug_assertions)]
-    if let Some(root) = std::env::var_os("SHIV_GAME_ROOT").filter(|v| !v.is_empty()) {
-        return Ok(GamePaths::from_root(root.into()));
-    }
-    if let Ok(guard) = game_root_slot().read()
-        && let Some(root) = guard.as_ref()
-    {
-        return Ok(GamePaths::from_root(root.clone()));
-    }
-    let slot = GAME_LOCATE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
-    if let Ok(guard) = slot.lock()
-        && let Some((at, paths)) = guard.as_ref()
-        && at.elapsed() < LOCATE_TTL
-    {
-        return Ok(paths.clone());
-    }
-    let located = game::locate()?;
-    if let Ok(mut guard) = slot.lock() {
-        *guard = Some((std::time::Instant::now(), located.clone()));
-    }
-    Ok(located)
-}
-
-/// Worker body: whether the located Deadlock install is currently running,
-/// reusing the cached [`locate_game`] lookup and honoring overrides.
-pub(crate) fn game_running_here() -> bool {
-    locate_game().is_ok_and(|paths| game::running_at(&paths.root))
-}
-
-/// glibc otherwise raises its mmap and trim thresholds as large blocks are
-/// freed (up to 32 and 64 MiB), after which worker threads' freed memory (a
-/// repair check, decoded images) stays resident and `malloc_trim` cannot
-/// release a thread arena's top. A 64 KiB threshold returns every decoded
-/// thumbnail (`240x135x4 = 129,600` bytes) directly to the OS on free.
-fn tune_allocator() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: mallopt only changes allocator tuning; it is called before any
-    // other thread exists.
-    unsafe {
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 64 * 1024);
-        libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
-    }
-}
-
-/// Return freed heap pages to the OS (glibc only keeps them otherwise).
-pub(crate) fn release_freed_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: malloc_trim only releases free memory held by the allocator;
-    // it takes no pointers and is safe to call from any thread.
-    unsafe {
-        libc::malloc_trim(0);
-    }
-}
-
-/// Run `work` on a named worker thread and pass its result to `done`, also on
-/// that thread (it posts back to the event loop). A panic in `work` reaches
-/// `done` as `Err` with a readable message, so every caller clears its busy
-/// flag or in-flight marker and shows an error instead of hanging (release
-/// builds unwind). Returns false when the thread could not be started; `done`
-/// is then not called.
-pub(crate) fn spawn_worker<T: Send + 'static>(
-    name: &str,
-    work: impl FnOnce() -> T + Send + 'static,
-    done: impl FnOnce(Result<T, String>) + Send + 'static,
-) -> bool {
-    std::thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .map_err(|payload| panic_text(payload.as_ref()));
-            done(result);
-        })
-        .is_ok()
-}
-
-/// The message for a worker that panicked.
-pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    let detail = payload
-        .downcast_ref::<&str>()
-        .map(|s| (*s).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "unknown cause".to_owned());
-    format!(
-        "Shiv hit an internal error and stopped this task ({detail}). Try again; if it keeps happening, please report it."
-    )
-}
-
-/// Serializes background disk writes by generation so older queued writes
-/// skip cleanly and never overwrite a newer state snapshot.
-pub(crate) struct SerialWriter {
-    generation: std::cell::Cell<u64>,
-    latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    lock: std::sync::Arc<std::sync::Mutex<u64>>,
-}
-
-impl SerialWriter {
-    pub(crate) fn new() -> Self {
-        Self {
-            generation: std::cell::Cell::new(0),
-            latest: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            lock: std::sync::Arc::new(std::sync::Mutex::new(0)),
-        }
-    }
-
-    pub(crate) fn spawn_save(
-        &self,
-        worker_name: &str,
-        work: impl FnOnce() -> Result<(), String> + Send + 'static,
-        on_err: impl FnOnce(String) + Send + 'static,
-    ) -> bool {
-        let generation = self.generation.get().wrapping_add(1);
-        self.generation.set(generation);
-        self.latest
-            .store(generation, std::sync::atomic::Ordering::Release);
-        let latest = std::sync::Arc::clone(&self.latest);
-        let lock = std::sync::Arc::clone(&self.lock);
-        spawn_worker(
-            worker_name,
-            move || {
-                if generation < latest.load(std::sync::atomic::Ordering::Acquire) {
-                    return Ok(());
-                }
-                let mut done = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if generation < *done
-                    || generation < latest.load(std::sync::atomic::Ordering::Acquire)
-                {
-                    return Ok(());
-                }
-                let result = work();
-                *done = generation;
-                result
-            },
-            move |result| {
-                if let Err(err) = result.and_then(|r| r) {
-                    on_err(err);
-                }
-            },
-        )
-    }
-}
-
-/// Link-opening worker callback shared by UI controllers.
-pub(crate) type LinkOpener = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
-
-/// Validate `url` as an `https://` web link and run `opener` on a worker thread.
-/// Non-https URLs are silently ignored (returning `true` so no thread-spawn error
-/// banner is shown).
-pub(crate) fn spawn_open_link(
-    worker_name: &str,
-    url: String,
-    opener: LinkOpener,
-    on_err: impl FnOnce(String) + Send + 'static,
-) -> bool {
-    if !shiv_core::link::is_web_link(&url) {
-        return true;
-    }
-    spawn_worker(
-        worker_name,
-        move || opener(&url),
-        move |result| {
-            if let Err(err) = result.and_then(|r| r) {
-                on_err(err);
-            }
-        },
-    )
-}
-
-/// Worker body: open a verified web URL in the OS browser.
-pub(crate) fn open_system_link(url: &str) -> Result<(), String> {
-    shiv_core::link::open_web_link(url).map_err(|e| e.to_string())
-}
-
-/// Worker body: open an existing local folder in the OS file manager.
-pub(crate) fn open_system_folder(path: &std::path::Path) -> Result<(), String> {
-    shiv_core::link::open_folder(path).map_err(|e| e.to_string())
-}
 
 /// Trigger the initial load/refresh hook for the currently active `Screen`.
 pub(crate) fn refresh_screen(app: &App) {
@@ -310,7 +105,7 @@ pub(crate) fn game_running() -> bool {
 
 fn main() -> Result<(), slint::PlatformError> {
     // Flags print and exit before anything opens a window or a log.
-    match cli::parse(std::env::args_os().skip(1)) {
+    match cli::parse(std::env::args_os().skip(1), env!("CARGO_PKG_VERSION")) {
         cli::Cli::Run => {}
         cli::Cli::Print(text) => {
             use std::io::Write as _;
@@ -323,7 +118,7 @@ fn main() -> Result<(), slint::PlatformError> {
             std::process::exit(2);
         }
     }
-    log::init();
+    log::init(env!("CARGO_PKG_VERSION"));
     let result = run();
     if let Err(e) = &result {
         log::line(format_args!("exited with an error: {e}"));
@@ -351,7 +146,7 @@ fn run() -> Result<(), slint::PlatformError> {
     // Override for testing (e.g. an unreachable URL to see the Retry state).
     let api_url = std::env::var("SHIV_API_URL").unwrap_or_else(|_| DEFAULT_API_URL.to_owned());
     let cache = browse::attach(&app, &api_url);
-    let pack = std::sync::Arc::new(pack_store::PackStore::system());
+    let pack = std::sync::Arc::new(pack_store::PackStore::system(env!("CARGO_PKG_VERSION")));
     installed::attach(&app, cache, pack.clone());
     if app_settings.show_nsfw_by_default {
         browse::set_show_nsfw(true);
@@ -372,7 +167,7 @@ fn run() -> Result<(), slint::PlatformError> {
     clipboard::attach(&app);
     dnd::attach(&app);
     updater::attach(&app, pack.clone(), app_settings.auto_check_updates);
-    pack_store::PackStore::refresh(&app.as_weak(), &pack);
+    pack_store::refresh(&app.as_weak(), &pack);
     #[cfg(all(unix, not(target_vendor = "apple")))]
     warm_fallback_fonts();
     let saved_screen = settings::screen_for(app_settings.effective_startup_screen());
@@ -756,7 +551,7 @@ mod tests {
         );
 
         allow_live.store(true, Ordering::Release);
-        pack_store::PackStore::refresh(&app.as_weak(), &store);
+        pack_store::refresh(&app.as_weak(), &store);
         assert!(
             run_until(&app, Duration::from_secs(20), |a| {
                 a.global::<InstalledState>()
@@ -800,7 +595,7 @@ mod tests {
         app2.show().expect("show2");
         app2.set_screen(Screen::Complock);
         app2.global::<PerfState>().invoke_shown();
-        pack_store::PackStore::refresh(&app2.as_weak(), &waiting_store);
+        pack_store::refresh(&app2.as_weak(), &waiting_store);
         let waiting_check = waiting_store.clone();
         assert!(run_until(&app2, Duration::from_secs(20), move |a| {
             let s = a.global::<PerfState>();

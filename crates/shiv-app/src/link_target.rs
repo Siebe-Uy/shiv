@@ -25,7 +25,7 @@ const NOT_A_GAMEBANANA_DOWNLOAD: &str =
 
 /// What the install dialog does with pasted text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LinkTarget {
+pub enum LinkTarget {
     /// Download the file and install it as a local mod.
     Download { url: String },
     /// Open the catalog page of this GameBanana submission.
@@ -46,18 +46,19 @@ pub(crate) enum LinkTarget {
 /// supported mod page URLs, 1-click install links carrying a submission id,
 /// and web URLs that may match a loaded custom source are returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ClipboardTarget {
+pub enum ClipboardTarget {
     GameBananaPage { audio: bool, remote_id: String },
     DeadlockerPage { slug: String },
     RegistryUrl { url: String },
 }
 
 /// Hard byte cap on clipboard strings inspected for URLs.
-pub(crate) const MAX_CLIPBOARD_BYTES: usize = 2048;
+pub const MAX_CLIPBOARD_BYTES: usize = 2048;
 
 /// Classify clipboard text for automatic mod-detail opening. Returns `None`
 /// for empty, oversized, multiline, plain-text, or refused clipboard content.
-pub(crate) fn classify_clipboard(text: &str) -> Option<ClipboardTarget> {
+#[must_use]
+pub fn classify_clipboard(text: &str) -> Option<ClipboardTarget> {
     let t = text.trim();
     if t.is_empty()
         || t.len() > MAX_CLIPBOARD_BYTES
@@ -84,7 +85,11 @@ pub(crate) fn classify_clipboard(text: &str) -> Option<ClipboardTarget> {
 
 /// What the pasted text names. `Ok(None)` is a local path; `Err` is a link
 /// Shiv refuses, carrying the message the dialog shows.
-pub(crate) fn classify(text: &str) -> Result<Option<LinkTarget>, String> {
+///
+/// # Errors
+/// Returns a user-facing refusal message when `text` is a recognized mod
+/// host or 1-click scheme that fails validation.
+pub fn classify(text: &str) -> Result<Option<LinkTarget>, String> {
     let t = text.trim();
     if let Some(rest) = after_scheme(t, "https://").or_else(|| after_scheme(t, "http://")) {
         return web_target(t, rest).map(Some);
@@ -100,7 +105,11 @@ pub(crate) fn classify(text: &str) -> Result<Option<LinkTarget>, String> {
 /// The `(is a Sound, submission id)` the gamebanana.com URL `answer` names.
 /// The answer of another site is untrusted, so it is validated here before
 /// anything resolves it.
-pub(crate) fn gamebanana_submission(answer: &str) -> Result<(bool, String), String> {
+///
+/// # Errors
+/// Returns a user-facing refusal message when `answer` is not an `https://`
+/// `gamebanana.com` mod or sound page URL.
+pub fn gamebanana_submission(answer: &str) -> Result<(bool, String), String> {
     let t = answer.trim();
     let rest = after_scheme(t, "https://").ok_or_else(|| NOT_A_MOD_PAGE.to_owned())?;
     let (host, path) = host_and_path(rest);

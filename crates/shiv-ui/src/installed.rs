@@ -1881,7 +1881,7 @@ impl Installed {
     /// Retry) also clear the banner; the refresh after an action keeps it.
     fn refresh(&self, user: bool) {
         if user {
-            PackStore::refresh_if_due(&self.weak, &self.deps.pack);
+            crate::pack_store::refresh_if_due(&self.weak, &self.deps.pack);
         }
         let generation = self.generation.get() + 1;
         self.generation.set(generation);

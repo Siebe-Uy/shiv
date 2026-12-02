@@ -259,6 +259,8 @@
             doCheck = true;
             cargoTestFlags = [
               "-p"
+              "shiv-app"
+              "-p"
               "shiv-core"
               "-p"
               "shiv-api"

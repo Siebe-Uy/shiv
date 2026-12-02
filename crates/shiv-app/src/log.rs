@@ -5,9 +5,11 @@
 use std::fmt::Display;
 
 /// Start the log and record panics (on any thread) in it.
-pub(crate) fn init() {
+pub fn init(version: &str) {
     #[cfg(windows)]
-    file::start();
+    file::start(version);
+    #[cfg(not(windows))]
+    let _ = version;
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         write(format_args!("panic: {info}"));
@@ -16,7 +18,7 @@ pub(crate) fn init() {
 }
 
 /// One line of diagnostics.
-pub(crate) fn line(message: impl Display) {
+pub fn line(message: impl Display) {
     write(format_args!("{message}"));
 }
 
@@ -47,7 +49,7 @@ mod file {
         shiv_core::perf::CatalogCache::default_dir().map(|d| d.join("shiv.log"))
     }
 
-    pub(super) fn start() {
+    pub(super) fn start(version: &str) {
         let Some(path) = path() else { return };
         let Some(dir) = path.parent() else { return };
         if fs::create_dir_all(dir).is_err() {
@@ -63,7 +65,7 @@ mod file {
             .ok();
         *LOG.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = file;
-        append(format_args!("shiv {} started", env!("CARGO_PKG_VERSION")));
+        append(format_args!("shiv {version} started"));
     }
 
     pub(super) fn append(message: std::fmt::Arguments<'_>) {

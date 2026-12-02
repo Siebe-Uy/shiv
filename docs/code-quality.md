@@ -11,7 +11,7 @@ review.
 
 ## No panics in the libraries or on the event loop
 
-`shiv-core`, `shiv-api`, `shiv-repair`, and `shiv-ui` deny `clippy::unwrap_used`
+`shiv-core`, `shiv-api`, `shiv-repair`, `shiv-app`, and `shiv-ui` deny `clippy::unwrap_used`
 and `clippy::expect_used` at the crate root. A library must not panic on the
 user's disk, and a panic on the Slint event loop takes the whole app down
 (workers report a panic as a message instead — `spawn_worker`).
@@ -30,7 +30,7 @@ UTF-8 text) on the event loop or in workers.
 
 ## Pedantic lints are denied at the crate root
 
-`shiv-core`, `shiv-api`, and `shiv-ui` also deny `clippy::pedantic` in
+`shiv-core`, `shiv-api`, `shiv-app`, and `shiv-ui` also deny `clippy::pedantic` in
 production code (unit tests stay exempt via `#![cfg_attr(test, allow(...))]`,
 and Slint's generated bindings via `generated` in `main.rs`). `clippy.toml`
 records Shiv's proper domain nouns in `doc-valid-idents` so `clippy::doc_markdown`
@@ -130,7 +130,7 @@ action, and serialize rapid overlapping persistence writes through
 snapshot. Never read or mutate UI-thread `thread_local!` state from worker
 threads (`spawn_worker`'s `work` or `done` closures): snapshot needed data on
 the UI thread before spawning and perform all UI-state mutations inside
-`upgrade_in_event_loop`. `crates/shiv-ui/tests/guards.rs` enforces that
+`upgrade_in_event_loop`. `crates/shiv-ui/tests/guards.rs` and `crates/shiv-app/tests/guards.rs` enforce that
 blocking calls (both raw I/O and `shiv_core` disk/process wrappers) and
 `/// Worker body` helpers do not run on the event loop, that workers never
 access `UPPER_CASE.with(` `thread_local!` cells, and that workers park on a

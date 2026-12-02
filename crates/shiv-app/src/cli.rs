@@ -6,7 +6,7 @@ use std::ffi::OsString;
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Cli {
+pub enum Cli {
     /// No flags: open the window.
     Run,
     /// Print this to stdout and exit 0.
@@ -25,11 +25,13 @@ Options:
   -h, --help     Print this help and exit
 ";
 
-pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Cli {
+/// Parse process arguments (without `argv[0]`) using the frontend's `version`.
+#[must_use]
+pub fn parse(args: impl IntoIterator<Item = OsString>, version: &str) -> Cli {
     for arg in args {
         match arg.to_str() {
             Some("-V" | "--version") => {
-                return Cli::Print(format!("shiv {}\n", env!("CARGO_PKG_VERSION")));
+                return Cli::Print(format!("shiv {version}\n"));
             }
             Some("-h" | "--help") => return Cli::Print(USAGE.to_owned()),
             Some(flag) if flag.starts_with('-') => {
@@ -50,7 +52,7 @@ mod tests {
     use super::*;
 
     fn run(args: &[&str]) -> Cli {
-        parse(args.iter().map(OsString::from))
+        parse(args.iter().map(OsString::from), env!("CARGO_PKG_VERSION"))
     }
 
     #[test]
