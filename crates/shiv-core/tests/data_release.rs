@@ -48,12 +48,12 @@ fn apply_rewrites_only_the_app_version_and_is_idempotent() {
     let meta = dir.join("metainfo.xml");
     fs::write(
         &cargo,
-        "[package]\nname = \"shiv-ui\"\nversion = \"0.4.0\"\n\n[dependencies]\nimage = { version = \"0.4.0\" }\n",
+        "[package]\nname = \"shiv-rune\"\nversion = \"0.4.0\"\n\n[dependencies]\nimage = { version = \"0.4.0\" }\n",
     )
     .expect("cargo");
     fs::write(
         &lock,
-        "[[package]]\nname = \"other\"\nversion = \"0.4.0\"\n\n[[package]]\nname = \"shiv-ui\"\nversion = \"0.4.0\"\ndependencies = [\n \"image\",\n]\n\n[[package]]\nname = \"winapi\"\nversion = \"0.4.0\"\n",
+        "[[package]]\nname = \"other\"\nversion = \"0.4.0\"\n\n[[package]]\nname = \"shiv-rune\"\nversion = \"0.4.0\"\ndependencies = [\n \"image\",\n]\n\n[[package]]\nname = \"winapi\"\nversion = \"0.4.0\"\n",
     )
     .expect("lock");
     fs::write(
@@ -89,7 +89,7 @@ fn apply_rewrites_only_the_app_version_and_is_idempotent() {
         cargo_text.contains("image = { version = \"0.4.0\" }"),
         "a dependency version stays"
     );
-    assert!(lock_text.contains("name = \"shiv-ui\"\nversion = \"0.4.1\"\n"));
+    assert!(lock_text.contains("name = \"shiv-rune\"\nversion = \"0.4.1\"\n"));
     assert!(lock_text.contains("name = \"other\"\nversion = \"0.4.0\"\n"));
     assert!(lock_text.contains("name = \"winapi\"\nversion = \"0.4.0\"\n"));
     assert!(meta_text.contains("version=\"0.4.1\""));
@@ -129,7 +129,7 @@ fn the_watch_publishes_a_prerelease_artifact_without_releasing_shiv() {
         "the watch must not hold actions: write permission"
     );
 
-    let cargo = repo().join("crates/shiv-ui/Cargo.toml");
+    let cargo = repo().join("crates/shiv-rune/Cargo.toml");
     let (ok, out, err) = run(&["read-version", cargo.to_str().expect("cargo path")]);
     assert!(ok, "{err}");
     let version = out.trim();

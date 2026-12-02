@@ -47,18 +47,95 @@ pub enum LinkTarget {
 /// and web URLs that may match a loaded custom source are returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardTarget {
-    GameBananaPage { audio: bool, remote_id: String },
-    DeadlockerPage { slug: String },
-    RegistryUrl { url: String },
+    GameBananaPage {
+        audio: bool,
+        remote_id: String,
+    },
+    DeadlockerPage {
+        slug: String,
+    },
+    /// A `dmm-source.json` custom registry descriptor URL.
+    RegistryDescriptor {
+        url: String,
+    },
+    /// A direct archive/VPK download URL (`.vpk`, `.zip`, `.7z`, `.rar`, `gamebanana.com/dl/...`).
+    DirectDownload {
+        url: String,
+    },
+    /// A local archive/VPK file path (`/...`, `~/...`, `file://...`, or Windows drive path).
+    LocalModFile {
+        path: String,
+    },
+    /// Any other HTTPS/loopback web URL (may match a custom registry listing or homepage).
+    RegistryUrl {
+        url: String,
+    },
 }
 
 /// Hard byte cap on clipboard strings inspected for URLs.
 pub const MAX_CLIPBOARD_BYTES: usize = 2048;
 
-/// Classify clipboard text for automatic mod-detail opening. Returns `None`
-/// for empty, oversized, multiline, plain-text, or refused clipboard content.
+const MOD_ARCHIVE_EXTS: [&str; 4] = [".vpk", ".zip", ".7z", ".rar"];
+
+fn has_mod_archive_ext(path: &str) -> bool {
+    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    MOD_ARCHIVE_EXTS.iter().any(|ext| {
+        clean
+            .get(clean.len().saturating_sub(ext.len())..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(ext))
+    })
+}
+
+fn is_registry_descriptor_url(url: &str) -> bool {
+    let clean = url.split(['?', '#']).next().unwrap_or(url);
+    let clean = clean.trim_end_matches('/');
+    clean
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.eq_ignore_ascii_case("dmm-source.json"))
+}
+
+fn classify_local_mod_path(text: &str) -> Option<String> {
+    let mut s = text.trim();
+    if s.is_empty() || s.len() > MAX_CLIPBOARD_BYTES || s.chars().any(char::is_control) {
+        return None;
+    }
+    if ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+        && s.len() >= 2
+    {
+        s = s[1..s.len() - 1].trim();
+    }
+    let normalized = if let Some(rest) = after_scheme(s, "file://") {
+        if rest.starts_with('/') {
+            rest.to_owned()
+        } else {
+            let after_host = rest.strip_prefix("localhost/")?;
+            format!("/{after_host}")
+        }
+    } else {
+        s.to_owned()
+    };
+    let looks_local = normalized.starts_with('/')
+        || normalized.starts_with("~/")
+        || normalized.starts_with("~\\")
+        || (normalized.len() >= 3
+            && normalized.as_bytes()[0].is_ascii_alphabetic()
+            && normalized.as_bytes()[1] == b':'
+            && (normalized.as_bytes()[2] == b'\\' || normalized.as_bytes()[2] == b'/'));
+    if looks_local && has_mod_archive_ext(&normalized) {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+/// Classify clipboard text for automatic mod-detail or install opening. Returns
+/// `None` for empty, oversized, multiline, plain-text, or refused clipboard content.
 #[must_use]
 pub fn classify_clipboard(text: &str) -> Option<ClipboardTarget> {
+    if let Some(path) = classify_local_mod_path(text) {
+        return Some(ClipboardTarget::LocalModFile { path });
+    }
     let t = text.trim();
     if t.is_empty()
         || t.len() > MAX_CLIPBOARD_BYTES
@@ -77,7 +154,13 @@ pub fn classify_clipboard(text: &str) -> Option<ClipboardTarget> {
             ..
         } => Some(ClipboardTarget::GameBananaPage { audio, remote_id }),
         LinkTarget::Download { url } if shiv_api::is_https_or_loopback(&url) => {
-            Some(ClipboardTarget::RegistryUrl { url })
+            if is_registry_descriptor_url(&url) {
+                Some(ClipboardTarget::RegistryDescriptor { url })
+            } else if has_mod_archive_ext(&url) || url.contains("gamebanana.com/dl/") {
+                Some(ClipboardTarget::DirectDownload { url })
+            } else {
+                Some(ClipboardTarget::RegistryUrl { url })
+            }
         }
         LinkTarget::ManagerInstall { mod_id: None, .. } | LinkTarget::Download { .. } => None,
     }
@@ -515,8 +598,38 @@ mod tests {
         );
         assert_eq!(
             classify_clipboard("https://mods.example.org/files/haze.vpk"),
-            Some(ClipboardTarget::RegistryUrl {
+            Some(ClipboardTarget::DirectDownload {
                 url: "https://mods.example.org/files/haze.vpk".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("https://luxus.github.io/deadlock-mods/dmm-source.json"),
+            Some(ClipboardTarget::RegistryDescriptor {
+                url: "https://luxus.github.io/deadlock-mods/dmm-source.json".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("https://luxus.github.io/deadlock-mods/#improved-quickbuy"),
+            Some(ClipboardTarget::RegistryUrl {
+                url: "https://luxus.github.io/deadlock-mods/#improved-quickbuy".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("  /home/kai/Downloads/My Mod.vpk  "),
+            Some(ClipboardTarget::LocalModFile {
+                path: "/home/kai/Downloads/My Mod.vpk".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("\"~/Downloads/hitsound.zip\""),
+            Some(ClipboardTarget::LocalModFile {
+                path: "~/Downloads/hitsound.zip".into(),
+            })
+        );
+        assert_eq!(
+            classify_clipboard("file:///tmp/test.7z"),
+            Some(ClipboardTarget::LocalModFile {
+                path: "/tmp/test.7z".into(),
             })
         );
 
@@ -528,7 +641,7 @@ mod tests {
             "",
             "   ",
             "just some plain text",
-            "/home/kai/mod.vpk",
+            "/home/kai/notes.txt",
             "https://gamebanana.com/mods/1\nhttps://gamebanana.com/mods/2",
             "https://gamebanana.com/tools/22583",
             "https://deadlocker.net/character/haze",

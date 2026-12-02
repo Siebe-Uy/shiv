@@ -512,3 +512,35 @@ fn apply_refuses_while_vanilla_is_active_and_values_equal_handles_negative_zero(
     assert!(matches!(err, PerfError::VanillaActive), "{err:?}");
     assert_eq!(read(&paths.gameinfo), before);
 }
+
+#[test]
+fn restore_original_restores_backup_preserves_addons_mount_and_respects_vanilla() {
+    let stock = "\"GameInfo\"\n{\n\tFileSystem\n\t{\n\t\tSearchPaths\n\t\t{\n\t\t\tGame\t\t\t\tcitadel\n\t\t}\n\t}\n\tConVars\n\t{\n\t\t\"r_ssao\"\t\t\"1\"\n\t}\n}\n";
+    let (_d_no_bak, no_bak_paths) = fixture(GAMEINFO);
+    assert!(!perf::restore_original(&no_bak_paths).unwrap());
+
+    let (_d, paths) = fixture(stock);
+    let mounted = shiv_core::mount::with_addons_mount(stock)
+        .unwrap()
+        .expect("adds addons mount");
+    fs::write(&paths.gameinfo, &mounted).unwrap();
+    // Pretend stock was saved as `.shiv-orig` before ConVar edits, then apply a ConVar change.
+    fs::write(perf::original_backup_path(&paths), stock).unwrap();
+    perf::apply(&paths, &[entry(&["ConVars", "r_ssao"], Some("0"))]).unwrap();
+    assert!(read(&paths.gameinfo).contains("\"0\""));
+
+    assert!(perf::restore_original(&paths).unwrap());
+    let restored = read(&paths.gameinfo);
+    assert!(
+        restored.contains("\"1\""),
+        "original ConVar should be restored"
+    );
+    assert!(
+        restored.contains("citadel/addons"),
+        "citadel/addons mount should remain active"
+    );
+
+    shiv_core::vanilla::enable(&paths).unwrap();
+    let err = perf::restore_original(&paths).unwrap_err();
+    assert!(matches!(err, PerfError::VanillaActive), "{err:?}");
+}

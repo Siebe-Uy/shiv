@@ -717,6 +717,55 @@ pub fn apply(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError
     Ok(())
 }
 
+/// Restore `gameinfo.gi` from `.shiv-orig` (or `.bak` if `.shiv-orig` is absent),
+/// keeping the `Game citadel/addons` mount when `gameinfo.gi` currently mounts addons.
+/// Returns `Ok(false)` when neither backup file exists.
+///
+/// # Errors
+///
+/// Same error contract as [`apply`].
+pub fn restore_original(paths: &GamePaths) -> Result<bool, PerfError> {
+    let _guard = lock_gameinfo();
+    if crate::vanilla::is_active(paths) {
+        return Err(PerfError::VanillaActive);
+    }
+    let path = resolve(&paths.gameinfo)?;
+    let orig = sibling(&path, ORIGINAL_SUFFIX);
+    let bak = sibling(&path, BACKUP_SUFFIX);
+    let backup = if orig.exists() {
+        &orig
+    } else if bak.exists() {
+        &bak
+    } else {
+        return Ok(false);
+    };
+    let text = read_text(&path)?;
+    let mut restored = read_text(backup)?;
+    if crate::health::mounts_addons(&text).unwrap_or(false)
+        && let Ok(Some(mounted)) = crate::mount::with_addons_mount(&restored)
+    {
+        restored = mounted;
+    }
+    if let Some(error) = edit_error(&path) {
+        return Err(if error.kind() == io::ErrorKind::PermissionDenied {
+            PerfError::ReadOnly(path)
+        } else {
+            io_err("open", &path)(error)
+        });
+    }
+    let permissions = fs::metadata(&path)
+        .map_err(io_err("read", &path))?
+        .permissions();
+    crate::fs_util::write_atomic_with_permissions(&bak, text.as_bytes(), Some(permissions.clone()))
+        .map_err(io_err("replace", &path))?;
+    write_atomic(&path, restored.as_bytes(), Some(permissions.clone()))?;
+    if let Err(err) = store_gameinfo_record(&paths.addons, &restored, &restored) {
+        let _ = write_atomic(&path, text.as_bytes(), Some(permissions));
+        return Err(err);
+    }
+    Ok(true)
+}
+
 /// Write `.shiv-orig` (when absent or when the file on disk is a
 /// [`GameinfoState::Reset`]) and rolling `.bak` beside `resolved_path`.
 pub(crate) fn backup_gameinfo(

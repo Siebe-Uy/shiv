@@ -523,6 +523,7 @@ pub struct NativeListing {
     pub removed: bool,
     pub nsfw: Option<bool>,
     pub description: Option<String>,
+    pub homepage_url: Option<String>,
     pub author: Option<String>,
     pub hero: Option<String>,
     pub content_type: Option<String>,
@@ -663,6 +664,7 @@ impl PageItem {
             images: Vec::new(),
             tags: Vec::new(),
             description: None,
+            homepage_url: None,
             author: None,
             hero: None,
             content_type: None,
@@ -695,6 +697,8 @@ struct DetailWire {
     is_nsfw: Option<bool>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    homepage_url: Option<String>,
     #[serde(default)]
     author: Option<String>,
     #[serde(default)]
@@ -762,6 +766,13 @@ impl DetailWire {
             .release
             .map(|wire| wire.into_release(detail_url, source))
             .transpose()?;
+        let homepage_url = self
+            .homepage_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|href| !href.is_empty())
+            .map(|href| resolve_url(detail_url, href))
+            .filter(|u| has_http_scheme(u));
         Ok((
             NativeListing {
                 id,
@@ -770,6 +781,7 @@ impl DetailWire {
                 removed,
                 nsfw: self.is_nsfw,
                 description: self.description,
+                homepage_url,
                 author: self.author,
                 hero: self.hero,
                 content_type: self.content_type,

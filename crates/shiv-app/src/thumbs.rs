@@ -606,11 +606,14 @@ mod tests {
     fn fit_cache_keeps_aspect_and_stays_within_budget() {
         const BOX: (u32, u32) = (960, 540);
         let full = (BOX.0 * BOX.1 * 4) as usize;
-        let cache = TestCache::with_fetcher(3 * full, |url| {
+        let small = png(300, 200, [1, 2, 3]);
+        let tall = png(500, 1000, [1, 2, 3]);
+        let wide = png(1920, 1080, [9, 9, 9]);
+        let cache = TestCache::with_fetcher(3 * full, move |url| {
             Some(match url {
-                "small" => png(300, 200, [1, 2, 3]),
-                "tall" => png(500, 1000, [1, 2, 3]),
-                _ => png(1920, 1080, [9, 9, 9]),
+                "small" => small.clone(),
+                "tall" => tall.clone(),
+                _ => wide.clone(),
             })
         })
         .shaped(Shape::Fit(BOX.0, BOX.1));
