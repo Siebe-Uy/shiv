@@ -1,0 +1,13 @@
+{
+  "layers": ["app"],
+  "locales": [
+    { "id": "en", "tag": "en", "label": "English" },
+    { "id": "de", "tag": "de", "label": "Deutsch" },
+    { "id": "nl", "tag": "nl", "label": "Nederlands" },
+    { "id": "fr", "tag": "fr", "label": "Français" },
+    { "id": "es", "tag": "es", "label": "Español" },
+    { "id": "ru", "tag": "ru", "label": "Русский" },
+    { "id": "zh-hans", "tag": "zh-Hans", "label": "简体中文" },
+    { "id": "ja", "tag": "ja", "label": "日本語" }
+  ]
+}

@@ -1,0 +1,806 @@
+//! Deadlock launching, pre-launch health inspection, vanilla launch, and running-game watcher.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rune::tok::{radius, type_};
+use rune::{AppHandle, Cursor, El, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use shiv_app::game_locator::locate_game;
+use shiv_app::runtime::spawn_worker;
+use shiv_core::game::{can_detect, running_at};
+use shiv_core::health::{self, Finding, FindingKind};
+use shiv_core::launch::launch_cancellable;
+use shiv_core::mount::fix_addons_mount;
+use shiv_core::vanilla;
+use shiv_repair::{OverlayState, overlay_state};
+
+use crate::i18n;
+use crate::icons;
+use crate::theme::Palette;
+use crate::ui_kit::{self, KICKER, MICRO_MONO};
+
+const HEALTH_COOLDOWN: Duration = Duration::from_secs(5);
+const WATCH_POLL: Duration = Duration::from_secs(1);
+const RUNNING_POLL: Duration = Duration::from_secs(2);
+const WATCH_TIMEOUT_SECS: u64 = 180;
+
+/// UI state backing Launch buttons, health status badge, and `LaunchDialog`.
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct LaunchState {
+    pub(crate) running: bool,
+    pub(crate) busy: bool,
+    pub(crate) waiting: bool,
+    pub(crate) can_launch_vanilla: bool,
+    pub(crate) status_text: Option<String>,
+    pub(crate) status_error: bool,
+    pub(crate) findings: Vec<Finding>,
+    pub(crate) repair_stale: bool,
+    pub(crate) dialog_open: bool,
+    pub(crate) dialog_pending_launch: bool,
+    pub(crate) fixing_mount: bool,
+    last_clean: Option<Instant>,
+    cancel_flag: Arc<AtomicBool>,
+    watching: bool,
+}
+
+impl LaunchState {
+    pub(crate) fn new() -> Self {
+        Self {
+            running: false,
+            busy: false,
+            waiting: false,
+            can_launch_vanilla: can_detect(),
+            status_text: None,
+            status_error: false,
+            findings: Vec::new(),
+            repair_stale: false,
+            dialog_open: false,
+            dialog_pending_launch: false,
+            fixing_mount: false,
+            last_clean: None,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            watching: false,
+        }
+    }
+
+    pub(crate) fn problem_count(&self) -> usize {
+        self.findings.len() + usize::from(self.repair_stale)
+    }
+
+    pub(crate) fn has_missing_mount(&self) -> bool {
+        self.findings.iter().any(|f| {
+            matches!(
+                f.kind,
+                FindingKind::MissingSearchPath | FindingKind::GameinfoReset
+            )
+        })
+    }
+}
+
+/// Host hooks supplied by `main::State`.
+pub(crate) struct Hooks<S: 'static> {
+    pub(crate) write: fn(&mut S) -> &mut LaunchState,
+    pub(crate) handle_of: fn(&S) -> Option<AppHandle<S>>,
+    pub(crate) open_repair: fn(&mut S),
+    pub(crate) on_game_toggled: fn(&mut S),
+}
+
+impl<S: 'static> Clone for Hooks<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: 'static> Copy for Hooks<S> {}
+
+pub(crate) fn check_health<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let st = write(s);
+    if !force
+        && st.problem_count() == 0
+        && st.last_clean.is_some_and(|t| t.elapsed() < HEALTH_COOLDOWN)
+    {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let on_game_toggled = hooks.on_game_toggled;
+    spawn_worker(
+        "shiv-rune-health",
+        || {
+            let paths = locate_game().ok();
+            let running = paths.as_ref().is_some_and(|p| running_at(&p.root));
+            if !running
+                && let Some(ref p) = paths
+                && vanilla::is_active(p)
+            {
+                let _ = vanilla::restore(p);
+            }
+            let findings = paths.as_ref().map_or_else(Vec::new, health::check);
+            let stale = paths
+                .as_ref()
+                .is_some_and(|p| overlay_state(p) == OverlayState::Stale);
+            (running, findings, stale)
+        },
+        move |res| {
+            let Ok((running, findings, stale)) = res else {
+                return;
+            };
+            let start_watch = running;
+            handle.update(move |app, _| {
+                let prev = {
+                    let l = write(app);
+                    let p = l.running;
+                    l.running = running;
+                    l.findings = findings;
+                    l.repair_stale = stale;
+                    l.last_clean = (l.problem_count() == 0).then(Instant::now);
+                    p
+                };
+                let watching_now = write(app).watching;
+                if prev != running {
+                    on_game_toggled(app);
+                }
+                if start_watch && !watching_now {
+                    start_watcher(app, hooks);
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn request_launch<S: 'static>(s: &mut S, vanilla_mode: bool, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let st = write(s);
+    if st.busy || st.running {
+        return;
+    }
+    if !vanilla_mode && st.problem_count() > 0 {
+        st.dialog_open = true;
+        st.dialog_pending_launch = true;
+        return;
+    }
+    start_launch_now(s, vanilla_mode, hooks);
+}
+
+pub(crate) fn open_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let st = write(s);
+    st.dialog_open = true;
+    st.dialog_pending_launch = false;
+    check_health(s, true, hooks);
+}
+
+pub(crate) fn cancel_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let st = write(s);
+    st.cancel_flag.store(true, Ordering::Relaxed);
+    st.busy = false;
+    st.waiting = false;
+    st.status_text = Some("Cancelled launch (Steam may still open if already triggered).".into());
+    st.status_error = false;
+}
+
+pub(crate) fn fix_mount<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).fixing_mount {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    write(s).fixing_mount = true;
+    spawn_worker(
+        "shiv-rune-fix-mount",
+        || -> Result<bool, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            fix_addons_mount(&paths).map_err(|e| e.to_string())
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let l = write(app);
+                l.fixing_mount = false;
+                if let Err(err) = res {
+                    l.status_text = Some(err);
+                    l.status_error = true;
+                }
+                check_health(app, true, hooks);
+            });
+        },
+    );
+}
+
+pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    st.dialog_open = false;
+    st.dialog_pending_launch = false;
+    st.busy = true;
+    st.waiting = true;
+    st.status_error = false;
+    st.status_text = Some(if vanilla_mode {
+        "Preparing vanilla launch...".into()
+    } else {
+        "Launching Deadlock...".into()
+    });
+    st.cancel_flag = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::clone(&st.cancel_flag);
+    let detect_supported = st.can_launch_vanilla;
+
+    spawn_worker(
+        "shiv-rune-launch",
+        move || -> Result<(), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if running_at(&paths.root) {
+                return Ok(());
+            }
+            if vanilla_mode {
+                vanilla::enable(&paths).map_err(|e| e.to_string())?;
+            }
+            if let Err(err) = launch_cancellable(&paths, &cancel) {
+                if vanilla_mode {
+                    let _ = vanilla::restore(&paths);
+                }
+                return Err(err.to_string());
+            }
+            Ok(())
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let l = write(app);
+                l.busy = false;
+                match res {
+                    Ok(Ok(())) => {
+                        if detect_supported {
+                            l.status_text = Some("Waiting for Deadlock window...".into());
+                            start_watcher(app, hooks);
+                        } else {
+                            l.waiting = false;
+                            l.status_text = Some("Launch request sent to Steam.".into());
+                        }
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        l.waiting = false;
+                        l.status_error = true;
+                        l.status_text = Some(err);
+                    }
+                }
+            });
+        },
+    );
+}
+
+fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).watching || !write(s).can_launch_vanilla {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    st.watching = true;
+    let cancel = Arc::clone(&st.cancel_flag);
+    let on_game_toggled = hooks.on_game_toggled;
+    let ui_handle = handle.clone();
+
+    spawn_worker(
+        "shiv-rune-watch",
+        move || {
+            let Ok(paths) = locate_game() else {
+                return;
+            };
+            let start = Instant::now();
+            let mut running = running_at(&paths.root);
+            while !running {
+                if cancel.load(Ordering::Relaxed)
+                    || start.elapsed() >= Duration::from_secs(WATCH_TIMEOUT_SECS)
+                {
+                    if vanilla::is_active(&paths) {
+                        let _ = vanilla::restore(&paths);
+                    }
+                    return;
+                }
+                thread::sleep(WATCH_POLL);
+                running = running_at(&paths.root);
+            }
+
+            handle.update(move |app, _| {
+                let l = write(app);
+                l.running = true;
+                l.waiting = false;
+                l.status_error = false;
+                l.status_text = Some("Deadlock is running.".into());
+                on_game_toggled(app);
+            });
+
+            while running_at(&paths.root) {
+                thread::sleep(RUNNING_POLL);
+            }
+            if vanilla::is_active(&paths) {
+                let _ = vanilla::restore(&paths);
+            }
+            handle.update(move |app, _| {
+                let l = write(app);
+                l.running = false;
+                l.watching = false;
+                l.status_error = false;
+                l.status_text = Some("Deadlock closed.".into());
+                on_game_toggled(app);
+                check_health(app, true, hooks);
+            });
+        },
+        move |_| {
+            ui_handle.update(move |app, _| {
+                let l = write(app);
+                l.watching = false;
+                l.waiting = false;
+            });
+        },
+    );
+}
+
+fn launch_action_button<S: 'static>(
+    key: &'static str,
+    state: &LaunchState,
+    p: &Palette,
+    hooks: Hooks<S>,
+    full_width: bool,
+) -> El {
+    let launch_label = if state.running {
+        i18n::launch_running()
+    } else {
+        i18n::launch_button()
+    };
+    let enabled = !(state.running || state.busy);
+    let mut launch_btn = el()
+        .key(key)
+        .h(32.0)
+        .px(if full_width { 12.0 } else { 14.0 })
+        .center()
+        .radius(radius::SM)
+        .fill(if enabled { p.accent } else { p.pill })
+        .border(1.0, if enabled { p.accent } else { p.border })
+        .child(text(launch_label).font(type_::LABEL).color(if enabled {
+            p.accent_fg
+        } else {
+            p.text_subtle
+        }));
+    if full_width {
+        launch_btn = launch_btn.grow(1.0);
+    }
+    if enabled {
+        launch_btn = launch_btn
+            .cursor(Cursor::Pointer)
+            .hover_fill(p.accent.alpha(0.88))
+            .on_press(move |s: &mut S| request_launch(s, false, hooks));
+    }
+    launch_btn
+}
+
+/// Renders Sidebar bottom Launch panel aligned with Slint's sidebar screenshot.
+pub(crate) fn sidebar_panel<S: 'static>(
+    state: &LaunchState,
+    p: &Palette,
+    hooks: Hooks<S>,
+    open_settings: fn(&mut S),
+) -> El {
+    let mut panel = col().key("launch-panel").w_full().gap(6.0);
+
+    if let Some(note) = state.status_text.as_deref() {
+        panel = panel.child(
+            text(note.to_owned())
+                .font(type_::LABEL)
+                .color(if state.status_error {
+                    p.danger
+                } else {
+                    p.text_muted
+                })
+                .w_full()
+                .wrap(),
+        );
+    }
+
+    if state.problem_count() > 0 {
+        let count = state.problem_count();
+        panel = panel.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(p.danger))
+                .child(
+                    text(i18n::launch_problems(count))
+                        .font(MICRO_MONO)
+                        .color(p.danger),
+                )
+                .child(
+                    el().key("launch-review")
+                        .cursor(Cursor::Pointer)
+                        .px(4.0)
+                        .py(2.0)
+                        .child(
+                            text(i18n::launch_review())
+                                .font(type_::LABEL)
+                                .color(p.accent),
+                        )
+                        .on_press(move |s: &mut S| open_review(s, hooks)),
+                ),
+        );
+    }
+
+    let launch_btn = launch_action_button("launch-btn", state, p, hooks, true);
+
+    let btn_row = row().w_full().gap(6.0).center_y().child(launch_btn).child(
+        el().key("nav-settings")
+            .size(32.0, 32.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .radius(radius::SM)
+            .fill(p.pill)
+            .border(1.0, p.border)
+            .hover_fill(p.pill_hover)
+            .help(i18n::nav_settings())
+            .label(i18n::nav_settings())
+            .child(icon(&icons::SETTINGS, 15.0).color(p.text_muted))
+            .on_press(move |s: &mut S| open_settings(s)),
+    );
+    panel = panel.child(btn_row);
+
+    if state.waiting {
+        panel = panel.child(
+            el().key("launch-cancel")
+                .w_full()
+                .py(2.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .child(
+                    text(i18n::launch_cancel())
+                        .font(type_::LABEL)
+                        .color(p.text_muted),
+                )
+                .on_press(move |s: &mut S| cancel_launch(s, hooks)),
+        );
+    } else if state.can_launch_vanilla && !state.running {
+        panel = panel.child(
+            el().key("launch-vanilla")
+                .w_full()
+                .py(2.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .child(
+                    text(i18n::launch_vanilla())
+                        .font(type_::LABEL)
+                        .color(p.text_muted),
+                )
+                .on_press(move |s: &mut S| request_launch(s, true, hooks)),
+        );
+    }
+
+    panel
+}
+
+/// Renders collapsed icon-only launch controls + Settings gear at the bottom of the narrow rail.
+pub(crate) fn sidebar_panel_collapsed<S: 'static>(
+    state: &LaunchState,
+    p: &Palette,
+    hooks: Hooks<S>,
+    open_settings: fn(&mut S),
+) -> El {
+    let mut stack = col()
+        .key("launch-panel-collapsed")
+        .w_full()
+        .gap(6.0)
+        .center_y();
+
+    let count = state.problem_count();
+    if count > 0 {
+        let tip = i18n::launch_problems(count);
+        stack = stack.child(
+            el().key("launch-review")
+                .size(32.0, 32.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .radius(radius::SM)
+                .fill(p.danger_soft)
+                .border(1.0, p.danger.alpha(0.45))
+                .hover_fill(p.danger.alpha(0.24))
+                .help(tip.clone())
+                .label(tip)
+                .child(icon(&icons::ALERT, 15.0).color(p.danger))
+                .on_press(move |s: &mut S| open_review(s, hooks)),
+        );
+    }
+
+    let enabled = !(state.running || state.busy);
+    let launch_tip = if state.running {
+        i18n::launch_running()
+    } else {
+        i18n::launch_button()
+    };
+    let mut play_btn = el()
+        .key("launch-btn")
+        .size(32.0, 32.0)
+        .center()
+        .radius(radius::SM)
+        .fill(if enabled { p.accent } else { p.pill })
+        .border(1.0, if enabled { p.accent } else { p.border })
+        .help(launch_tip)
+        .label(launch_tip)
+        .child(icon(&icons::PLAY, 15.0).color(if enabled { p.accent_fg } else { p.text_subtle }));
+    if enabled {
+        play_btn = play_btn
+            .cursor(Cursor::Pointer)
+            .hover_fill(p.accent.alpha(0.88))
+            .on_press(move |s: &mut S| request_launch(s, false, hooks));
+    }
+    stack = stack.child(play_btn);
+
+    if state.waiting {
+        stack = stack.child(
+            el().key("launch-cancel")
+                .size(32.0, 32.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .radius(radius::SM)
+                .fill(p.pill)
+                .border(1.0, p.border)
+                .hover_fill(p.pill_hover)
+                .help(i18n::launch_cancel())
+                .label(i18n::launch_cancel())
+                .child(icon(&icons::CLOSE, 14.0).color(p.text_muted))
+                .on_press(move |s: &mut S| cancel_launch(s, hooks)),
+        );
+    } else if state.can_launch_vanilla && !state.running {
+        stack = stack.child(
+            el().key("launch-vanilla")
+                .size(32.0, 32.0)
+                .center()
+                .cursor(Cursor::Pointer)
+                .radius(radius::SM)
+                .fill(p.pill)
+                .border(1.0, p.border)
+                .hover_fill(p.pill_hover)
+                .help(i18n::launch_vanilla())
+                .label(i18n::launch_vanilla())
+                .child(icon(&icons::PLAY_VANILLA, 15.0).color(p.text_muted))
+                .on_press(move |s: &mut S| request_launch(s, true, hooks)),
+        );
+    }
+
+    stack.child(
+        el().key("nav-settings")
+            .size(32.0, 32.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .radius(radius::SM)
+            .fill(p.pill)
+            .border(1.0, p.border)
+            .hover_fill(p.pill_hover)
+            .help(i18n::nav_settings())
+            .label(i18n::nav_settings())
+            .child(icon(&icons::SETTINGS, 15.0).color(p.text_muted))
+            .on_press(move |s: &mut S| open_settings(s)),
+    )
+}
+
+/// Renders compact Top Bar Launch strip aligned with Slint's top-bar screenshot.
+pub(crate) fn topbar_controls<S: 'static>(state: &LaunchState, p: &Palette, hooks: Hooks<S>) -> El {
+    let mut r = row().gap(8.0).center_y();
+    if state.problem_count() > 0 {
+        r = r.child(
+            el().key("top-launch-review")
+                .cursor(Cursor::Pointer)
+                .px(8.0)
+                .py(5.0)
+                .radius(radius::SM)
+                .fill(p.danger_soft)
+                .border(1.0, p.danger.alpha(0.45))
+                .child(
+                    row()
+                        .gap(5.0)
+                        .center_y()
+                        .child(el().size(6.0, 6.0).radius(3.0).fill(p.danger))
+                        .child(
+                            text(i18n::launch_problems(state.problem_count()))
+                                .font(MICRO_MONO)
+                                .color(p.danger),
+                        ),
+                )
+                .on_press(move |s: &mut S| open_review(s, hooks)),
+        );
+    }
+    if state.waiting {
+        r = r.child(
+            el().key("top-launch-cancel")
+                .cursor(Cursor::Pointer)
+                .px(6.0)
+                .py(4.0)
+                .child(
+                    text(i18n::launch_cancel())
+                        .font(type_::LABEL)
+                        .color(p.text_muted),
+                )
+                .on_press(move |s: &mut S| cancel_launch(s, hooks)),
+        );
+    } else if state.can_launch_vanilla && !state.running {
+        r = r.child(
+            el().key("top-launch-vanilla")
+                .cursor(Cursor::Pointer)
+                .px(6.0)
+                .py(4.0)
+                .child(
+                    text(i18n::launch_vanilla())
+                        .font(type_::LABEL)
+                        .color(p.text_muted),
+                )
+                .on_press(move |s: &mut S| request_launch(s, true, hooks)),
+        );
+    }
+    r.child(launch_action_button(
+        "top-launch-btn",
+        state,
+        p,
+        hooks,
+        false,
+    ))
+}
+
+fn dialog_problems_list<S: 'static>(
+    state: &LaunchState,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let open_repair = hooks.open_repair;
+    let mut list = col().w_full().gap(8.0);
+    if state.repair_stale {
+        list = list.child(ui_kit::banner(
+            "launch-stale-repair",
+            ui_kit::Tone::Warn,
+            "Mod repair package is stale",
+            Some("Your game or mods changed since the last repair overlay was built.".into()),
+            Some((
+                "Open Repair",
+                Box::new(move |s: &mut S| {
+                    write(s).dialog_open = false;
+                    open_repair(s);
+                }),
+            )),
+            None,
+            p,
+            kit,
+        ));
+    }
+    for (i, finding) in state.findings.iter().enumerate() {
+        list = list.child(
+            col()
+                .key(format!("finding-{i}"))
+                .w_full()
+                .padding(10.0)
+                .gap(3.0)
+                .radius(radius::SM)
+                .fill(p.sunken)
+                .border(1.0, p.border)
+                .child(
+                    text(finding_title(finding.kind))
+                        .font(type_::LABEL)
+                        .color(p.danger),
+                )
+                .child(
+                    text(finding.detail.clone())
+                        .font(type_::LABEL)
+                        .color(p.text_muted)
+                        .w_full()
+                        .wrap(),
+                ),
+        );
+    }
+    if state.problem_count() == 0 {
+        list = list.child(
+            text("All health checks passed cleanly.")
+                .font(type_::LABEL)
+                .color(p.ok),
+        );
+    }
+    list
+}
+
+/// Renders the `LaunchDialog` health inspection modal if open.
+pub(crate) fn dialog_view<S: 'static>(
+    state: &LaunchState,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> Option<El> {
+    if !state.dialog_open {
+        return None;
+    }
+    let write = hooks.write;
+    let list = dialog_problems_list(state, p, kit, hooks);
+
+    let mut actions = vec![
+        el().key("launch-dlg-cancel").child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| {
+                    let l = write(s);
+                    l.dialog_open = false;
+                    l.dialog_pending_launch = false;
+                })
+                .build(kit),
+        ),
+    ];
+    if state.has_missing_mount() {
+        let mut fix_btn = Button::new(i18n::launch_fix_mount())
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| fix_mount(s, hooks));
+        if state.fixing_mount {
+            fix_btn = fix_btn.state(rune_kit::State::Disabled);
+        }
+        actions.push(el().key("launch-dlg-fix").child(fix_btn.build(kit)));
+    }
+    let primary_label = if state.problem_count() > 0 {
+        i18n::launch_anyway()
+    } else {
+        i18n::launch_button()
+    };
+    actions.push(
+        el().key("launch-dlg-go").child(
+            Button::new(primary_label)
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| start_launch_now(s, false, hooks))
+                .build(kit),
+        ),
+    );
+
+    let card = col()
+        .w_full()
+        .gap(12.0)
+        .child(text("PRE-LAUNCH CHECK").font(KICKER).color(p.text_subtle))
+        .child(
+            text(i18n::launch_dialog_title())
+                .font(ui_kit::CARD_TITLE)
+                .color(p.text),
+        )
+        .child(list)
+        .child(ui_kit::modal_footer(actions));
+
+    Some(ui_kit::modal_backdrop(
+        "launch-dialog",
+        520.0,
+        p,
+        card,
+        Some(Box::new(move |s: &mut S| {
+            let l = write(s);
+            l.dialog_open = false;
+            l.dialog_pending_launch = false;
+        })),
+    ))
+}
+
+const fn finding_title(kind: FindingKind) -> &'static str {
+    match kind {
+        FindingKind::UnreadableVpk => "Unreadable VPK archive",
+        FindingKind::TruncatedVpk => "Truncated VPK file",
+        FindingKind::ZeroByte => "Empty 0-byte VPK file",
+        FindingKind::PartialDownload => "Leftover partial download",
+        FindingKind::DuplicatePak => "Duplicate pak slot number",
+        FindingKind::MissingSearchPath => "Addons search path missing in gameinfo.gi",
+        FindingKind::GameinfoUnwritable => "gameinfo.gi missing or read-only",
+        FindingKind::GameinfoOutdated => "gameinfo.gi out of date",
+        FindingKind::GameinfoReset => "Game update reset gameinfo.gi",
+        FindingKind::GameinfoEdited => "gameinfo.gi was edited outside Shiv",
+    }
+}
