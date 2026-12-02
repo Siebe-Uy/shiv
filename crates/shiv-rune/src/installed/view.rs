@@ -1,0 +1,877 @@
+//! Installed Mods list rows, drag-and-drop overlay, and edit/update/restore modal views.
+
+use std::sync::atomic::Ordering;
+
+use rune::tok::{radius, type_};
+use rune::{Cursor, El, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, Switch};
+use shiv_app::runtime::release_freed_memory;
+use shiv_core::drift::Drift;
+use shiv_core::sidecar::Move;
+
+use super::worker::{
+    browse_local_file, confirm_uninstall, move_order, open_restore_modal, process_next_drop,
+    reload, run_edit_save, run_replace_local, run_restore, run_update_all, submit_local_install,
+    submit_pak_slot, toggle_mod,
+};
+use super::{
+    Hooks, InstalledState, LocalInstallModal, MAX_BLURB_CHARS, ModEditModal, RestoreModal, RowItem,
+    SourceKind, UpdateFileModal,
+};
+use crate::i18n;
+use crate::icons;
+use crate::theme::Palette;
+use crate::ui_kit::{self, KICKER, MICRO_MONO, Tone};
+
+fn installed_header_actions<S: 'static>(
+    state: &InstalledState,
+    game_running: bool,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let updatable = state.updatable_ids().len();
+    let mut actions = row().gap(8.0).center_y();
+    if updatable > 0 {
+        let mut all_btn = Button::new(format!("Update all ({updatable})"))
+            .variant(ButtonVariant::Submit)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| run_update_all(s, hooks));
+        if game_running || state.batch_running {
+            all_btn = all_btn.state(rune_kit::State::Disabled);
+        }
+        actions = actions.child(el().key("inst-update-all").child(all_btn.build(kit)));
+    }
+    actions
+        .child(
+            el().key("inst-check-updates").child(
+                Button::new("Check for updates")
+                    .icon(&icons::REFRESH)
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Regular)
+                    .on_press(move |s: &mut S| reload(s, true, hooks))
+                    .build(kit),
+            ),
+        )
+        .child({
+            let mut add_btn = Button::new("Install a mod")
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| write(s).open_local_modal("", ""));
+            if game_running {
+                add_btn = add_btn.state(rune_kit::State::Disabled);
+            }
+            el().key("inst-add-mod").child(add_btn.build(kit))
+        })
+}
+
+pub(crate) fn view<S: 'static>(
+    state: &InstalledState,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let open_repair = hooks.open_repair;
+    let actions = installed_header_actions(state, game_running, kit, hooks);
+
+    let sub = format!("{} mod(s) in citadel/addons", state.rows.len());
+    let mut page = col()
+        .key("installed-root")
+        .w_full()
+        .h_full()
+        .padding(22.0)
+        .gap(14.0)
+        .child(ui_kit::page_header(
+            i18n::installed_title(),
+            Some(&sub),
+            p,
+            actions,
+        ));
+
+    if game_running {
+        page = page.child(ui_kit::banner::<S>(
+            "inst-running",
+            Tone::Warn,
+            "Deadlock is running \u{2014} load order, enable toggles, and uninstalls are locked.",
+            None,
+            None,
+            None,
+            p,
+            kit,
+        ));
+    }
+    if state.repair_stale {
+        page = page.child(ui_kit::banner(
+            "inst-repair-stale",
+            Tone::Warn,
+            "Repair overlay is out of date.",
+            Some("Your installed mods changed since the repair VPK was last built.".into()),
+            Some(("Open Repair", Box::new(move |s: &mut S| open_repair(s)))),
+            None,
+            p,
+            kit,
+        ));
+    }
+    if let Some((tone, msg)) = &state.banner {
+        page = page.child(ui_kit::banner(
+            "inst-banner",
+            *tone,
+            msg.clone(),
+            None,
+            None,
+            Some(Box::new(move |s: &mut S| write(s).banner = None)),
+            p,
+            kit,
+        ));
+    }
+    if let Some(err) = state.error.as_deref() {
+        page = page.child(ui_kit::banner(
+            "inst-error",
+            Tone::Danger,
+            "Could not list installed mods",
+            Some(err.to_owned()),
+            Some((
+                i18n::retry(),
+                Box::new(move |s: &mut S| reload(s, false, hooks)),
+            )),
+            None,
+            p,
+            kit,
+        ));
+    }
+
+    let list_el = if state.loading && state.rows.is_empty() {
+        el().w_full().grow(1.0).center().child(
+            text("Loading installed mods...")
+                .font(type_::BODY)
+                .color(p.text_muted),
+        )
+    } else if state.rows.is_empty() {
+        el().w_full().grow(1.0).center().child(
+            text("No mods installed yet. Browse the catalog or drop a VPK/archive here.")
+                .font(type_::BODY)
+                .color(p.text_muted),
+        )
+    } else {
+        let mut col_list = col().w_full().gap(10.0).pr(6.0);
+        for (idx, item) in state.rows.iter().enumerate() {
+            col_list = col_list.child(mod_card(state, item, idx, game_running, p, kit, hooks));
+        }
+        col()
+            .key("installed-scroll")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(col_list)
+    };
+
+    let _ = release_freed_memory;
+    page.child(list_el)
+}
+
+fn build_title_row(item: &RowItem, p: &Palette) -> El {
+    let source_pill = match item.source_kind {
+        SourceKind::CompLock => ui_kit::pill(
+            &item.source_label,
+            p.accent_soft,
+            p.accent.alpha(0.45),
+            p.accent,
+        ),
+        SourceKind::GameBanana => ui_kit::pill(&item.source_label, p.pill, p.border, p.text_muted),
+        SourceKind::Registry => ui_kit::pill(&item.source_label, p.ok_soft, p.ok.alpha(0.45), p.ok),
+        SourceKind::Manual => ui_kit::pill(&item.source_label, p.pill, p.border, p.text_subtle),
+    };
+
+    let mut title_row = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(item.name.clone())
+                .font(ui_kit::CARD_TITLE)
+                .color(if item.enabled { p.text } else { p.text_muted })
+                .shrink()
+                .truncate(),
+        )
+        .child(source_pill);
+    if item.nsfw {
+        title_row = title_row.child(ui_kit::pill(
+            "NSFW",
+            p.danger_soft,
+            p.danger.alpha(0.5),
+            p.danger,
+        ));
+    }
+    if item.unverified {
+        title_row = title_row.child(ui_kit::pill(
+            "Unverified",
+            p.warn_soft,
+            p.warn.alpha(0.45),
+            p.warn,
+        ));
+    }
+    match item.drift {
+        Drift::Modified => title_row.child(ui_kit::pill(
+            "Modified",
+            p.warn_soft,
+            p.warn.alpha(0.45),
+            p.warn,
+        )),
+        Drift::UpdateAvailable => title_row.child(ui_kit::pill(
+            "Update available",
+            p.ok_soft,
+            p.ok.alpha(0.45),
+            p.ok,
+        )),
+        Drift::Retired => title_row.child(ui_kit::pill(
+            "Retired",
+            p.danger_soft,
+            p.danger.alpha(0.45),
+            p.danger,
+        )),
+        Drift::Pristine | Drift::Untracked => title_row,
+    }
+}
+
+fn mod_card<S: 'static>(
+    state: &InstalledState,
+    item: &RowItem,
+    idx: usize,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let id = item.id.clone();
+    let thumb = build_thumb_slot(state, item, p);
+    let slot_controls = build_slot_controls(state, item, idx, game_running, p, kit, hooks);
+    let title_row = build_title_row(item, p);
+
+    let blurb = item
+        .notes
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| item.description.clone())
+        .unwrap_or_else(|| {
+            let mut parts = Vec::new();
+            if let Some(a) = &item.author {
+                parts.push(a.clone());
+            }
+            if let Some(v) = &item.version {
+                parts.push(v.clone());
+            }
+            if item.partly_enabled {
+                parts.push("Partly enabled".into());
+            }
+            parts.push(item.pak_summary.clone());
+            parts.join("  \u{b7}  ")
+        });
+    let clipped_blurb: String = blurb.chars().take(MAX_BLURB_CHARS).collect();
+
+    let open_id = item.id.clone();
+    let open_name = item.name.clone();
+    let open_vpks = item.vpks.clone();
+    let open_ver = item.version.clone();
+    let open_kind = item.source_kind;
+    let open_browse = hooks.open_browse_mod;
+    let open_local = hooks.open_local_detail;
+
+    let info_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .shrink()
+        .gap(5.0)
+        .cursor(Cursor::Pointer)
+        .child(title_row)
+        .child(
+            text(clipped_blurb)
+                .font(type_::LABEL)
+                .color(p.text_muted)
+                .w_full()
+                .truncate(),
+        )
+        .on_press(move |s: &mut S| {
+            if matches!(open_kind, SourceKind::GameBanana | SourceKind::Registry) {
+                open_browse(s, &open_id);
+            } else {
+                open_local(s, open_name.clone(), open_vpks.clone(), open_ver.clone());
+            }
+        });
+
+    let actions = build_card_actions(state, item, game_running, p, kit, hooks);
+
+    let toggle_id = id.clone();
+    let mut toggle = Switch::new(item.enabled)
+        .label(format!("Enable {}", item.name))
+        .hide_label()
+        .on_toggle(move |s: &mut S| toggle_mod(s, toggle_id.clone(), hooks));
+    if game_running {
+        toggle = toggle.state(rune_kit::State::Disabled);
+    }
+
+    row()
+        .key(format!("inst-row-{id}"))
+        .w_full()
+        .padding(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(radius::MD)
+        .fill(p.surface)
+        .border(1.0, p.border)
+        .hover_fill(p.surface_raised)
+        .child(slot_controls)
+        .child(el().key(format!("inst-sw-{id}")).child(toggle.build(kit)))
+        .child(thumb)
+        .child(info_col)
+        .child(actions)
+}
+
+fn build_thumb_slot(state: &InstalledState, item: &RowItem, p: &Palette) -> El {
+    let obscure = item.nsfw && !state.show_nsfw;
+    let mut box_el = el()
+        .size(96.0, 54.0)
+        .clip_rounded(radius::SM)
+        .fill(p.sunken)
+        .border(1.0, p.border)
+        .center();
+    if let Some(url) = item.thumb_url.as_deref().filter(|u| !u.is_empty()) {
+        if let Some(px) = state.thumb_pixels.get_display(url, obscure) {
+            box_el = box_el.pixels_fit(px, SurfaceFit::Fill);
+        } else {
+            state.thumbs.request_with_blur(url, obscure);
+            box_el = box_el.child(icon(&icons::CUBE, 18.0).color(p.text_subtle));
+        }
+    } else {
+        box_el = box_el.child(icon(&icons::CUBE, 18.0).color(p.text_subtle));
+    }
+    box_el
+}
+
+fn build_slot_controls<S: 'static>(
+    state: &InstalledState,
+    item: &RowItem,
+    idx: usize,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let id_sub = item.id.clone();
+    let id_ed = item.id.clone();
+    let id_up = item.id.clone();
+    let id_dn = item.id.clone();
+    let fallback_edit = TextEdit::new(format!("{}", idx + 1));
+    let edit_ref = state.pak_inputs.get(&item.id).unwrap_or(&fallback_edit);
+
+    let slot_input = el().w(44.0).child(
+        ui_kit::InputSpec::new("slot-in", edit_ref, "#", move |s: &mut S| {
+            write(s)
+                .pak_inputs
+                .entry(id_ed.clone())
+                .or_insert_with(|| TextEdit::new(""))
+        })
+        .height(28.0)
+        .read_only(game_running)
+        .on_submit(move |s: &mut S, _| submit_pak_slot(s, &id_sub, hooks))
+        .build(p, kit),
+    );
+
+    row().gap(4.0).center_y().child(slot_input).child(
+        col()
+            .gap(2.0)
+            .child(
+                el().size(20.0, 14.0)
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .radius(3.0)
+                    .hover_fill(p.pill_hover)
+                    .child(icon(&icons::ARROW_UP, 10.0).color(p.text_muted))
+                    .on_press(move |s: &mut S| {
+                        if !game_running {
+                            move_order(s, &id_up, Move::Up, hooks);
+                        }
+                    }),
+            )
+            .child(
+                el().size(20.0, 14.0)
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .radius(3.0)
+                    .hover_fill(p.pill_hover)
+                    .child(icon(&icons::ARROW_DOWN, 10.0).color(p.text_muted))
+                    .on_press(move |s: &mut S| {
+                        if !game_running {
+                            move_order(s, &id_dn, Move::Down, hooks);
+                        }
+                    }),
+            ),
+    )
+}
+
+fn build_card_actions<S: 'static>(
+    state: &InstalledState,
+    item: &RowItem,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let id = item.id.clone();
+
+    if let Some(tr) = state.transfers.get(&id) {
+        return col()
+            .w(160.0)
+            .gap(4.0)
+            .child(
+                text(if tr.installing {
+                    "Installing...".to_owned()
+                } else {
+                    format!("Downloading {}%", tr.pct)
+                })
+                .font(MICRO_MONO)
+                .color(p.accent),
+            )
+            .child(
+                Progress::new((!tr.installing).then_some(f32::from(tr.pct) / 100.0)).build(kit),
+            );
+    }
+
+    if state.uninstall_confirm.as_deref() == Some(id.as_str()) {
+        let keep_cb = write;
+        let del_id = id.clone();
+        return row()
+            .gap(6.0)
+            .center_y()
+            .child(text("Delete files?").font(type_::LABEL).color(p.danger))
+            .child(
+                Button::new("Keep")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Regular)
+                    .on_press(move |s: &mut S| keep_cb(s).uninstall_confirm = None)
+                    .build(kit),
+            )
+            .child(
+                Button::new("Delete")
+                    .variant(ButtonVariant::Danger)
+                    .control_size(ControlSize::Regular)
+                    .on_press(move |s: &mut S| confirm_uninstall(s, del_id.clone(), hooks))
+                    .build(kit),
+            );
+    }
+
+    let mut r = row().gap(6.0).center_y();
+    if item.has_update {
+        let upd_id = id.clone();
+        let upd_cb = hooks.update_browse_mod;
+        let mut ubtn = Button::new(
+            item.update_label
+                .as_deref()
+                .map_or_else(|| "Update".to_owned(), |v| format!("Update to {v}")),
+        )
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| upd_cb(s, upd_id.clone()));
+        if game_running {
+            ubtn = ubtn.state(rune_kit::State::Disabled);
+        }
+        r = r.child(ubtn.build(kit));
+    }
+    if item.can_restore {
+        let res_id = id.clone();
+        r = r.child(
+            Button::new("Restore previous")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| open_restore_modal(s, res_id.clone(), hooks))
+                .build(kit),
+        );
+    }
+    let ed_item = item.clone();
+    r = r
+        .child(
+            Button::new(if item.managed { "Edit" } else { "Adopt" })
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| write(s).open_edit_modal(&ed_item))
+                .build(kit),
+        )
+        .child({
+            let un_id = id.clone();
+            let mut dbtn = Button::new("")
+                .icon(&icons::TRASH)
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| write(s).uninstall_confirm = Some(un_id.clone()));
+            if game_running {
+                dbtn = dbtn.state(rune_kit::State::Disabled);
+            }
+            dbtn.build(kit).label("Uninstall mod").help("Uninstall mod")
+        });
+    r
+}
+
+/// Renders active Installed modals or drag-and-drop overlay over the entire window.
+pub(crate) fn overlay_view<S: 'static>(
+    state: &InstalledState,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> Option<El> {
+    if state.drag_hovering {
+        return Some(drop_overlay(p));
+    }
+    if let Some(m) = &state.local_modal {
+        return Some(local_install_dialog(state, m, p, kit, hooks));
+    }
+    if let Some(m) = &state.update_file_modal {
+        return Some(update_file_dialog(m, p, kit, hooks));
+    }
+    if let Some(m) = &state.edit_modal {
+        return Some(edit_mod_dialog(state, m, p, kit, hooks));
+    }
+    if let Some(m) = &state.restore_modal {
+        return Some(restore_dialog(m, p, kit, hooks));
+    }
+    None
+}
+
+fn drop_overlay(p: &Palette) -> El {
+    el().key("drop-overlay")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(p.sunken.alpha(0.84))
+        .child(
+            col()
+                .padding(32.0)
+                .gap(10.0)
+                .center_y()
+                .radius(radius::MD)
+                .fill(p.surface_raised)
+                .border(2.0, p.accent)
+                .child(icon(&icons::FOLDER, 32.0).color(p.accent))
+                .child(
+                    text("Drop .vpk, .zip, .rar, or .7z to install or update")
+                        .font(ui_kit::CARD_TITLE)
+                        .color(p.text),
+                ),
+        )
+}
+
+fn local_install_dialog<S: 'static>(
+    state: &InstalledState,
+    modal: &LocalInstallModal,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let card = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text("INSTALL LOCAL MOD OR LINK")
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    el().grow(1.0).min_w(0.0).child(
+                        ui_kit::InputSpec::new(
+                            "local-src-in",
+                            &state.local_source_input,
+                            "Archive path, .vpk path, or URL...",
+                            move |s: &mut S| &mut write(s).local_source_input,
+                        )
+                        .on_submit(move |s: &mut S, _| submit_local_install(s, hooks))
+                        .build(p, kit),
+                    ),
+                )
+                .child(
+                    Button::new("Browse...")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press(move |s: &mut S| browse_local_file(s, hooks))
+                        .build(kit),
+                ),
+        )
+        .child(
+            ui_kit::InputSpec::new(
+                "local-name-in",
+                &state.local_name_input,
+                "Optional display name...",
+                move |s: &mut S| &mut write(s).local_name_input,
+            )
+            .build(p, kit),
+        );
+
+    let card = if let Some(err) = &modal.error {
+        card.child(
+            text(err.clone())
+                .font(type_::LABEL)
+                .color(p.danger)
+                .w_full()
+                .wrap(),
+        )
+    } else {
+        card
+    };
+
+    let card = card.child(ui_kit::modal_footer(vec![
+        Button::new("Cancel")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| {
+                if let Some(m) = write(s).local_modal.take()
+                    && let Some(c) = m.link_cancel
+                {
+                    c.store(true, Ordering::Relaxed);
+                }
+            })
+            .build(kit),
+        {
+            let mut b = Button::new(if modal.busy {
+                "Installing..."
+            } else {
+                "Install"
+            })
+            .variant(ButtonVariant::Submit)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| submit_local_install(s, hooks));
+            if modal.busy {
+                b = b.state(rune_kit::State::Disabled);
+            }
+            b.build(kit)
+        },
+    ]));
+
+    ui_kit::modal_backdrop(
+        "local-install-dlg",
+        520.0,
+        p,
+        card,
+        Some(Box::new(move |s: &mut S| {
+            write(s).local_modal = None;
+        })),
+    )
+}
+
+fn update_file_dialog<S: 'static>(
+    modal: &UpdateFileModal,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let file_as_new = modal.file.clone();
+    let mut actions = vec![
+        Button::new("Cancel")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| {
+                write(s).update_file_modal = None;
+                process_next_drop(s, hooks);
+            })
+            .build(kit),
+    ];
+    if modal.allow_new {
+        actions.push(
+            Button::new("Install as new mod")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| {
+                    let st = write(s);
+                    st.update_file_modal = None;
+                    st.open_local_modal(&file_as_new.display().to_string(), "");
+                })
+                .build(kit),
+        );
+    }
+    actions.push(
+        Button::new(if modal.busy {
+            "Updating..."
+        } else {
+            "Replace existing"
+        })
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| run_replace_local(s, hooks))
+        .build(kit),
+    );
+
+    let mut card = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text("UPDATE MATCHING MOD")
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
+        .child(
+            text(modal.target_name.clone())
+                .font(ui_kit::CARD_TITLE)
+                .color(p.text),
+        )
+        .child(
+            text(format!(
+                "Matched {} ({}). Replace existing files while keeping its pak slot and notes?",
+                modal.file.display(),
+                modal.reason
+            ))
+            .font(type_::LABEL)
+            .color(p.text_muted)
+            .w_full()
+            .wrap(),
+        );
+    if let Some(err) = &modal.error {
+        card = card.child(
+            text(err.clone())
+                .font(type_::LABEL)
+                .color(p.danger)
+                .w_full()
+                .wrap(),
+        );
+    }
+    card = card.child(ui_kit::modal_footer(actions));
+
+    ui_kit::modal_backdrop::<S>("update-file-dlg", 500.0, p, card, None)
+}
+
+fn edit_mod_dialog<S: 'static>(
+    state: &InstalledState,
+    modal: &ModEditModal,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let mut card = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(if modal.adopt {
+                "ADOPT UNMANAGED VPK"
+            } else {
+                "EDIT MOD METADATA"
+            })
+            .font(KICKER)
+            .color(p.text_subtle),
+        )
+        .child(
+            ui_kit::InputSpec::new(
+                "edit-mod-name",
+                &state.edit_name_input,
+                "Mod display name...",
+                move |s: &mut S| &mut write(s).edit_name_input,
+            )
+            .build(p, kit),
+        )
+        .child(
+            ui_kit::InputSpec::new(
+                "edit-mod-pak",
+                &state.edit_pak_input,
+                "Optional pak number (01-99)...",
+                move |s: &mut S| &mut write(s).edit_pak_input,
+            )
+            .build(p, kit),
+        )
+        .child(
+            ui_kit::InputSpec::new(
+                "edit-mod-notes",
+                &state.edit_notes_input,
+                "Personal notes...",
+                move |s: &mut S| &mut write(s).edit_notes_input,
+            )
+            .build(p, kit),
+        );
+    if let Some(err) = &modal.error {
+        card = card.child(text(err.clone()).font(type_::LABEL).color(p.danger));
+    }
+    card = card.child(ui_kit::modal_footer(vec![
+        Button::new("Cancel")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| write(s).edit_modal = None)
+            .build(kit),
+        Button::new(if modal.adopt { "Adopt" } else { "Save" })
+            .variant(ButtonVariant::Submit)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| run_edit_save(s, hooks))
+            .build(kit),
+    ]));
+
+    ui_kit::modal_backdrop(
+        "edit-mod-dlg",
+        460.0,
+        p,
+        card,
+        Some(Box::new(move |s: &mut S| write(s).edit_modal = None)),
+    )
+}
+
+fn restore_dialog<S: 'static>(modal: &RestoreModal, p: &Palette, kit: &Kit, hooks: Hooks<S>) -> El {
+    let write = hooks.write;
+    let id = modal.mod_id.clone();
+    let card = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text("RESTORE PREVIOUS BACKUP")
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
+        .child(
+            text(modal.name.clone())
+                .font(ui_kit::CARD_TITLE)
+                .color(p.text),
+        )
+        .child(
+            text(format!(
+                "Swap current version ({}) with backed up version ({})?",
+                modal.current_ver.as_deref().unwrap_or("current"),
+                modal
+                    .backup
+                    .sidecar
+                    .version_label
+                    .as_deref()
+                    .unwrap_or("backup")
+            ))
+            .font(type_::LABEL)
+            .color(p.text_muted)
+            .w_full()
+            .wrap(),
+        )
+        .child(ui_kit::modal_footer(vec![
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| write(s).restore_modal = None)
+                .build(kit),
+            Button::new("Restore backup")
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| run_restore(s, id.clone(), hooks))
+                .build(kit),
+        ]));
+
+    ui_kit::modal_backdrop(
+        "restore-dlg",
+        460.0,
+        p,
+        card,
+        Some(Box::new(move |s: &mut S| write(s).restore_modal = None)),
+    )
+}

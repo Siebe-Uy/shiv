@@ -13,6 +13,7 @@ use shiv_api::{
 };
 use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::{open_system_link, spawn_open_link, spawn_worker};
+use shiv_app::update_target::{Target, asset_for, detect_target};
 use shiv_core::registry::check_download;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -51,33 +52,6 @@ pub(crate) struct UpdaterState {
     target: Target,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Target {
-    Swap(PathBuf),
-    Installer,
-    Managed(&'static str),
-    Dev,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Asset {
-    #[cfg_attr(windows, allow(dead_code))]
-    AppImage,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    Portable,
-    Setup,
-}
-
-impl Asset {
-    fn file_name(self, version: &str) -> String {
-        match self {
-            Self::AppImage => format!("Shiv-{version}-x86_64.AppImage"),
-            Self::Portable => format!("Shiv-{version}-x64-portable.exe"),
-            Self::Setup => format!("Shiv-{version}-x64-setup.exe"),
-        }
-    }
-}
-
 impl UpdaterState {
     pub(crate) fn new() -> Self {
         Self {
@@ -90,61 +64,6 @@ impl UpdaterState {
     pub(crate) fn can_self_update(&self) -> bool {
         asset_for(&self.target).is_some()
     }
-}
-
-fn detect_target() -> Target {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let under_target_cargo = exe.parent().is_some_and(|dir| {
-        dir.file_name()
-            .is_some_and(|n| n == "release" || n == "debug")
-            && dir
-                .parent()
-                .is_some_and(|g| g.file_name().is_some_and(|n| n == "target"))
-    });
-    if exe.as_os_str().is_empty() || under_target_cargo {
-        return Target::Dev;
-    }
-    if let Some(appimage) = std::env::var("APPIMAGE").ok().filter(|v| !v.is_empty()) {
-        return Target::Swap(PathBuf::from(appimage));
-    }
-    if std::env::var("FLATPAK_ID").is_ok() {
-        return Target::Managed("Flatpak installs update through `flatpak update`.");
-    }
-    if exe.starts_with("/nix/store") {
-        return Target::Managed("Nix installs update through the shiv flake input.");
-    }
-    if exe.parent().is_some_and(|dir| dir == Path::new("/usr/bin")) {
-        return Target::Managed("A distro package updates through your package manager.");
-    }
-    if sibling(&exe, "unins000.exe").try_exists().unwrap_or(false) {
-        return Target::Installer;
-    }
-    Target::Swap(exe)
-}
-
-fn sibling(path: &Path, name: &str) -> PathBuf {
-    path.parent().unwrap_or(path).join(name)
-}
-
-fn asset_for(target: &Target) -> Option<Asset> {
-    match target {
-        Target::Swap(path) => asset_of_swap(path),
-        Target::Installer => Some(Asset::Setup),
-        Target::Managed(_) | Target::Dev => None,
-    }
-}
-
-#[cfg(windows)]
-#[allow(clippy::unnecessary_wraps)]
-fn asset_of_swap(_path: &Path) -> Option<Asset> {
-    Some(Asset::Portable)
-}
-
-#[cfg(not(windows))]
-fn asset_of_swap(path: &Path) -> Option<Asset> {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("AppImage"))
-        .then_some(Asset::AppImage)
 }
 
 pub(crate) fn check_for_updates<S: 'static>(

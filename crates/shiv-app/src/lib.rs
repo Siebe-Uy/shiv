@@ -7,12 +7,15 @@
 )]
 
 pub mod cli;
+pub mod complock_calc;
 pub mod describe;
 pub mod format;
 pub mod game_locator;
 pub mod link_target;
 pub mod log;
+pub mod omarchy;
 pub mod pack_store;
 pub mod runtime;
 pub mod source_filter;
 pub mod thumbs;
+pub mod update_target;

@@ -22,9 +22,12 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::Path;
 
 const FILE_RULE: &str = "a file read or write on the event loop; move it into a \
                          spawn_worker closure (only stat-class checks may run here)";
+const INDEX_BUILD_RULE: &str = "CatalogIndex::build on the event loop; build the catalog \
+                                index inside spawn_worker or a Worker-body helper";
 const DIALOG_RULE: &str = "a file dialog on the event loop; construct and show it \
                            in a spawn_worker closure";
 const NETWORK_RULE: &str = "network on the event loop; the request belongs in a \
@@ -63,6 +66,7 @@ const MODULES_UNDER_GUARD: &[&str] = &[
     "repair",
     "samples",
     "settings",
+    "shell",
     "theme",
     "thumbs_pool",
     "ui_kit",
@@ -70,7 +74,10 @@ const MODULES_UNDER_GUARD: &[&str] = &[
 ];
 
 /// `src/main.rs` modules outside the guards, each with a documented reason.
-const MODULES_OUTSIDE_THE_GUARDS: &[(&str, &str)] = &[];
+const MODULES_OUTSIDE_THE_GUARDS: &[(&str, &str)] = &[(
+    "scenes",
+    "offline showcase/screenshot fixture loaders; never run on the live event loop",
+)];
 
 #[derive(Debug, PartialEq)]
 struct Finding {
@@ -581,6 +588,11 @@ impl<'s> Walker<'s> {
                     self.blocker(start, FILE_RULE);
                 }
             }
+            "CatalogIndex" if colons => {
+                if self.source[end + 2..].starts_with("build(") {
+                    self.blocker(start, INDEX_BUILD_RULE);
+                }
+            }
             "rfd" if colons => self.blocker(start, DIALOG_RULE),
             "ureq" if colons => {
                 if !self.source[end + 2..].starts_with(AGENT_PREFIX) {
@@ -838,13 +850,46 @@ fn read_controller(path: &str) -> String {
     std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("could not read {path}: {e}"))
 }
 
+fn collect_rs_recursive(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()));
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_recursive(root, &path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(rel);
+        }
+    }
+}
+
 fn controller_files() -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = vec![MAIN_FILE.to_owned()];
-    files.extend(
-        MODULES_UNDER_GUARD
-            .iter()
-            .map(|module| format!("src/{module}.rs")),
-    );
+    for module in MODULES_UNDER_GUARD {
+        let flat = format!("src/{module}.rs");
+        let dir = root.join(format!("src/{module}"));
+        if root.join(&flat).is_file() {
+            files.push(flat);
+        } else if dir.is_dir() {
+            let mut sub = Vec::new();
+            collect_rs_recursive(root, &dir, &mut sub);
+            assert!(
+                !sub.is_empty(),
+                "guarded module directory src/{module}/ contains no .rs files"
+            );
+            files.extend(sub);
+        } else {
+            panic!("guarded module {module} has neither {flat} nor src/{module}/");
+        }
+    }
+    files.sort();
+    files.dedup();
     files
 }
 
@@ -1049,7 +1094,7 @@ fn planted_offenses_in_real_controllers_are_caught() {
                           let _ = std::fs::read_to_string(\"x\");\n    loop {\n        \
                           if queue.lock().unwrap().pop().is_none() {\n            \
                           std::thread::sleep(Duration::from_millis(5));\n        }\n    }\n}\n";
-    for file in [MAIN_FILE, "src/browse.rs"] {
+    for file in [MAIN_FILE, "src/browse/mod.rs", "src/browse/worker.rs"] {
         let source = format!("{}{}", read_controller(file), CANARY);
         let blockers = event_loop_blockers(&source);
         assert_eq!(blockers.len(), 2, "{file}: {blockers:?}");
@@ -1231,4 +1276,62 @@ fn guards_catch_thread_local_access_in_workers() {
     let hits = worker_thread_locals(bad);
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(hits[0].excerpt.contains("STATE.with"));
+}
+
+#[test]
+fn every_rs_file_under_src_is_guarded() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut all_src = Vec::new();
+    collect_rs_recursive(root, &root.join("src"), &mut all_src);
+    all_src.sort();
+
+    let mut allowed: BTreeSet<String> = controller_files().into_iter().collect();
+    for (outside, _) in MODULES_OUTSIDE_THE_GUARDS {
+        let flat = format!("src/{outside}.rs");
+        let dir = root.join(format!("src/{outside}"));
+        if root.join(&flat).is_file() {
+            allowed.insert(flat);
+        } else if dir.is_dir() {
+            let mut sub = Vec::new();
+            collect_rs_recursive(root, &dir, &mut sub);
+            allowed.extend(sub);
+        }
+    }
+
+    let unguarded: Vec<_> = all_src
+        .into_iter()
+        .filter(|path| !allowed.contains(path))
+        .collect();
+    assert!(
+        unguarded.is_empty(),
+        "source files under src/ missing from MODULES_UNDER_GUARD / MODULES_OUTSIDE_THE_GUARDS: {unguarded:?}"
+    );
+}
+
+#[test]
+fn guards_catch_catalog_index_build_on_event_loop() {
+    let bad = r#"
+        fn ui_refresh(catalog: &[ModDto]) {
+            let _ = CatalogIndex::build(catalog);
+        }
+    "#;
+    let blockers = event_loop_blockers(bad);
+    assert_eq!(blockers.len(), 1, "{blockers:?}");
+    assert_eq!(blockers[0].rule, INDEX_BUILD_RULE);
+
+    let lawful = r#"
+        /// Worker body: builds the catalog index off the UI thread.
+        fn build_worker(catalog: &[ModDto]) -> CatalogIndex {
+            CatalogIndex::build(catalog)
+        }
+
+        fn trigger_refresh(catalog: Vec<ModDto>) {
+            spawn_worker("idx", move || build_worker(&catalog), |_| {});
+        }
+    "#;
+    assert!(
+        event_loop_blockers(lawful).is_empty(),
+        "{:?}",
+        event_loop_blockers(lawful)
+    );
 }

@@ -1,0 +1,443 @@
+//! CompLock Pack Studio powered by `rune-kit` (`Slider`, `Switch`, `RollingText`, `SegmentedControl`, `Button`) and `rune-i18n`.
+
+mod cards;
+mod fov_receipt;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use rune::tok::TextStyle;
+use rune::{El, ScrollSpec, col, row};
+use rune_kit::Kit;
+use shiv_app::complock_calc::{
+    estimate_fps_gain as calc_fps_gain, resolve_manifest as calc_manifest,
+};
+pub(crate) use shiv_app::complock_calc::{
+    format_signed_pct, fov_degrees, fov_stock_box_ratio, fov_stops, fov_zoom_scale,
+};
+use shiv_app::pack_store::PackStore;
+use shiv_app::thumbs::{PixelBuffer, Shape};
+use shiv_core::complock::{PackLoad, PackOption};
+
+use crate::i18n;
+use crate::performance::{self, PerfState};
+use crate::samples;
+use crate::theme::Palette;
+use crate::thumbs_pool::{ThumbPixels, ThumbPool};
+use crate::ui_kit;
+
+pub(super) const PREVIEW_W: f32 = 512.0;
+pub(super) const PREVIEW_H: f32 = 288.0;
+const PREVIEW_CACHE_CAP: usize = 18;
+const PREVIEW_BUDGET: usize = 4 * 1024 * 1024;
+
+pub(super) const KICKER: TextStyle = TextStyle::new(10.5, 700.0).mono().tracking(0.8);
+pub(super) const PAGE_TITLE: TextStyle = TextStyle::new(22.0, 700.0);
+pub(super) const CARD_TITLE: TextStyle = TextStyle::new(14.5, 650.0);
+pub(super) const BIG_METRIC: TextStyle = TextStyle::new(24.0, 700.0).mono();
+pub(super) const METRIC: TextStyle = TextStyle::new(12.5, 650.0).mono();
+pub(super) const MICRO_MONO: TextStyle = TextStyle::new(10.5, 600.0).mono();
+
+/// Quick section filter bar inside CompLock Studio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CompLockSection {
+    #[default]
+    All,
+    Base,
+    Effects,
+    Physics,
+}
+
+impl CompLockSection {
+    pub(super) const ALL: [Self; 4] = [Self::All, Self::Base, Self::Effects, Self::Physics];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::All => i18n::section_all(),
+            Self::Base => i18n::section_base(),
+            Self::Effects => i18n::section_effects(),
+            Self::Physics => i18n::section_physics(),
+        }
+    }
+
+    pub(super) fn shows_base(self) -> bool {
+        matches!(self, Self::All | Self::Base)
+    }
+
+    pub(super) fn shows_group(self, group_id: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Base => group_id == "engine",
+            Self::Effects => group_id == "effects",
+            Self::Physics => matches!(group_id, "physics" | "visibility"),
+        }
+    }
+}
+
+/// Resolved pak/convar summary item shown in the right receipt rail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ManifestEntry {
+    pub(crate) title: String,
+    pub(crate) detail: String,
+}
+
+/// Interactive state for the CompLock Pack Studio screen.
+pub(crate) struct CompLockState {
+    pub(crate) pack_store: Arc<PackStore>,
+    pub(crate) pack: Arc<PackLoad>,
+    pub(crate) section: CompLockSection,
+    pub(crate) fov_value: String,
+    pub(crate) hud_choice: usize,
+    pub(crate) enabled: BTreeSet<String>,
+    pub(crate) option_choices: BTreeMap<String, String>,
+    pub(crate) collapsed_groups: BTreeSet<String>,
+    pub(crate) expanded_preview: Option<String>,
+    pub(crate) hud_gallery_open: bool,
+    pub(crate) compare_split: f32,
+    pub(crate) preview_pool: ThumbPool,
+    pub(crate) preview_pixels: ThumbPixels,
+}
+
+impl CompLockState {
+    pub(crate) fn with_store(pack_store: Arc<PackStore>) -> Self {
+        let pack = pack_store.current();
+        let preview_pool =
+            ThumbPool::with_shape("shiv-rune-preview", PREVIEW_BUDGET, 2, Shape::Fit(960, 540));
+        let mut state = Self {
+            pack_store,
+            pack,
+            section: CompLockSection::All,
+            fov_value: String::new(),
+            hud_choice: 0,
+            enabled: BTreeSet::new(),
+            option_choices: BTreeMap::new(),
+            collapsed_groups: BTreeSet::new(),
+            expanded_preview: None,
+            hud_gallery_open: false,
+            compare_split: 0.50,
+            preview_pool,
+            preview_pixels: ThumbPixels::new(PREVIEW_CACHE_CAP),
+        };
+        state.reset_defaults();
+        state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new() -> Self {
+        Self::with_store(Arc::new(PackStore::system(env!("CARGO_PKG_VERSION"))))
+    }
+
+    pub(crate) fn reset_defaults(&mut self) {
+        self.pack = self.pack_store.current();
+        self.section = CompLockSection::All;
+        self.fov_value = self
+            .pack
+            .fov()
+            .map_or_else(|| "2.15".to_owned(), |f| f.default.clone());
+        self.hud_choice = self
+            .pack
+            .hud()
+            .and_then(|h| h.choices.iter().position(|c| c.default))
+            .unwrap_or(0);
+        self.enabled.clear();
+        self.option_choices.clear();
+        self.collapsed_groups.clear();
+        for opt in self.pack.options() {
+            if opt.default_on {
+                self.enabled.insert(opt.id.clone());
+            }
+            if let Some(def) = opt
+                .choices
+                .iter()
+                .find(|c| c.default)
+                .or_else(|| opt.choices.first())
+            {
+                self.option_choices.insert(opt.id.clone(), def.id.clone());
+            }
+        }
+        self.expanded_preview = None;
+        self.hud_gallery_open = false;
+        self.compare_split = 0.50;
+    }
+
+    pub(crate) fn seed_showcase(
+        &mut self,
+        section: CompLockSection,
+        fov: &str,
+        expanded_option: Option<&str>,
+        hud_gallery: bool,
+        split: f32,
+    ) {
+        self.reset_defaults();
+        self.section = section;
+        fov.clone_into(&mut self.fov_value);
+        self.enabled.insert("lowdetailmap".to_owned());
+        self.expanded_preview = expanded_option.map(ToOwned::to_owned);
+        self.hud_gallery_open = hud_gallery;
+        self.compare_split = split.clamp(0.0, 1.0);
+        samples::seed_complock_previews(&mut self.preview_pixels, &self.pack);
+    }
+
+    pub(crate) fn sync_from_store(&mut self) {
+        self.pack = self.pack_store.current();
+    }
+
+    pub(crate) fn drain_completed(&mut self) -> bool {
+        let items = self.preview_pool.drain_completed();
+        if items.is_empty() {
+            return false;
+        }
+        for (url, img, _) in items {
+            let (w, h) = (img.width(), img.height());
+            self.preview_pixels.insert_rgba(url, w, h, img.into_rgba());
+        }
+        true
+    }
+
+    pub(crate) fn trim_previews(&mut self) {
+        self.preview_pool.clear();
+        self.preview_pixels.clear_and_trim();
+    }
+
+    pub(crate) fn toggle_option(&mut self, id: &str) {
+        if !self.enabled.remove(id) {
+            self.enabled.insert(id.to_owned());
+        }
+    }
+
+    pub(crate) fn toggle_group_collapsed(&mut self, group_id: &str) {
+        if !self.collapsed_groups.remove(group_id) {
+            self.collapsed_groups.insert(group_id.to_owned());
+        }
+    }
+
+    pub(crate) fn select_option_choice(&mut self, option_id: &str, choice_id: &str) {
+        self.enabled.insert(option_id.to_owned());
+        self.option_choices
+            .insert(option_id.to_owned(), choice_id.to_owned());
+    }
+
+    pub(crate) fn toggle_preview(&mut self, option_id: &str, default_split: u8) {
+        if self.expanded_preview.as_deref() == Some(option_id) {
+            self.expanded_preview = None;
+        } else {
+            self.expanded_preview = Some(option_id.to_owned());
+            self.compare_split = (f32::from(default_split) / 100.0).clamp(0.1, 0.9);
+        }
+    }
+
+    pub(crate) fn set_fov(&mut self, value: &str) {
+        value.clone_into(&mut self.fov_value);
+    }
+
+    pub(crate) fn set_fov_index(&mut self, index: f32) {
+        let Some(fov) = self.pack.fov() else {
+            return;
+        };
+        let stops = fov_stops(fov);
+        if stops.is_empty() {
+            return;
+        }
+        let clamped = index
+            .round()
+            .clamp(0.0, 64.0)
+            .to_string()
+            .parse::<usize>()
+            .unwrap_or(0)
+            .min(stops.len().saturating_sub(1));
+        self.fov_value.clone_from(&stops[clamped]);
+    }
+
+    pub(crate) fn step_fov(&mut self, delta: isize) {
+        let Some(fov) = self.pack.fov() else {
+            return;
+        };
+        let stops = fov_stops(fov);
+        if stops.is_empty() {
+            return;
+        }
+        let cur = stops.iter().position(|v| v == &self.fov_value).unwrap_or(0);
+        let next = cur
+            .saturating_add_signed(delta)
+            .min(stops.len().saturating_sub(1));
+        self.fov_value.clone_from(&stops[next]);
+    }
+}
+
+/// Estimates combined FPS gain `(avg_fraction, low_fraction)` matching deadlockconfig.com.
+pub(crate) fn estimate_fps_gain(pack: &PackLoad, state: &CompLockState) -> (f64, f64) {
+    calc_fps_gain(
+        pack,
+        state.hud_choice,
+        &state.enabled,
+        &state.option_choices,
+    )
+}
+
+/// Resolves active VPK manifest + `gameinfo.gi` summary + total download bytes.
+pub(crate) fn resolve_manifest(
+    pack: &PackLoad,
+    state: &CompLockState,
+) -> (Vec<ManifestEntry>, u64) {
+    let resolved = calc_manifest(
+        pack,
+        state.hud_choice,
+        &state.fov_value,
+        &state.enabled,
+        &state.option_choices,
+    );
+    let mut list: Vec<ManifestEntry> = resolved
+        .paks
+        .into_iter()
+        .map(|p| ManifestEntry {
+            title: p.title,
+            detail: p.detail,
+        })
+        .collect();
+    list.push(ManifestEntry {
+        title: "gameinfo.gi".to_owned(),
+        detail: i18n::convar_count(resolved.convar_count),
+    });
+    (list, resolved.total_bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_feed<S: 'static>(
+    state: &CompLockState,
+    perf: &PerfState,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    lens: fn(&mut S) -> &mut CompLockState,
+    perf_hooks: performance::Hooks<S>,
+) -> El {
+    let pack = &state.pack;
+    let mut feed = col().w_full().gap(16.0);
+    if let Some((tone, msg)) = &perf.pack_banner {
+        let pw = perf_hooks.write;
+        feed = feed.child(ui_kit::banner(
+            "complock-pack-banner",
+            *tone,
+            msg.clone(),
+            None,
+            None,
+            Some(Box::new(move |s: &mut S| pw(s).pack_banner = None)),
+            p,
+            kit,
+        ));
+    }
+    if state.section.shows_base() {
+        if let Some(gi) = pack.gameinfo_card() {
+            feed = feed.child(cards::gameinfo_card(
+                state,
+                perf,
+                gi,
+                game_running,
+                p,
+                kit,
+                lens,
+                perf_hooks,
+            ));
+        }
+        if let Some(hud) = pack.hud() {
+            feed = feed.child(cards::hud_card(
+                state,
+                perf,
+                Arc::clone(pack),
+                hud,
+                game_running,
+                p,
+                kit,
+                lens,
+                perf_hooks,
+            ));
+        }
+    }
+    for grp in pack.groups() {
+        if !state.section.shows_group(&grp.id) {
+            continue;
+        }
+        let group_opts: Vec<&PackOption> = pack
+            .options()
+            .iter()
+            .filter(|o| o.group.as_deref() == Some(grp.id.as_str()))
+            .collect();
+        if !group_opts.is_empty() {
+            feed = feed.child(cards::option_group(
+                state,
+                perf,
+                pack,
+                grp,
+                &group_opts,
+                game_running,
+                p,
+                kit,
+                lens,
+                perf_hooks,
+            ));
+        }
+    }
+    feed.child(cards::web_configurators_card::<S>(perf, p, kit))
+}
+
+/// Renders the CompLock Pack Studio screen with real pack deployment and pending `gameinfo.gi` staging.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn view<S: 'static>(
+    state: &CompLockState,
+    perf: &PerfState,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    lens: fn(&mut S) -> &mut CompLockState,
+    perf_hooks: performance::Hooks<S>,
+) -> El {
+    let pack = &state.pack;
+    let header = cards::complock_header::<S>(pack, p, kit);
+    let sections = cards::section_bar(state.section, kit, lens);
+    let feed = build_feed(state, perf, game_running, p, kit, lens, perf_hooks);
+
+    let scroll_pane = col()
+        .key("complock-scroll")
+        .grow(1.0)
+        .h_full()
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(feed.pb(20.0));
+
+    let body = row()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .gap(18.0)
+        .child(scroll_pane)
+        .child(fov_receipt::receipt_rail(
+            state,
+            perf,
+            pack,
+            game_running,
+            p,
+            kit,
+            lens,
+            perf_hooks,
+        ));
+
+    let mut root = col().key("complock-root").w_full().h_full().child(
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(22.0)
+            .gap(14.0)
+            .child(header)
+            .child(sections)
+            .child(body),
+    );
+    if let Some(footer) = performance::pending_footer(perf, game_running, p, kit, perf_hooks) {
+        root = root.child(footer);
+    }
+    root
+}

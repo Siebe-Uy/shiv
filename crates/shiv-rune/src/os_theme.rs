@@ -4,15 +4,11 @@
 //! workers (never on the UI event loop).
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::PathBuf;
 
 use rune::Color;
+use shiv_app::omarchy::{parse_flat_kv, parse_hex_rgba, read_raw_omarchy_theme};
 
 use crate::theme::{Palette, contrast_fg, luminance, mix_color, rgb};
-
-const MAX_COLORS_BYTES: u64 = 64 * 1024;
-const MAX_META_BYTES: u64 = 1024;
 
 /// Active Omarchy color theme parsed from the user's state/config directory.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,115 +19,21 @@ pub(crate) struct OmarchyTheme {
     pub(crate) palette: Palette,
 }
 
-fn candidate_theme_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(state) = std::env::var("XDG_STATE_HOME")
-        && !state.trim().is_empty()
-    {
-        dirs.push(PathBuf::from(state.trim()).join("omarchy/current/theme"));
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        let home_path = PathBuf::from(home.trim());
-        dirs.push(home_path.join(".local/state/omarchy/current/theme"));
-        if let Ok(cfg) = std::env::var("XDG_CONFIG_HOME")
-            && !cfg.trim().is_empty()
-        {
-            dirs.push(PathBuf::from(cfg.trim()).join("omarchy/current/theme"));
-        }
-        dirs.push(home_path.join(".config/omarchy/current/theme"));
-    }
-    dirs
-}
-
-/// Worker body: reads up to `max_bytes` from a theme metadata file.
-fn read_bounded_utf8(path: &std::path::Path, max_bytes: u64) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > max_bytes {
-        return None;
-    }
-    fs::read_to_string(path).ok()
-}
-
 /// Worker body: reads the active Omarchy theme from disk when running under an Omarchy setup.
 #[must_use]
 pub(crate) fn load_omarchy_theme() -> Option<OmarchyTheme> {
-    for dir in candidate_theme_dirs() {
-        let colors_path = dir.join("colors.toml");
-        let Some(contents) = read_bounded_utf8(&colors_path, MAX_COLORS_BYTES) else {
-            continue;
-        };
-        let parent = dir.parent();
-        let name = parent
-            .and_then(|p| read_bounded_utf8(&p.join("theme.name"), MAX_META_BYTES))
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let generation = parent
-            .and_then(|p| read_bounded_utf8(&p.join("theme.generation"), MAX_META_BYTES))
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        if let Some(parsed) = parse_omarchy_colors(&contents, name, generation) {
-            return Some(parsed);
-        }
-    }
-    None
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    for (idx, ch) in line.char_indices() {
-        match ch {
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '#' if !in_double && !in_single => return &line[..idx],
-            _ => {}
-        }
-    }
-    line
-}
-
-fn parse_flat_kv(src: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for raw_line in src.lines() {
-        let clean = strip_toml_comment(raw_line).trim();
-        if clean.is_empty() || clean.starts_with('[') {
-            continue;
-        }
-        let Some((k, v)) = clean.split_once('=') else {
-            continue;
-        };
-        let key = k.trim().to_ascii_lowercase();
-        let mut val = v.trim();
-        if let Some(inner) = val
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-        {
-            val = inner;
-        }
-        if !key.is_empty() && !val.is_empty() {
-            map.insert(key, val.to_owned());
-        }
-    }
-    map
+    let raw = read_raw_omarchy_theme()?;
+    build_omarchy_theme(&raw.kv, raw.name, raw.generation)
 }
 
 fn parse_hex_color(raw: &str) -> Option<Color> {
-    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
-    if hex.len() != 6 && hex.len() != 8 {
-        return None;
+    let c = parse_hex_rgba(raw)?;
+    let base = rgb(c.r, c.g, c.b);
+    if c.a < u8::MAX {
+        Some(base.alpha(f32::from(c.a) / 255.0))
+    } else {
+        Some(base)
     }
-    let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
-    let color = rgb(red, green, blue);
-    if hex.len() == 8 {
-        let alpha = u8::from_str_radix(&hex[6..8], 16).ok()?;
-        return Some(color.alpha(f32::from(alpha) / 255.0));
-    }
-    Some(color)
 }
 
 /// Parses Omarchy `colors.toml` content into a complete UI [`Palette`].
@@ -142,6 +44,14 @@ pub(crate) fn parse_omarchy_colors(
     generation: Option<String>,
 ) -> Option<OmarchyTheme> {
     let kv = parse_flat_kv(src);
+    build_omarchy_theme(&kv, name, generation)
+}
+
+fn build_omarchy_theme(
+    kv: &BTreeMap<String, String>,
+    name: Option<String>,
+    generation: Option<String>,
+) -> Option<OmarchyTheme> {
     let col = |key: &str| kv.get(key).and_then(|v| parse_hex_color(v));
 
     let bg = col("background")?;
