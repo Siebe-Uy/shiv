@@ -2417,6 +2417,14 @@ mod tests {
     use rune::{Env, Runtime};
     use shiv_api::SortKey;
 
+    static I18N_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_i18n() -> std::sync::MutexGuard<'static, ()> {
+        I18N_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn test_runtime() -> Runtime<State> {
         let state = State::new_for_test();
         Runtime::new(
@@ -2432,6 +2440,7 @@ mod tests {
 
     #[test]
     fn sample_scene_virtual_rows_render_filter_category_and_detail() {
+        let _i18n_guard = lock_i18n();
         let mut rt = test_runtime();
         rt.frame(0.0);
 
@@ -2533,6 +2542,7 @@ mod tests {
 
     #[test]
     fn all_nine_screens_and_settings_tabs_render_and_switch_cleanly() {
+        let _i18n_guard = lock_i18n();
         let mut rt = test_runtime();
         rt.frame(0.0);
 
@@ -2616,6 +2626,7 @@ mod tests {
 
     #[test]
     fn sidebar_collapse_topbar_all_hidden_sections_and_damage_preview() {
+        let _i18n_guard = lock_i18n();
         let mut rt = test_runtime();
         rt.frame(0.0);
         assert!(!rt.state.prefs.sidebar_collapsed);
@@ -2665,6 +2676,7 @@ mod tests {
 
     #[test]
     fn complock_fov_math_and_fps_estimation_are_accurate() {
+        let _i18n_guard = lock_i18n();
         i18n::apply_locale(LangPref::Fixed("de"));
         let mut state = CompLockState::new();
         let pack = state.pack.clone();
@@ -2712,6 +2724,7 @@ mod tests {
 
     #[test]
     fn complock_stage_gives_feedback_and_shows_builder_enabled_and_undo_controls() {
+        let _i18n_guard = lock_i18n();
         let mut s = State::new_for_test();
         s.screen = Screen::CompLock;
         s.complock
@@ -2752,6 +2765,7 @@ mod tests {
 
     #[test]
     fn rune_i18n_covers_all_8_locales_and_russian_plurals() {
+        let _i18n_guard = lock_i18n();
         let ids: Vec<&str> = i18n::locales().iter().map(|l| l.id()).collect();
         assert_eq!(
             ids,
@@ -2856,6 +2870,7 @@ mod tests {
         );
 
         // Fullscreen 1920x1080 uses 2-column Bento layout; narrow 800x840 stacks single-column.
+        let _i18n_guard = lock_i18n();
         let mut s_full = State::new_for_test();
         s_full.screen = Screen::Settings;
         s_full.omarchy_theme = Some(om);
@@ -2905,6 +2920,7 @@ mod tests {
 
     #[test]
     fn installed_list_scrolls_when_populated() {
+        let _i18n_guard = lock_i18n();
         let mut s = State::new_for_test();
         s.screen = Screen::Installed;
         s.installed.seed_showcase();
