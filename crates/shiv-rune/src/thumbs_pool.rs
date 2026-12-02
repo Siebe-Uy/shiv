@@ -133,6 +133,16 @@ impl ThumbPool {
         q.need_blur.clear();
         q.completed.clear();
     }
+
+    #[cfg(test)]
+    pub(crate) fn pending_count(&self) -> usize {
+        self.shared
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending
+            .len()
+    }
 }
 
 impl Drop for ThumbPool {
@@ -293,5 +303,27 @@ impl ThumbPixels {
 
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_completed_caps_queue_at_max_completed_and_evicts_oldest() {
+        let mut q = ThumbQueue::default();
+        for i in 0..(MAX_COMPLETED + 10) {
+            let img = RgbaImage::from_rgba_vec(1, 1, vec![0, 0, 0, 255]);
+            q.push_completed((format!("https://example.test/{i}.png"), img, None));
+        }
+        assert_eq!(q.completed.len(), MAX_COMPLETED);
+        let first = q.completed.front().map(|(u, _, _)| u.as_str());
+        let last = q.completed.back().map(|(u, _, _)| u.as_str());
+        assert_eq!(first, Some("https://example.test/10.png"));
+        assert_eq!(
+            last,
+            Some(format!("https://example.test/{}.png", MAX_COMPLETED + 9).as_str())
+        );
     }
 }

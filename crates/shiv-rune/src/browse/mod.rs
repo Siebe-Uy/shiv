@@ -805,3 +805,123 @@ pub(crate) fn view<S: 'static>(
 
 pub(crate) use detail_view::{download_picker_modal, registries_modal};
 pub(crate) use worker::{refresh_installed_ids, start_install};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::ThemeId;
+    use crate::theme::palette;
+    use shiv_core::registry::AddedSource;
+
+    fn stub_hooks() -> Hooks<BrowseState> {
+        Hooks {
+            read: |s| s,
+            write: |s| s,
+            read_tabs: |s| &s.detail_tabs,
+            write_tabs: |s| &mut s.detail_tabs,
+            edit: |s| &mut s.search,
+            write_activity: |_| unreachable!("not invoked"),
+            write_conflict: |_| unreachable!("not invoked"),
+            handle_of: |_| None,
+            api_url: |_| String::new(),
+            retry: |_| {},
+            select_source: BrowseState::set_source,
+            toggle_nsfw: |s, v| s.set_show_nsfw(v),
+            on_installed_changed: |_| {},
+        }
+    }
+
+    #[test]
+    fn source_and_filter_toggles_preserve_catalog_arc_ptr() {
+        let mut state = BrowseState::new();
+        let base = vec![
+            ModDto {
+                id: "m1".into(),
+                remote_id: "1".into(),
+                name: "Alpha".into(),
+                category: Some("Skins".into()),
+                hero: Some("Haze".into()),
+                ..ModDto::default()
+            },
+            ModDto {
+                id: "m2".into(),
+                remote_id: "2".into(),
+                name: "Audio".into(),
+                is_audio: true,
+                ..ModDto::default()
+            },
+        ];
+        let src = AddedSource {
+            descriptor_url: "https://example.test/dmm-source.json".into(),
+            origin: "https://example.test".into(),
+            source_id: "custom".into(),
+            name: "Custom".into(),
+            api_origins: vec!["https://example.test".into()],
+            download_origins: vec!["https://cdn.example.test".into()],
+            enabled: true,
+        };
+        let extra = ModDto {
+            id: src.mod_id_of("item-1"),
+            remote_id: "item-1".into(),
+            name: "Registry Item".into(),
+            category: Some("HUD".into()),
+            ..ModDto::default()
+        };
+        let bundle = build_catalog_bundle(base, vec![(src.clone(), vec![extra])]);
+        state.gamebanana_enabled = true;
+        state.active_source = SourceKey::All;
+        state.apply_loaded_bundle(bundle, Vec::new());
+
+        let initial_arc = state.mods_arc();
+        state.set_source(SourceKey::Catalog);
+        assert!(Arc::ptr_eq(&initial_arc, &state.mods_arc()));
+        assert_eq!(state.filtered.len(), 2);
+
+        state.set_source(SourceKey::of(&src));
+        assert!(Arc::ptr_eq(&initial_arc, &state.mods_arc()));
+        assert_eq!(state.filtered.len(), 1);
+
+        state.gamebanana_enabled = false;
+        state.refresh_active_sources();
+        assert!(Arc::ptr_eq(&initial_arc, &state.mods_arc()));
+        state.gamebanana_enabled = true;
+        state.set_source(SourceKey::All);
+        state.set_category(CategoryFilter::Category("Skins".into()));
+        state.clear_filters();
+        assert!(Arc::ptr_eq(&initial_arc, &state.mods_arc()));
+        assert_eq!(state.filtered.len(), 3);
+    }
+
+    #[test]
+    fn active_scroll_defers_thumbnail_requests_until_settled() {
+        let mut state = BrowseState::new();
+        let bundle = build_catalog_bundle(
+            vec![ModDto {
+                id: "m1".into(),
+                remote_id: "1".into(),
+                name: "Alpha".into(),
+                thumbnail_url: Some("https://cdn.example.invalid/thumb.png".into()),
+                ..ModDto::default()
+            }],
+            Vec::new(),
+        );
+        state.gamebanana_enabled = true;
+        state.active_source = SourceKey::All;
+        state.apply_loaded_bundle(bundle, Vec::new());
+
+        let now_ms = u64::try_from(state.scroll_epoch.elapsed().as_millis()).unwrap_or(0);
+        state
+            .last_scroll_ms
+            .store(now_ms + 1_000, Ordering::Relaxed);
+        assert!(!state.is_scroll_settled());
+
+        let pal = palette(ThemeId::BrassNoir, true);
+        let kit = crate::theme::kit_for(&pal);
+        let _row = state.build_row(0, &pal, &kit, false, stub_hooks());
+        assert!(state.deferred_thumb_fetch.load(Ordering::Relaxed));
+        assert_eq!(state.thumbs.pending_count(), 0);
+
+        state.last_scroll_ms.store(u64::MAX, Ordering::Relaxed);
+        assert!(state.is_scroll_settled());
+    }
+}

@@ -11,17 +11,16 @@ review.
 
 ## No panics in the libraries or on the event loop
 
-`shiv-core`, `shiv-api`, `shiv-repair`, `shiv-app`, and `shiv-ui` deny `clippy::unwrap_used`
+`shiv-core`, `shiv-api`, `shiv-repair`, `shiv-app`, and `shiv-rune` deny `clippy::unwrap_used`
 and `clippy::expect_used` at the crate root. A library must not panic on the
-user's disk, and a panic on the Slint event loop takes the whole app down
+user's disk, and a panic on the UI event loop takes the whole app down
 (workers report a panic as a message instead — `spawn_worker`).
 
 The few `expect`s that genuinely cannot fail carry a scoped
 `#[allow(clippy::expect_used, reason = "…")]` on a small function that holds
 nothing else, e.g. `sidecar::pak_of` (the filter that guarantees it sits two
 lines above). Unit tests are exempt through `#![cfg_attr(test, allow(...))]`;
-the integration tests in `tests/` are separate crates. Slint's generated
-bindings are exempt through the `generated` module in `main.rs`.
+the integration tests in `tests/` are separate crates.
 
 If you feel the need for `unwrap`, write the error path — a new error variant
 beats a panic on someone's mods folder. Likewise, never index external data
@@ -30,9 +29,8 @@ UTF-8 text) on the event loop or in workers.
 
 ## Pedantic lints are denied at the crate root
 
-`shiv-core`, `shiv-api`, `shiv-app`, and `shiv-ui` also deny `clippy::pedantic` in
-production code (unit tests stay exempt via `#![cfg_attr(test, allow(...))]`,
-and Slint's generated bindings via `generated` in `main.rs`). `clippy.toml`
+`shiv-core`, `shiv-api`, `shiv-app`, and `shiv-rune` also deny `clippy::pedantic` in
+production code (unit tests stay exempt via `#![cfg_attr(test, allow(...))]`). `clippy.toml`
 records Shiv's proper domain nouns in `doc-valid-idents` so `clippy::doc_markdown`
 keeps flagging un-backticked code and paths without noise on prose. Any rare
 exception carries a tightly scoped `#[allow(..., reason = "…")]`.
@@ -42,7 +40,7 @@ exception carries a tightly scoped `#[allow(..., reason = "…")]`.
 Visibility defaults to the narrowest scope (`private` -> `pub(crate)` -> `pub`).
 Internal helpers and modules stay private so the compiler catches dead code;
 never widen visibility to silence warnings. Avoid speculative abstractions and
-magic integer indices (use typed enums such as Slint's screen enum).
+magic integer indices (use typed enums such as `Screen`).
 
 ## No "what" comments; "why" only where code cannot carry it
 
@@ -130,9 +128,9 @@ action, and serialize rapid overlapping persistence writes through
 snapshot. Never read or mutate UI-thread `thread_local!` state from worker
 threads (`spawn_worker`'s `work` or `done` closures): snapshot needed data on
 the UI thread before spawning and perform all UI-state mutations inside
-`upgrade_in_event_loop` (or `AppHandle::update` in Rune). `crates/shiv-rune/tests/guards.rs`,
-`crates/shiv-app/tests/guards.rs`, and `frontends/slint/tests/guards.rs` enforce that
-blocking calls (both raw I/O and `shiv_core` disk/process wrappers) and
+`AppHandle::update` in Rune). `crates/shiv-rune/tests/guards.rs` and
+`crates/shiv-app/tests/guards.rs` enforce that
+blocking calls (both raw I/O, `CatalogIndex::build`, and `shiv_core` disk/process wrappers) and
 `/// Worker body` helpers do not run on the event loop, that workers never
 access `UPPER_CASE.with(` `thread_local!` cells, and that workers park on a
 `Condvar` instead of polling under a lock.
@@ -153,10 +151,10 @@ backed by `scripts/check_pak_occupancy.py`
 ## Dependency budget keeps the shipped binary lean
 
 `scripts/check_dep_budget.py` (enforced in `.github/workflows/ci.yml`) runs
-`cargo tree --locked -p shiv-ui --edges normal` and fails closed if pruned
+`cargo tree --locked -p shiv-rune --edges normal` and fails closed if pruned
 codecs or script engines (`symphonia`, `symphonia-core`, `rquickjs`,
 `intel_tex_2`, `bcdec_rs`, `zstd-sys`, `meshopt`, `texture2ddecoder`) or
-unneeded `image` features enter `shiv-ui`'s runtime dependency graph.
+unneeded `image` features enter `shiv-rune`'s runtime dependency graph.
 
 ## Global caches release when idle
 
@@ -176,7 +174,7 @@ patch release. Schema/model changes bump `model` in `meta.json` and resolve
 `requires_shiv` dynamically by scanning `v*` release tags for
 `MODEL_LEVEL`; Shiv adopts only when `model <= MODEL_LEVEL` and `schema`
 matches, and commits compatible updates to `crates/shiv-core/assets/` as a
-`chore(complock)` seed without bumping `shiv-ui`'s version, tagging `v*`, or
+`chore(complock)` seed without bumping `shiv-rune`'s version, tagging `v*`, or
 dispatching `release.yml`. Enforced by
 `the_watch_publishes_a_prerelease_artifact_without_releasing_shiv`
 (`crates/shiv-core/tests/data_release.rs`), `scripts/test_complock_artifact.py`,

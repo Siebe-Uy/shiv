@@ -44,22 +44,24 @@ in `docs/perf-results.md` before a release tag.
 
 ## The proof obligations, by area
 
-### UI thread (Slint)
+### UI thread (`shiv-rune`)
 
-- **Nothing blocks the event loop.** Proof: `crates/shiv-ui/tests/guards.rs`
-  scans the controller sources and fails on raw I/O/dialog/network/sleep
-  calls, blocking `shiv_core` wrappers, and unqualified `/// Worker body` calls
-  outside `spawn_worker`/`spawn_save`/`spawn_open_link`/`spawn_conflict`
+- **Nothing blocks the event loop.** Proof: `crates/shiv-rune/tests/guards.rs`
+  scans `src/main.rs` and every controller module (and submodule directory)
+  recursively, failing on raw I/O/dialog/network/sleep calls, blocking
+  `shiv_core` wrappers, `CatalogIndex::build`, and unqualified `/// Worker body`
+  calls outside `spawn_worker`/`spawn_save`/`spawn_open_link`/`spawn_conflict`
   closures or `/// Worker body` functions, and bans `thread_local!` `.with(`
   inside worker regions.
-- **Rows are O(1) to render.** Proof: models mutate via `set_row_data` rather
-  than per-frame `Vec` rebuilds. (`SHIV_FRAME_PROBE` + `SHIV_SCROLL_SECS` records
-  per-frame draw, UI-thread CPU, and event-loop turn times on `lea` in
+- **Rows are virtualized and O(1) to render.** Proof: `browse` and `installed`
+  drive virtualized row lists directly from shared `Arc<Vec<ModDto>>` slices
+  and borrowed `CatalogIndex::query_ref` queries rather than cloning the
+  catalog per filter change. (`SHIV_FRAME_PROBE` + `SHIV_SCROLL_SECS` records
+  per-frame encode, update, wall, and cadence times on `lea` in
   `docs/perf-results.md`.)
-- **Models change, they do not rebuild.** Proof:
-  `downloads::storm::progress_storm_flow` replays 100 progress ticks against a
-  30-row model and asserts exactly 100 `row_changed` notifications and 0 model
-  resets.
+- **Scroll thumbnail backlog stays bounded.** Proof: `thumbs_pool::ThumbQueue`
+  caps queued completed buffers (`MAX_COMPLETED = 24`) and evicts oldest entries,
+  while `BrowseState::build_row` defers new fetches until scrolling settles.
 
 ### Worker threads
 
@@ -69,9 +71,9 @@ in `docs/perf-results.md` before a release tag.
   ceilings; a regression above the ceiling fails `cargo test --locked --workspace`
   and `perf.yml`.
 - **Threads sleep on a `Condvar`, never poll.** Proof:
-  `crates/shiv-ui/tests/guards.rs` fails on any loop that re-checks locked
-  shared state on a `sleep` timer instead of parking on `Condvar::wait` /
-  `wait_timeout`.
+  `crates/shiv-rune/tests/guards.rs` and `crates/shiv-app/tests/guards.rs` fail
+  on any loop that re-checks locked shared state on a `sleep` timer instead of
+  parking on `Condvar::wait` / `wait_timeout`.
 
 ### Core paths
 
@@ -95,10 +97,10 @@ in `docs/perf-results.md` before a release tag.
   deserializer (`CatalogRows`, no intermediate `serde_json::Value` or
   `untagged` DOM buffering) and reports throughput, gated by `perf.yml`.
 - **Thumbnails are decoded once, at display size.** Proof:
-  `a_large_source_lands_in_the_cache_at_display_bytes` (`shiv-ui/src/thumbs.rs`)
+  `a_large_source_lands_in_the_cache_at_display_bytes` (`crates/shiv-app/src/thumbs.rs`)
   asserts cached RGBA bytes equal `width * height * 4` at display dimensions.
 - **Redirects are followed once and checked per hop.** Proof: stub tests in
-  `crates/shiv-api/tests/{client,native}.rs` and `shiv-ui/src/thumbs.rs` pin
+  `crates/shiv-api/tests/{client,native}.rs` and `crates/shiv-app/src/thumbs.rs` pin
   exact request counts and refuse cross-origin redirects and HTTPS->HTTP
   downgrades.
 - **CompLock artifacts are pinned, size-capped, SHA-256 verified, and model-gated.**
@@ -112,17 +114,15 @@ in `docs/perf-results.md` before a release tag.
   `app_min_above_the_pack_app_version_asks_for_an_update`,
   `newer_model_or_schema_refuses_without_clobbering_cache`,
   `malformed_or_oversized_artifacts_are_refused_without_touching_cache` in
-  `crates/shiv-core/tests/complock.rs`); `shiv-ui` keeps `complock-data` out of
-  self-updates and prompts `UPDATE_NEEDED` only once a supporting release tag
-  exists (`complock_data_prerelease_tag_is_never_offered_as_an_update`,
-  `the_card_stays_silent_until_the_supporting_release_exists`,
-  `complock_artifact_store_flow`).
+  `crates/shiv-core/tests/complock.rs`); `shiv-rune` keeps `complock-data` out of
+  self-updates and prompts update notices only once a supporting release tag
+  exists.
 
 ### Native & release profile
 
 - **Zero unproved panics in production paths.** `deny(clippy::unwrap_used,
   clippy::expect_used)` holds across `shiv-core`, `shiv-api`, `shiv-repair`,
-  and `shiv-ui`.
+  `shiv-app`, and `shiv-rune`.
 - **Release profile decisions are measured (`docs/perf-results.md`, issue #8):**
   `panic = "unwind"` stays (abort saves 3.55 MB / 10.7 % with no cold-start
   win while turning any worker panic into a whole-app crash), `lto = true`
