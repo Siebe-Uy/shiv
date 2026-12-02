@@ -49,7 +49,8 @@ use shiv_app::game_locator::{locate_game, set_game_root_override};
 use shiv_app::link_target::ClipboardTarget;
 use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::{
-    SerialWriter, open_system_link, spawn_open_link, spawn_worker, tune_allocator,
+    SerialWriter, open_system_link, release_freed_memory, spawn_open_link, spawn_worker,
+    tune_allocator,
 };
 use shiv_app::source_filter::{self, SourceKey};
 use shiv_core::activity::{self as core_activity, ActivityKind};
@@ -58,7 +59,9 @@ use shiv_core::settings::{self as core_settings, AppSettings, NavLayout, Startup
 use shiv_core::steam_user::{TrackerSite, discover_accounts, parse_account_id};
 
 use crate::activity::{ActivityState, RetryTarget};
-use crate::browse::{BrowseState, LoadStatus, native_listing_to_mod_dto};
+use crate::browse::{
+    BrowseState, CatalogBundle, LoadStatus, build_catalog_bundle, native_listing_to_mod_dto,
+};
 use crate::clipboard::{ClipboardState, ResolvedClipboard};
 use crate::complock::{CompLockSection, CompLockState};
 use crate::conflict::ConflictState;
@@ -110,13 +113,33 @@ impl Screen {
     }
 }
 
-type SourceLoadResult = (
-    Option<PathBuf>,
-    Vec<AddedSource>,
-    Vec<(AddedSource, Vec<ModDto>)>,
-    Vec<(AddedSource, NativeListing)>,
-    BTreeMap<(String, String), usize>,
-);
+struct SourceLoadResult {
+    detected: Option<PathBuf>,
+    saved: Vec<AddedSource>,
+    loaded: Vec<(AddedSource, Vec<ModDto>)>,
+    raw_listings: Vec<(AddedSource, NativeListing)>,
+    counts: BTreeMap<(String, String), usize>,
+}
+
+struct AppliedSourceData {
+    detected: Option<PathBuf>,
+    saved: Vec<AddedSource>,
+    bundle: CatalogBundle,
+    raw_listings: Vec<(AddedSource, NativeListing)>,
+    counts: BTreeMap<(String, String), usize>,
+}
+
+struct SourceMeta {
+    detected: Option<PathBuf>,
+    saved: Vec<AddedSource>,
+    raw_listings: Vec<(AddedSource, NativeListing)>,
+    counts: BTreeMap<(String, String), usize>,
+}
+
+struct CatalogLoadData {
+    bundle: CatalogBundle,
+    source_meta: Option<SourceMeta>,
+}
 
 struct BootPayload {
     prefs: UiPrefs,
@@ -237,12 +260,20 @@ impl State {
         if !self.is_sample && self.screen == Screen::Performance {
             self.perf.drop_heavy_caches();
         }
+        if !self.is_sample && self.screen == Screen::Installed {
+            self.installed.thumbs.clear();
+            self.installed.thumb_pixels.clear_and_trim();
+        }
         self.screen = next;
-        match next {
+        self.refresh_screen_data(next);
+    }
+
+    fn refresh_screen_data(&mut self, screen: Screen) {
+        match screen {
             Screen::Installed => installed::reload(self, false, installed_hooks()),
             Screen::Crosshair => crosshair::reload(self, false, crosshair_hooks()),
             Screen::CompLock | Screen::Performance => {
-                performance::refresh_disk_state(self, next == Screen::Performance, perf_hooks());
+                performance::refresh_disk_state(self, screen == Screen::Performance, perf_hooks());
             }
             Screen::Repair => repair::scan_if_needed(self, false, repair_hooks()),
             Screen::Profiles => profiles::refresh(self, true, profiles_hooks()),
@@ -398,7 +429,7 @@ impl State {
     fn set_gamebanana_enabled(&mut self, enabled: bool) {
         if self.browse.gamebanana_enabled != enabled {
             self.browse.gamebanana_enabled = enabled;
-            self.browse.rebuild_combined_mods();
+            self.browse.refresh_active_sources();
             if !self.is_sample {
                 self.source_writer.spawn_save(
                     "shiv-rune-gb-filter",
@@ -522,13 +553,13 @@ impl State {
         self.save_app_settings();
     }
 
-    fn apply_source_load(&mut self, data: SourceLoadResult) {
-        let (detected_path, saved, loaded_mods, raw_listings, counts) = data;
-        self.settings_ui.detected_game_path = detected_path;
+    fn apply_source_bundle(&mut self, data: AppliedSourceData) {
+        self.settings_ui.detected_game_path = data.detected;
         self.settings_ui.game_path_error = None;
-        self.settings_ui.saved_sources = saved;
-        self.settings_ui.source_counts = counts;
-        self.browse.set_sources(loaded_mods, raw_listings);
+        self.settings_ui.saved_sources = data.saved;
+        self.settings_ui.source_counts = data.counts;
+        self.browse
+            .apply_source_bundle(data.bundle, data.raw_listings);
         if self.screen == Screen::Installed || !self.installed.rows.is_empty() {
             installed::reload(self, false, installed_hooks());
         }
@@ -542,15 +573,31 @@ impl State {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        spawn_worker("shiv-rune-sources", fetch_sources_blocking, move |res| {
-            handle.update(move |s, _| match res {
-                Ok(Ok(data)) => s.apply_source_load(data),
-                Ok(Err(err)) | Err(err) => {
-                    s.settings_ui.detected_game_path = None;
-                    s.settings_ui.game_path_error = Some(err);
-                }
-            });
-        });
+        let base = self.browse.mods_arc();
+        let catalog_len = self.browse.bundle.catalog_len;
+        spawn_worker(
+            "shiv-rune-sources",
+            move || -> Result<AppliedSourceData, String> {
+                let src = fetch_sources_blocking()?;
+                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                Ok(AppliedSourceData {
+                    detected: src.detected,
+                    saved: src.saved,
+                    bundle,
+                    raw_listings: src.raw_listings,
+                    counts: src.counts,
+                })
+            },
+            move |res| {
+                handle.update(move |s, _| match res {
+                    Ok(Ok(data)) => s.apply_source_bundle(data),
+                    Ok(Err(err)) | Err(err) => {
+                        s.settings_ui.detected_game_path = None;
+                        s.settings_ui.game_path_error = Some(err);
+                    }
+                });
+            },
+        );
     }
 
     fn review_custom_source(&mut self) {
@@ -604,9 +651,11 @@ impl State {
             return;
         };
         self.settings_ui.add_source_busy = true;
+        let base = self.browse.mods_arc();
+        let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-confirm-source",
-            move || {
+            move || -> Result<AppliedSourceData, String> {
                 let paths = locate_game().map_err(|e| e.to_string())?;
                 let origin = shiv_api::origin_of(&desc.descriptor_url).unwrap_or_default();
                 let added = AddedSource {
@@ -620,7 +669,15 @@ impl State {
                 };
                 let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
                 reg.add(added).map_err(|e| e.to_string())?;
-                fetch_sources_blocking()
+                let src = fetch_sources_blocking()?;
+                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                Ok(AppliedSourceData {
+                    detected: src.detected,
+                    saved: src.saved,
+                    bundle,
+                    raw_listings: src.raw_listings,
+                    counts: src.counts,
+                })
             },
             move |res| {
                 handle.update(move |s, _| {
@@ -629,7 +686,7 @@ impl State {
                         Ok(Ok(data)) => {
                             s.settings_ui.add_source_input = TextEdit::new("");
                             s.settings_ui.add_source_status = None;
-                            s.apply_source_load(data);
+                            s.apply_source_bundle(data);
                         }
                         Ok(Err(err)) | Err(err) => {
                             s.settings_ui.add_source_status = Some(err);
@@ -655,30 +712,40 @@ impl State {
             src.enabled = enabled;
         }
         if self.is_sample {
-            for (src, _) in &mut self.browse.source_mods {
-                if src.origin == origin && src.source_id == source_id {
-                    src.enabled = enabled;
+            for span in &mut self.browse.bundle.source_spans {
+                if span.source.origin == origin && span.source.source_id == source_id {
+                    span.source.enabled = enabled;
                 }
             }
-            self.browse.rebuild_combined_mods();
+            self.browse.refresh_active_sources();
             return;
         }
         let Some(handle) = self.handle.clone() else {
             return;
         };
+        let base = self.browse.mods_arc();
+        let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-toggle-source",
-            move || {
+            move || -> Result<AppliedSourceData, String> {
                 let paths = locate_game().map_err(|e| e.to_string())?;
                 let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
                 reg.set_enabled(&origin, &source_id, enabled)
                     .map_err(|e| e.to_string())?;
-                fetch_sources_blocking()
+                let src = fetch_sources_blocking()?;
+                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                Ok(AppliedSourceData {
+                    detected: src.detected,
+                    saved: src.saved,
+                    bundle,
+                    raw_listings: src.raw_listings,
+                    counts: src.counts,
+                })
             },
             move |res| {
                 handle.update(move |s, _| {
                     if let Ok(Ok(data)) = res {
-                        s.apply_source_load(data);
+                        s.apply_source_bundle(data);
                     }
                 });
             },
@@ -690,27 +757,37 @@ impl State {
             self.settings_ui
                 .saved_sources
                 .retain(|s| !(s.origin == origin && s.source_id == source_id));
-            self.browse
-                .source_mods
-                .retain(|(s, _)| !(s.origin == origin && s.source_id == source_id));
-            self.browse.rebuild_combined_mods();
+            self.browse.bundle.source_spans.retain(|span| {
+                !(span.source.origin == origin && span.source.source_id == source_id)
+            });
+            self.browse.refresh_active_sources();
             return;
         }
         let Some(handle) = self.handle.clone() else {
             return;
         };
+        let base = self.browse.mods_arc();
+        let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-remove-source",
-            move || {
+            move || -> Result<AppliedSourceData, String> {
                 let paths = locate_game().map_err(|e| e.to_string())?;
                 let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
                 reg.remove(&origin, &source_id).map_err(|e| e.to_string())?;
-                fetch_sources_blocking()
+                let src = fetch_sources_blocking()?;
+                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                Ok(AppliedSourceData {
+                    detected: src.detected,
+                    saved: src.saved,
+                    bundle,
+                    raw_listings: src.raw_listings,
+                    counts: src.counts,
+                })
             },
             move |res| {
                 handle.update(move |s, _| {
                     if let Ok(Ok(data)) = res {
-                        s.apply_source_load(data);
+                        s.apply_source_bundle(data);
                     }
                 });
             },
@@ -840,24 +917,46 @@ impl State {
         let catalog_handle = handle.clone();
         let started = spawn_worker(
             "shiv-rune-catalog",
-            move || {
+            move || -> Result<CatalogLoadData, String> {
                 let client = Client::new(&api_url);
                 let mods = client.list_mods().map_err(|e| e.to_string())?;
-                let sources = fetch_sources_blocking().ok();
-                Ok::<_, String>((mods, sources))
+                let src = fetch_sources_blocking().ok();
+                let (loaded, source_meta) = match src {
+                    Some(s) => (
+                        s.loaded,
+                        Some(SourceMeta {
+                            detected: s.detected,
+                            saved: s.saved,
+                            raw_listings: s.raw_listings,
+                            counts: s.counts,
+                        }),
+                    ),
+                    None => (Vec::new(), None),
+                };
+                let bundle = build_catalog_bundle(mods, loaded);
+                release_freed_memory();
+                Ok(CatalogLoadData {
+                    bundle,
+                    source_meta,
+                })
             },
             move |result| {
                 catalog_handle.update(move |s, tx| match result {
-                    Ok(Ok((mods, sources))) => {
-                        s.browse.set_catalog(mods);
-                        if let Some(src_data) = sources {
-                            s.apply_source_load(src_data);
+                    Ok(Ok(data)) => {
+                        let listings = if let Some(meta) = data.source_meta {
+                            s.settings_ui.detected_game_path = meta.detected;
+                            s.settings_ui.game_path_error = None;
+                            s.settings_ui.saved_sources = meta.saved;
+                            s.settings_ui.source_counts = meta.counts;
+                            meta.raw_listings
                         } else {
-                            if s.screen == Screen::Installed || !s.installed.rows.is_empty() {
-                                installed::reload(s, false, installed_hooks());
-                            }
-                            s.flush_pending_clipboard();
+                            Vec::new()
+                        };
+                        s.browse.apply_loaded_bundle(data.bundle, listings);
+                        if s.screen == Screen::Installed || !s.installed.rows.is_empty() {
+                            installed::reload(s, false, installed_hooks());
                         }
+                        s.flush_pending_clipboard();
                         if !matches!(s.probe, ActiveProbe::None) {
                             tx.request_poll();
                         }
@@ -882,12 +981,8 @@ impl State {
                 });
             });
             browse::refresh_installed_ids(self, browse_hooks());
-            installed::reload(self, false, installed_hooks());
-            performance::refresh_disk_state(self, true, perf_hooks());
-            crosshair::reload(self, false, crosshair_hooks());
-            repair::scan_if_needed(self, false, repair_hooks());
-            profiles::refresh(self, true, profiles_hooks());
             launch::check_health(self, false, launch_hooks());
+            self.refresh_screen_data(self.screen);
             if self.app_settings.auto_check_updates {
                 updater::check_for_updates(
                     self,
@@ -909,10 +1004,16 @@ impl State {
 
     fn on_mods_changed(&mut self) {
         browse::refresh_installed_ids(self, browse_hooks());
-        installed::reload(self, false, installed_hooks());
-        performance::refresh_disk_state(self, false, perf_hooks());
-        repair::scan_if_needed(self, true, repair_hooks());
         launch::check_health(self, true, launch_hooks());
+        if self.screen == Screen::Installed || !self.installed.rows.is_empty() {
+            installed::reload(self, false, installed_hooks());
+        }
+        if matches!(self.screen, Screen::CompLock | Screen::Performance) {
+            performance::refresh_disk_state(self, self.screen == Screen::Performance, perf_hooks());
+        }
+        if self.screen == Screen::Repair {
+            repair::scan_if_needed(self, true, repair_hooks());
+        }
     }
 
     fn on_profiles_switched(&mut self) {
@@ -969,10 +1070,11 @@ impl State {
             ClipboardTarget::GameBananaPage { audio, remote_id } => {
                 if let Some(id) = self
                     .browse
-                    .all_mods()
-                    .into_iter()
+                    .bundle
+                    .mods
+                    .iter()
                     .find(|m| m.remote_id == remote_id)
-                    .map(|m| m.id)
+                    .map(|m| m.id.clone())
                 {
                     self.open_browse_mod(&id);
                 } else if !self.is_sample && self.browse.status == LoadStatus::Loading {
@@ -1012,14 +1114,15 @@ impl State {
                 let needle = url.trim().trim_end_matches('/');
                 if let Some(id) = self
                     .browse
-                    .all_mods()
-                    .into_iter()
+                    .bundle
+                    .mods
+                    .iter()
                     .find(|m| {
                         m.remote_url
                             .as_deref()
                             .is_some_and(|r| r.trim().trim_end_matches('/') == needle)
                     })
-                    .map(|m| m.id)
+                    .map(|m| m.id.clone())
                 {
                     self.open_browse_mod(&id);
                     return;
@@ -1080,7 +1183,7 @@ fn installed_hooks() -> installed::Hooks<State> {
         write_conflict: |s| &mut s.conflict,
         handle_of: |s| s.handle.clone(),
         pack_store: |s| Arc::clone(&s.pack_store),
-        catalog_snapshot: |s| s.browse.all_mods(),
+        catalog_snapshot: |s| s.browse.mods_arc(),
         open_browse_mod: State::open_browse_mod,
         open_local_detail: State::open_local_detail,
         open_gb_link: |_, audio, id| {
@@ -1210,7 +1313,13 @@ fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
         counts.insert((src.origin.clone(), src.source_id.clone()), dtos.len());
         loaded.push((src.clone(), dtos));
     }
-    Ok((detected, saved, loaded, raw_listings, counts))
+    Ok(SourceLoadResult {
+        detected,
+        saved,
+        loaded,
+        raw_listings,
+        counts,
+    })
 }
 
 fn seed_all_showcase_base(s: &mut State, prefs: UiPrefs, screen: Screen) {
@@ -1517,7 +1626,12 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if s.browse.is_scroll_settled() {
         changed |= s.browse.drain_completed();
-    } else if s.browse.thumbs.has_completed() {
+        if s.browse.deferred_thumb_fetch.swap(false, Ordering::Relaxed) {
+            changed = true;
+        }
+    } else if s.browse.thumbs.has_completed()
+        || s.browse.deferred_thumb_fetch.load(Ordering::Relaxed)
+    {
         tx.wake_after(Duration::from_millis(140));
     }
     changed |= s.installed.drain_completed() | s.complock.drain_completed();
@@ -2472,7 +2586,7 @@ mod tests {
                 .browse
                 .filtered
                 .iter()
-                .all(|&idx| is_audio_mod(&rt.state.browse.mods[idx]))
+                .all(|&idx| is_audio_mod(&rt.state.browse.bundle.mods[idx]))
         );
 
         let (mx, my) = rt.find("cat-Model Replacement").expect("models quick pill");
@@ -2489,7 +2603,7 @@ mod tests {
                 .browse
                 .filtered
                 .iter()
-                .all(|&idx| rt.state.browse.mods[idx].category.as_deref()
+                .all(|&idx| rt.state.browse.bundle.mods[idx].category.as_deref()
                     == Some("Model Replacement"))
         );
 
@@ -2508,7 +2622,10 @@ mod tests {
         rt.frame(0.3);
         assert_eq!(rt.state.browse.filtered.len(), 43);
         let first_idx = rt.state.browse.filtered[0];
-        assert_eq!(rt.state.browse.mods[first_idx].name, "Bebop Brass Overhaul");
+        assert_eq!(
+            rt.state.browse.bundle.mods[first_idx].name,
+            "Bebop Brass Overhaul"
+        );
 
         let (cx, cy) = rt
             .find("src-2-community-pack")

@@ -12,17 +12,28 @@ pub(crate) const THUMB_BUDGET: usize = 4 * 1024 * 1024;
 const THUMB_WORKERS: usize = 3;
 /// Pending requests; older off-screen items are dropped first.
 const THUMB_QUEUE: usize = 32;
-/// Maximum `rune::Pixels` handles kept for Browse rows (~9 screens of 104px rows).
-pub(crate) const PIXEL_CACHE_CAP: usize = 72;
+/// Completed decoded buffers waiting for UI drain; capped so fast scrolling cannot accumulate RAM.
+const MAX_COMPLETED: usize = 24;
+/// Maximum `rune::Pixels` handles kept for Browse rows (~6 screens of 104px rows).
+pub(crate) const PIXEL_CACHE_CAP: usize = 48;
 
 #[derive(Default)]
 struct ThumbQueue {
     pending: VecDeque<String>,
     need_blur: HashSet<String>,
     in_flight: Vec<String>,
-    completed: Vec<(String, RgbaImage, Option<RgbaImage>)>,
+    completed: VecDeque<(String, RgbaImage, Option<RgbaImage>)>,
     closed: bool,
     waker: Option<Waker>,
+}
+
+impl ThumbQueue {
+    fn push_completed(&mut self, item: (String, RgbaImage, Option<RgbaImage>)) {
+        while self.completed.len() >= MAX_COMPLETED {
+            self.completed.pop_front();
+        }
+        self.completed.push_back(item);
+    }
 }
 
 /// Bounded LIFO image worker pool backed by `shiv_app::thumbs::Cache`.
@@ -110,7 +121,7 @@ impl ThumbPool {
         !q.completed.is_empty()
     }
 
-    pub(crate) fn drain_completed(&self) -> Vec<(String, RgbaImage, Option<RgbaImage>)> {
+    pub(crate) fn drain_completed(&self) -> VecDeque<(String, RgbaImage, Option<RgbaImage>)> {
         let mut q = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         std::mem::take(&mut q.completed)
     }
@@ -159,7 +170,7 @@ fn thumb_worker(cache: &Cache<RgbaImage>, shared: &(Mutex<ThumbQueue>, Condvar))
         let mut q = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         q.in_flight.retain(|u| u != &url);
         if let Some(img) = decoded {
-            q.completed.push((url, img, blurred));
+            q.push_completed((url, img, blurred));
             if let Some(waker) = &q.waker {
                 waker();
             }
@@ -206,8 +217,27 @@ impl ThumbPixels {
             obscured_any(&src)
         }) {
             let bpx = Pixels::new();
-            bpx.set(img.width(), img.height(), img.rgba().to_vec());
+            let (bw, bh) = (img.width(), img.height());
+            bpx.set(bw, bh, img.into_rgba());
             *blurred = Some(bpx);
+        }
+    }
+
+    pub(crate) fn ensure_obscured_matching<F>(&mut self, mut is_nsfw: F)
+    where
+        F: FnMut(&str) -> bool,
+    {
+        if self.entries.is_empty() {
+            return;
+        }
+        let keys: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(url, (_, _, blurred))| blurred.is_none() && is_nsfw(url))
+            .map(|(url, _)| url.clone())
+            .collect();
+        for url in keys {
+            self.ensure_obscured(&url);
         }
     }
 
@@ -221,12 +251,13 @@ impl ThumbPixels {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
-        blurred_img: Option<&RgbaImage>,
+        blurred_img: Option<RgbaImage>,
     ) {
         self.clock = self.clock.wrapping_add(1);
         let bpx = blurred_img.map(|img| {
             let p = Pixels::new();
-            p.set(img.width(), img.height(), img.rgba().to_vec());
+            let (bw, bh) = (img.width(), img.height());
+            p.set(bw, bh, img.into_rgba());
             p
         });
         if let Some((used_at, existing, existing_blur)) = self.entries.get_mut(&url) {

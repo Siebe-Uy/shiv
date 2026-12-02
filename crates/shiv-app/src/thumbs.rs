@@ -41,6 +41,11 @@ pub enum Shape {
 pub trait PixelBuffer: Clone + Send + Sync + 'static {
     /// Construct a pixel buffer from tightly packed `width * height * 4` RGBA8 bytes.
     fn from_rgba(width: u32, height: u32, raw: &[u8]) -> Self;
+    /// Construct a pixel buffer taking ownership of `raw` when supported.
+    #[must_use]
+    fn from_rgba_vec(width: u32, height: u32, raw: Vec<u8>) -> Self {
+        Self::from_rgba(width, height, &raw)
+    }
     /// Image width in pixels.
     fn width(&self) -> u32;
     /// Image height in pixels.
@@ -49,12 +54,20 @@ pub trait PixelBuffer: Clone + Send + Sync + 'static {
     fn rgba(&self) -> &[u8];
 }
 
-/// Toolkit-agnostic RGBA8 pixel buffer backed by an `Arc<[u8]>`.
+/// Toolkit-agnostic RGBA8 pixel buffer backed by an `Arc<Vec<u8>>`.
 #[derive(Clone)]
 pub struct RgbaImage {
     width: u32,
     height: u32,
-    rgba: Arc<[u8]>,
+    rgba: Arc<Vec<u8>>,
+}
+
+impl RgbaImage {
+    /// Unwraps the underlying buffer with zero copy when this is the sole handle.
+    #[must_use]
+    pub fn into_rgba(self) -> Vec<u8> {
+        Arc::try_unwrap(self.rgba).unwrap_or_else(|arc| (*arc).clone())
+    }
 }
 
 impl std::fmt::Debug for RgbaImage {
@@ -71,7 +84,15 @@ impl PixelBuffer for RgbaImage {
         Self {
             width,
             height,
-            rgba: Arc::from(raw),
+            rgba: Arc::new(raw.to_vec()),
+        }
+    }
+
+    fn from_rgba_vec(width: u32, height: u32, raw: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            rgba: Arc::new(raw),
         }
     }
 
@@ -425,7 +446,7 @@ fn obscure_rgba<P: PixelBuffer>(
     let src = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, rgba)?;
     let small = image::imageops::resize(&src, grid.0, grid.1, FilterType::Triangle);
     let big = image::imageops::resize(&small, out.0, out.1, FilterType::Triangle);
-    Some(P::from_rgba(out.0, out.1, &big))
+    Some(P::from_rgba_vec(out.0, out.1, big.into_raw()))
 }
 
 /// Decode and size to `shape`.
@@ -448,7 +469,7 @@ fn decode<P: PixelBuffer>(bytes: &[u8], shape: Shape) -> Option<P> {
     }
     .into_rgba8();
     let (width, height) = rgba.dimensions();
-    Some(P::from_rgba(width, height, rgba.as_raw()))
+    Some(P::from_rgba_vec(width, height, rgba.into_raw()))
 }
 
 #[cfg(test)]

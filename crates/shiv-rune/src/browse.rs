@@ -91,7 +91,9 @@ pub(crate) fn is_audio_mod(m: &ModDto) -> bool {
     m.is_audio || m.category.as_deref().is_some_and(is_audio_category_name)
 }
 
-fn summarize_categories(mods: &[ModDto]) -> (Vec<(String, usize)>, usize) {
+fn summarize_categories_iter<'a>(
+    mods: impl Iterator<Item = &'a ModDto>,
+) -> (Vec<(String, usize)>, usize) {
     let mut grouped: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut audio_count = 0_usize;
     for m in mods {
@@ -148,17 +150,71 @@ pub(crate) struct DetailSession {
     pub(crate) local_only: bool,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct SourceSpan {
+    pub(crate) source: AddedSource,
+    pub(crate) range: std::ops::Range<usize>,
+}
+
+/// Shared catalog + custom-source backing vector and prebuilt index, built on a worker thread.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CatalogBundle {
+    pub(crate) mods: Arc<Vec<ModDto>>,
+    pub(crate) catalog_len: usize,
+    pub(crate) source_spans: Vec<SourceSpan>,
+    pub(crate) index: CatalogIndex,
+}
+
+impl CatalogBundle {
+    /// Worker body: replaces custom-source mods on top of the existing base catalog off the UI thread.
+    pub(crate) fn with_replaced_sources(
+        base: &[ModDto],
+        catalog_len: usize,
+        sources: Vec<(AddedSource, Vec<ModDto>)>,
+    ) -> Self {
+        let head = base.get(..catalog_len).unwrap_or(base).to_vec();
+        let bundle = build_catalog_bundle(head, sources);
+        release_freed_memory();
+        bundle
+    }
+}
+
+/// Packs catalog and custom-source mods into one `Arc<Vec<ModDto>>` and builds [`CatalogIndex`].
+pub(crate) fn build_catalog_bundle(
+    mut catalog: Vec<ModDto>,
+    sources: Vec<(AddedSource, Vec<ModDto>)>,
+) -> CatalogBundle {
+    let catalog_len = catalog.len();
+    let extra: usize = sources.iter().map(|(_, list)| list.len()).sum();
+    catalog.reserve_exact(extra);
+    let mut source_spans = Vec::with_capacity(sources.len());
+    for (source, list) in sources {
+        let start = catalog.len();
+        catalog.extend(list);
+        let end = catalog.len();
+        source_spans.push(SourceSpan {
+            source,
+            range: start..end,
+        });
+    }
+    catalog.shrink_to_fit();
+    let index = CatalogIndex::build(&catalog);
+    CatalogBundle {
+        mods: Arc::new(catalog),
+        catalog_len,
+        source_spans,
+        index,
+    }
+}
+
 /// Complete Browse & Mod Detail state.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct BrowseState {
-    pub(crate) catalog_mods: Vec<ModDto>,
-    pub(crate) source_mods: Vec<(AddedSource, Vec<ModDto>)>,
+    pub(crate) bundle: CatalogBundle,
     pub(crate) registry_listings: BTreeMap<String, (AddedSource, NativeListing)>,
     pub(crate) unavailable_reasons: BTreeMap<String, String>,
     pub(crate) active_source: SourceKey,
     pub(crate) gamebanana_enabled: bool,
-    pub(crate) mods: Vec<ModDto>,
-    pub(crate) index: CatalogIndex,
     pub(crate) filtered: Vec<usize>,
     pub(crate) list_version: u64,
     pub(crate) search: TextEdit,
@@ -188,19 +244,17 @@ pub(crate) struct BrowseState {
     pub(crate) max_scroll_bits: Arc<AtomicU32>,
     pub(crate) scroll_epoch: Instant,
     pub(crate) last_scroll_ms: Arc<AtomicU64>,
+    pub(crate) deferred_thumb_fetch: Arc<AtomicBool>,
 }
 
 impl BrowseState {
     pub(crate) fn new() -> Self {
         Self {
-            catalog_mods: Vec::new(),
-            source_mods: Vec::new(),
+            bundle: CatalogBundle::default(),
             registry_listings: BTreeMap::new(),
             unavailable_reasons: BTreeMap::new(),
             active_source: SourceKey::All,
             gamebanana_enabled: true,
-            mods: Vec::new(),
-            index: CatalogIndex::default(),
             filtered: Vec::new(),
             list_version: 0,
             search: TextEdit::new(""),
@@ -235,6 +289,7 @@ impl BrowseState {
             max_scroll_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
             scroll_epoch: Instant::now(),
             last_scroll_ms: Arc::new(AtomicU64::new(u64::MAX)),
+            deferred_thumb_fetch: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -247,27 +302,46 @@ impl BrowseState {
         now_ms.saturating_sub(last) >= SCROLL_SETTLE_MS
     }
 
-    pub(crate) fn rebuild_combined_mods(&mut self) {
+    fn index_visible(&self, idx: usize) -> bool {
+        if idx < self.bundle.catalog_len {
+            return self.gamebanana_enabled && self.active_source.shows_catalog();
+        }
+        self.bundle.source_spans.iter().any(|span| {
+            span.range.contains(&idx)
+                && span.source.enabled
+                && self.active_source.shows_source(&span.source)
+        })
+    }
+
+    pub(crate) fn refresh_active_sources(&mut self) {
         if !self.gamebanana_enabled && matches!(self.active_source, SourceKey::Catalog) {
             self.active_source = SourceKey::All;
         }
-        let mut combined = Vec::new();
-        if self.gamebanana_enabled && self.active_source.shows_catalog() {
-            combined.extend(self.catalog_mods.iter().cloned());
-        }
-        for (source, list) in &self.source_mods {
-            if source.enabled && self.active_source.shows_source(source) {
-                combined.extend(list.iter().cloned());
-            }
-        }
+        let show_gb = self.gamebanana_enabled && self.active_source.shows_catalog();
+        let mods = &self.bundle.mods;
+        let visible_mods = || {
+            let gb_iter = if show_gb {
+                mods.get(..self.bundle.catalog_len).unwrap_or(&[]).iter()
+            } else {
+                [].iter()
+            };
+            let src_iter = self
+                .bundle
+                .source_spans
+                .iter()
+                .filter(|span| span.source.enabled && self.active_source.shows_source(&span.source))
+                .flat_map(|span| mods.get(span.range.clone()).unwrap_or(&[]).iter());
+            gb_iter.chain(src_iter)
+        };
+
         let mut hero_set = BTreeSet::new();
-        for m in &combined {
+        for m in visible_mods() {
             if let Some(h) = m.hero.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 hero_set.insert(h.to_owned());
             }
         }
         self.heroes = hero_set.into_iter().collect();
-        let (cats, audio_count) = summarize_categories(&combined);
+        let (cats, audio_count) = summarize_categories_iter(visible_mods());
         self.categories = cats;
         self.audio_count = audio_count;
         match &self.category {
@@ -284,23 +358,31 @@ impl BrowseState {
             }
             CategoryFilter::All | CategoryFilter::Sounds | CategoryFilter::Category(_) => {}
         }
-        self.mods = combined;
-        self.index = CatalogIndex::build(&self.mods);
         self.apply_filter();
     }
 
-    pub(crate) fn set_catalog(&mut self, catalog: Vec<ModDto>) {
-        self.catalog_mods = catalog;
-        self.status = LoadStatus::Ready;
-        self.rebuild_combined_mods();
-    }
-
-    pub(crate) fn set_sources(
+    pub(crate) fn apply_loaded_bundle(
         &mut self,
-        sources: Vec<(AddedSource, Vec<ModDto>)>,
+        bundle: CatalogBundle,
         listings: Vec<(AddedSource, NativeListing)>,
     ) {
-        self.source_mods = sources;
+        self.bundle = bundle;
+        self.status = LoadStatus::Ready;
+        self.set_listings(listings);
+        self.refresh_active_sources();
+    }
+
+    pub(crate) fn apply_source_bundle(
+        &mut self,
+        bundle: CatalogBundle,
+        listings: Vec<(AddedSource, NativeListing)>,
+    ) {
+        self.bundle = bundle;
+        self.set_listings(listings);
+        self.refresh_active_sources();
+    }
+
+    fn set_listings(&mut self, listings: Vec<(AddedSource, NativeListing)>) {
         self.registry_listings.clear();
         self.unavailable_reasons.clear();
         for (src, listing) in listings {
@@ -314,7 +396,6 @@ impl BrowseState {
             }
             self.registry_listings.insert(id, (src, listing));
         }
-        self.rebuild_combined_mods();
     }
 
     pub(crate) fn apply_filter(&mut self) {
@@ -329,13 +410,20 @@ impl BrowseState {
             heroes: self.selected_heroes.iter().cloned().collect(),
             ..ModQuery::default()
         };
-        let mut hits = self.index.query(&self.mods, &query);
+        let mut hits = self.bundle.index.query(&self.bundle.mods, &query);
+        let all_gb_and_sources = self.gamebanana_enabled
+            && matches!(self.active_source, SourceKey::All)
+            && self.bundle.source_spans.iter().all(|s| s.source.enabled);
+        if !all_gb_and_sources {
+            hits.retain(|&idx| self.index_visible(idx));
+        }
         if self.category == CategoryFilter::Sounds {
-            hits.retain(|&idx| self.mods.get(idx).is_some_and(is_audio_mod));
+            hits.retain(|&idx| self.bundle.mods.get(idx).is_some_and(is_audio_mod));
         }
         if let Some(author) = self.author_filter.as_deref() {
             hits.retain(|&idx| {
-                self.mods
+                self.bundle
+                    .mods
                     .get(idx)
                     .and_then(|m| m.author.as_deref())
                     .is_some_and(|a| a.eq_ignore_ascii_case(author))
@@ -362,7 +450,7 @@ impl BrowseState {
     pub(crate) fn set_source(&mut self, key: SourceKey) {
         if self.active_source != key {
             self.active_source = key;
-            self.rebuild_combined_mods();
+            self.refresh_active_sources();
         }
     }
 
@@ -383,16 +471,15 @@ impl BrowseState {
     pub(crate) fn set_show_nsfw(&mut self, on: bool) {
         self.show_nsfw = on;
         if !on {
-            for m in &self.mods {
-                if m.is_nsfw {
-                    if let Some(u) = thumb_url(m) {
-                        self.thumb_pixels.ensure_obscured(&u);
-                    }
-                    for img in &m.images {
-                        self.gallery_pixels.ensure_obscured(img);
-                    }
-                }
-            }
+            let mods = &self.bundle.mods;
+            self.thumb_pixels.ensure_obscured_matching(|url| {
+                mods.iter()
+                    .any(|m| m.is_nsfw && thumb_url(m).as_deref() == Some(url))
+            });
+            self.gallery_pixels.ensure_obscured_matching(|url| {
+                mods.iter()
+                    .any(|m| m.is_nsfw && m.images.iter().any(|img| img == url))
+            });
         }
     }
 
@@ -404,7 +491,7 @@ impl BrowseState {
         self.author_filter = None;
         self.active_source = SourceKey::All;
         self.hero_menu_open = false;
-        self.rebuild_combined_mods();
+        self.refresh_active_sources();
     }
 
     /// Drains completed thumbnails **only** when settled (`scroll_settle`), returning `true` if visible state changed.
@@ -413,26 +500,18 @@ impl BrowseState {
         if self.selected_id.is_none() && self.is_scroll_settled() {
             let items = self.thumbs.drain_completed();
             for (url, img, blurred) in items {
-                self.thumb_pixels.insert_with_blur(
-                    url,
-                    img.width(),
-                    img.height(),
-                    img.rgba().to_vec(),
-                    blurred.as_ref(),
-                );
+                let (w, h) = (img.width(), img.height());
+                self.thumb_pixels
+                    .insert_with_blur(url, w, h, img.into_rgba(), blurred);
                 changed = true;
             }
         }
         if self.selected_id.is_some() {
             let g_items = self.gallery_thumbs.drain_completed();
             for (url, img, blurred) in g_items {
-                self.gallery_pixels.insert_with_blur(
-                    url,
-                    img.width(),
-                    img.height(),
-                    img.rgba().to_vec(),
-                    blurred.as_ref(),
-                );
+                let (w, h) = (img.width(), img.height());
+                self.gallery_pixels
+                    .insert_with_blur(url, w, h, img.into_rgba(), blurred);
                 changed = true;
             }
         }
@@ -440,19 +519,11 @@ impl BrowseState {
     }
 
     pub(crate) fn find_mod(&self, id: &str) -> Option<&ModDto> {
-        self.mods
-            .iter()
-            .chain(self.catalog_mods.iter())
-            .chain(self.source_mods.iter().flat_map(|(_, list)| list.iter()))
-            .find(|m| m.id == id)
+        self.bundle.mods.iter().find(|m| m.id == id)
     }
 
-    pub(crate) fn all_mods(&self) -> Vec<ModDto> {
-        let mut out = self.catalog_mods.clone();
-        for (_, list) in &self.source_mods {
-            out.extend(list.iter().cloned());
-        }
-        out
+    pub(crate) fn mods_arc(&self) -> Arc<Vec<ModDto>> {
+        Arc::clone(&self.bundle.mods)
     }
 
     pub(crate) fn open_catalog_detail(&mut self, id: &str) {
@@ -593,15 +664,15 @@ impl BrowseState {
             })
             .collect();
         self.installed_ids.insert("mod-0".into());
-        self.catalog_mods = catalog;
-        self.source_mods = vec![(community_src, community_mods)];
-        self.rebuild_combined_mods();
+        self.bundle = build_catalog_bundle(catalog, vec![(community_src, community_mods)]);
+        self.status = LoadStatus::Ready;
+        self.refresh_active_sources();
     }
 
     pub(crate) fn row_key(&self, i: usize) -> Cow<'_, str> {
         self.filtered
             .get(i)
-            .and_then(|&idx| self.mods.get(idx))
+            .and_then(|&idx| self.bundle.mods.get(idx))
             .map_or(Cow::Borrowed("missing"), |m| Cow::Borrowed(m.id.as_str()))
     }
 
@@ -616,7 +687,7 @@ impl BrowseState {
         let Some(mod_dto) = self
             .filtered
             .get(row_idx)
-            .and_then(|&idx| self.mods.get(idx))
+            .and_then(|&idx| self.bundle.mods.get(idx))
         else {
             return el().h(ROW_HEIGHT);
         };
@@ -633,8 +704,10 @@ impl BrowseState {
         if let Some(url) = thumb_url(mod_dto) {
             if let Some(px) = self.thumb_pixels.get_display(&url, obscure) {
                 thumb = thumb.pixels_fit(px, SurfaceFit::Fill);
-            } else {
+            } else if self.is_scroll_settled() {
                 self.thumbs.request_with_blur(&url, obscure);
+            } else {
+                self.deferred_thumb_fetch.store(true, Ordering::Relaxed);
             }
         }
 
@@ -729,7 +802,7 @@ pub(crate) fn start_install<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    let Some(mod_dto) = read(s).mods.iter().find(|m| m.id == mod_id).cloned() else {
+    let Some(mod_dto) = read(s).bundle.mods.iter().find(|m| m.id == mod_id).cloned() else {
         return;
     };
     if read(s).active_installs.contains_key(&mod_id) {
@@ -1575,19 +1648,20 @@ fn source_row<S: 'static>(
     write: fn(&mut S) -> &mut BrowseState,
 ) -> El {
     let counts: Vec<(AddedSource, usize)> = state
-        .source_mods
+        .bundle
+        .source_spans
         .iter()
-        .filter(|(s, _)| s.enabled)
-        .map(|(s, list)| (s.clone(), list.len()))
+        .filter(|span| span.source.enabled)
+        .map(|span| (span.source.clone(), span.range.len()))
         .collect();
     let opts = source_filter::Options::new(
-        state.catalog_mods.len(),
+        state.bundle.catalog_len,
         &counts,
         &state.active_source,
         state.gamebanana_enabled,
     );
     let shown_catalog = if state.gamebanana_enabled {
-        state.catalog_mods.len()
+        state.bundle.catalog_len
     } else {
         0
     };
@@ -1606,7 +1680,7 @@ fn source_row<S: 'static>(
             SourceKey::Catalog => format!(
                 "{} ({})",
                 i18n::source_gamebanana(),
-                fmt_count(state.catalog_mods.len() as u64)
+                fmt_count(state.bundle.catalog_len as u64)
             ),
             SourceKey::Added { .. } => fallback_label,
         };
@@ -1943,7 +2017,10 @@ fn catalog_body<S: 'static>(
                         .build(kit),
                 ),
             ),
-        LoadStatus::Ready if !state.gamebanana_enabled && state.source_mods.is_empty() => col()
+        LoadStatus::Ready
+            if !state.gamebanana_enabled && state.bundle.source_spans.is_empty() =>
+        {
+            col()
             .w_full()
             .grow(1.0)
             .center()
@@ -1962,7 +2039,8 @@ fn catalog_body<S: 'static>(
                         (hooks.write)(s).registries_modal_open = true;
                     })
                     .build(kit),
-            ),
+            )
+        }
         LoadStatus::Ready if state.filtered.is_empty() => {
             col().w_full().grow(1.0).center().gap(10.0).child(
                 text(i18n::empty_search())
@@ -2537,7 +2615,7 @@ pub(crate) fn registries_modal<S: 'static>(
     let body = settings::registries_manager_body(
         ui,
         state.gamebanana_enabled,
-        state.catalog_mods.len(),
+        state.bundle.catalog_len,
         p,
         kit,
         sources_hooks,

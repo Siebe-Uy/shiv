@@ -189,8 +189,8 @@ impl CompLockState {
             return false;
         }
         for (url, img, _) in items {
-            self.preview_pixels
-                .insert_rgba(url, img.width(), img.height(), img.rgba().to_vec());
+            let (w, h) = (img.width(), img.height());
+            self.preview_pixels.insert_rgba(url, w, h, img.into_rgba());
         }
         true
     }
