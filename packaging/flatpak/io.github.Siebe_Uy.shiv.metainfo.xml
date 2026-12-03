@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.16.0" date="2026-12-03">
+      <description>
+        <p>localize remaining shiv-rune UI strings across all 8 locales</p>
+      </description>
+    </release>
     <release version="0.15.3" date="2026-12-03">
       <description>
         <p>Set Windows GUI subsystem on release builds so launching Shiv does not spawn a persistent Command Prompt window (fixes #8).</p>
