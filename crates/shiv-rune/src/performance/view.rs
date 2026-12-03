@@ -75,7 +75,7 @@ pub(crate) fn pack_action_button<S: 'static>(
             )
             .child(
                 el().key(format!("pk-cancel-{mod_id}")).child(
-                    Button::new("Cancel")
+                    Button::new(i18n::cancel())
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| write(s).cancel_pack(&cancel_id))
@@ -98,7 +98,7 @@ pub(crate) fn pack_action_button<S: 'static>(
 
     if installed_match {
         let src_cl = pak_source.clone();
-        let mut reinstall = Button::new("Reinstall")
+        let mut reinstall = Button::new(i18n::performance_reinstall())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| {
@@ -124,7 +124,12 @@ pub(crate) fn pack_action_button<S: 'static>(
         return row()
             .gap(6.0)
             .center_y()
-            .child(ui_kit::pill("Installed", p.ok_soft, p.ok.alpha(0.45), p.ok))
+            .child(ui_kit::pill(
+                i18n::installed_label(),
+                p.ok_soft,
+                p.ok.alpha(0.45),
+                p.ok,
+            ))
             .child(
                 el().key(format!("pk-reinst-{mod_id}"))
                     .child(reinstall.build(kit)),
@@ -132,9 +137,9 @@ pub(crate) fn pack_action_button<S: 'static>(
     }
 
     let label = if needs_update {
-        "Update".to_owned()
+        i18n::update_label().to_owned()
     } else {
-        format!("Install \u{b7} {size_str}")
+        i18n::performance_install_with_size(&size_str)
     };
     let mut btn = Button::new(label)
         .variant(ButtonVariant::Submit)
@@ -176,7 +181,7 @@ fn pending_review_list<S: 'static>(
         let val_text = entry
             .value
             .clone()
-            .unwrap_or_else(|| "(comment out)".to_owned());
+            .unwrap_or_else(|| i18n::performance_comment_out_val().to_owned());
         list = list.child(
             row()
                 .w_full()
@@ -202,7 +207,7 @@ fn pending_review_list<S: 'static>(
                         .truncate(),
                 )
                 .child(
-                    Button::new("Undo")
+                    Button::new(i18n::undo_label())
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| write(s).revert_path(&path_undo))
@@ -215,6 +220,75 @@ fn pending_review_list<S: 'static>(
         .scroll(ScrollSpec::default())
         .child(list.pr(12.0))
         .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
+}
+
+fn pending_actions_row<S: 'static>(
+    state: &PerfState,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let count = state.pending.len();
+    let mut apply_btn = Button::new(if state.applying {
+        i18n::performance_applying().to_owned()
+    } else {
+        i18n::performance_apply_changes(count)
+    })
+    .variant(ButtonVariant::Submit)
+    .control_size(ControlSize::Regular)
+    .on_press(move |s: &mut S| apply_pending(s, hooks));
+    if game_running || state.applying {
+        apply_btn = apply_btn.state(rune_kit::State::Disabled);
+    }
+
+    row()
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(
+            text(i18n::performance_pending_changes(count))
+                .font(type_::LABEL)
+                .color(p.text),
+        )
+        .child(if game_running {
+            ui_kit::pill(
+                i18n::performance_game_running(),
+                p.warn_soft,
+                p.warn.alpha(0.45),
+                p.warn,
+            )
+        } else {
+            el()
+        })
+        .child(spacer())
+        .child(
+            el().key("perf-review-toggle").child(
+                Button::new(if state.review_open {
+                    i18n::performance_hide_review()
+                } else {
+                    i18n::performance_review()
+                })
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| {
+                    let p = write(s);
+                    p.review_open = !p.review_open;
+                })
+                .build(kit),
+            ),
+        )
+        .child(
+            el().key("perf-discard").child(
+                Button::new(i18n::performance_discard_all())
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Regular)
+                    .on_press(move |s: &mut S| write(s).discard_all())
+                    .build(kit),
+            ),
+        )
+        .child(el().key("perf-apply-btn").child(apply_btn.build(kit)))
 }
 
 /// Renders the sticky bottom Pending Changes bar and optional Review drawer shared by `CompLock` & `Gameinfo.gi`.
@@ -271,64 +345,7 @@ pub(crate) fn pending_footer<S: 'static>(
         box_el = box_el.child(pending_review_list(state, p, kit, write));
     }
 
-    let count = state.pending.len();
-    let mut apply_btn = Button::new(if state.applying {
-        "Applying...".to_owned()
-    } else {
-        format!("Apply {count} change(s)")
-    })
-    .variant(ButtonVariant::Submit)
-    .control_size(ControlSize::Regular)
-    .on_press(move |s: &mut S| apply_pending(s, hooks));
-    if game_running || state.applying {
-        apply_btn = apply_btn.state(rune_kit::State::Disabled);
-    }
-
-    box_el = box_el.child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .child(
-                text(format!("{count} pending gameinfo.gi change(s)"))
-                    .font(type_::LABEL)
-                    .color(p.text),
-            )
-            .child(if game_running {
-                ui_kit::pill("Game running", p.warn_soft, p.warn.alpha(0.45), p.warn)
-            } else {
-                el()
-            })
-            .child(spacer())
-            .child(
-                el().key("perf-review-toggle").child(
-                    Button::new(if state.review_open {
-                        "Hide review"
-                    } else {
-                        "Review"
-                    })
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut S| {
-                        let p = write(s);
-                        p.review_open = !p.review_open;
-                    })
-                    .build(kit),
-                ),
-            )
-            .child(
-                el().key("perf-discard").child(
-                    Button::new("Discard all")
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Regular)
-                        .on_press(move |s: &mut S| write(s).discard_all())
-                        .build(kit),
-                ),
-            )
-            .child(el().key("perf-apply-btn").child(apply_btn.build(kit))),
-    );
-
-    Some(box_el)
+    Some(box_el.child(pending_actions_row(state, game_running, p, kit, hooks)))
 }
 
 /// Renders the `Gameinfo.gi` (`Screen::Performance`) screen: tier presets, ranked `ConVar` search, and inspector editor.
@@ -344,7 +361,7 @@ pub(crate) fn view<S: 'static>(
 
     let mut presets = row().gap(8.0).center_y();
     for tier in Tier::ALL {
-        let mut btn = Button::new(tier.label())
+        let mut btn = Button::new(i18n::perf_tier_label(tier))
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| write(s).apply_tier_preset(tier));
@@ -360,7 +377,7 @@ pub(crate) fn view<S: 'static>(
     let search_bar = ui_kit::InputSpec::new(
         "perf-search",
         &state.search,
-        "Search gameinfo.gi ConVars (e.g. shadows, ragdolls, r_aspectratio)...",
+        i18n::performance_search_placeholder(),
         move |s: &mut S| &mut write(s).search,
     )
     .clear_button(true)
@@ -377,7 +394,7 @@ pub(crate) fn view<S: 'static>(
             .gap(14.0)
             .child(ui_kit::page_header(
                 i18n::performance_title(),
-                Some("Direct Deadlock gameinfo.gi ConVar presets and advanced inspector."),
+                Some(i18n::performance_subtitle()),
                 p,
                 presets,
             ))
@@ -385,8 +402,8 @@ pub(crate) fn view<S: 'static>(
                 ui_kit::banner::<S>(
                     "perf-presets-locked",
                     Tone::Info,
-                    "CompLock recommends using its own engine settings.",
-                    Some("Preset chips stay disabled while a CompLock pack is enabled.".into()),
+                    i18n::performance_complock_locked_title(),
+                    Some(i18n::performance_complock_locked_body().into()),
                     None,
                     None,
                     p,
@@ -397,7 +414,7 @@ pub(crate) fn view<S: 'static>(
                 ui_kit::banner(
                     "perf-cat-err",
                     Tone::Warn,
-                    "Performance catalog offline",
+                    i18n::performance_catalog_offline(),
                     Some(err.to_owned()),
                     Some((
                         i18n::retry(),
@@ -460,7 +477,7 @@ fn render_convar_row<S: 'static>(
     let name_owned = item.name.clone();
     let val_display = match item.pending_kind {
         CachedPending::Value => item.pending_value.as_ref().map(|v| (v.clone(), p.accent)),
-        CachedPending::Commented => Some(("(commented)".to_owned(), p.warn)),
+        CachedPending::Commented => Some((i18n::performance_commented().to_owned(), p.warn)),
         CachedPending::Unchanged => item.current.as_ref().map(|v| (v.clone(), p.text_muted)),
     };
 
@@ -496,7 +513,7 @@ fn render_convar_row<S: 'static>(
         );
     if item.pending_kind.is_pending() {
         r = r.child(ui_kit::pill(
-            "Pending",
+            i18n::performance_pending(),
             p.accent_soft,
             p.accent.alpha(0.4),
             p.accent,
@@ -553,7 +570,11 @@ fn editor_header(name: &str, meta: Option<&ConvarMeta>, current: Option<&str>, p
         .radius(radius::MD)
         .fill(p.surface)
         .border(1.0, p.border)
-        .child(text("CONVAR INSPECTOR").font(KICKER).color(p.text_subtle))
+        .child(
+            text(i18n::performance_inspector_kicker())
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
         .child(text(name.to_owned()).font(CARD_TITLE).color(p.text));
 
     if let Some(m) = meta {
@@ -568,16 +589,18 @@ fn editor_header(name: &str, meta: Option<&ConvarMeta>, current: Option<&str>, p
         }
         if let Some(def) = m.default.as_deref() {
             card = card.child(
-                text(format!("Default: {def}"))
+                text(i18n::performance_default_val(def))
                     .font(MICRO_MONO)
                     .color(p.text_subtle),
             );
         }
     }
     card.child(
-        text(format!("Current on disk: {}", current.unwrap_or("(unset)")))
-            .font(MICRO_MONO)
-            .color(p.text_muted),
+        text(i18n::performance_current_on_disk(
+            current.unwrap_or_else(|| i18n::performance_unset()),
+        ))
+        .font(MICRO_MONO)
+        .color(p.text_muted),
     )
 }
 
@@ -597,7 +620,7 @@ fn editor_panel<S: 'static>(
             .fill(p.surface)
             .border(1.0, p.border)
             .child(
-                text("Select a ConVar to inspect and stage edits.")
+                text(i18n::performance_select_convar())
                     .font(type_::LABEL)
                     .color(p.text_muted),
             );
@@ -615,7 +638,7 @@ fn editor_panel<S: 'static>(
         card = card.child(ui_kit::banner::<S>(
             "perf-cv-denied",
             Tone::Danger,
-            "Locked by safety rules",
+            i18n::performance_locked_safety(),
             Some(reason.to_owned()),
             None,
             None,
@@ -634,7 +657,7 @@ fn editor_panel<S: 'static>(
             .gap(8.0)
             .child(
                 el().key("perf-cv-comment").child(
-                    Button::new("Comment out")
+                    Button::new(i18n::performance_comment_out())
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| {
@@ -645,7 +668,7 @@ fn editor_panel<S: 'static>(
             )
             .child(spacer())
             .child({
-                let mut rev = Button::new("Revert")
+                let mut rev = Button::new(i18n::revert_label())
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| write(s).revert_path(&path_rev));
@@ -716,7 +739,7 @@ fn editor_numeric_controls<S: 'static>(
                     ui_kit::InputSpec::new(
                         "perf-val-input",
                         &state.editor_value_input,
-                        "ConVar value...",
+                        i18n::performance_value_placeholder(),
                         move |s: &mut S| &mut write(s).editor_value_input,
                     )
                     .on_submit(move |s: &mut S, _| {
@@ -731,7 +754,7 @@ fn editor_numeric_controls<S: 'static>(
             )
             .child(
                 el().key("perf-val-stage").child(
-                    Button::new("Stage")
+                    Button::new(i18n::performance_stage())
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| {
@@ -764,7 +787,11 @@ fn editor_controls<S: 'static>(
                 .is_some_and(|v| v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("false"));
             el().key("perf-ctrl-bool").child(
                 Switch::new(on)
-                    .label(if on { "Enabled" } else { "Disabled" })
+                    .label(if on {
+                        i18n::enabled_label()
+                    } else {
+                        i18n::disabled_label()
+                    })
                     .on_toggle(move |s: &mut S| {
                         let next = match (!on, uses_bool) {
                             (true, true) => "true",

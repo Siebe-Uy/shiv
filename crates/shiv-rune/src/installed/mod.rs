@@ -22,6 +22,7 @@ use shiv_core::sidecar::{self, InstalledMod};
 
 use crate::activity::ActivityState;
 use crate::conflict::ConflictState;
+use crate::i18n;
 use crate::thumbs_pool::{ThumbPixels, ThumbPool};
 use crate::ui_kit::Tone;
 use worker::inspect_complock_facts;
@@ -368,7 +369,7 @@ fn format_display_blurb(
                 .filter_map(|v| v.pak.map(|n| format!("pak{n:02}")))
                 .collect();
             let pak_summary = if pak_nums.is_empty() {
-                format!("{} file(s)", m.vpks.len())
+                i18n::installed_file_count(m.vpks.len())
             } else {
                 pak_nums.join(", ")
             };
@@ -382,7 +383,7 @@ fn format_display_blurb(
                 parts.push(v);
             }
             if partly_enabled {
-                parts.push("Partly enabled");
+                parts.push(i18n::installed_partly_enabled());
             }
             parts.push(&pak_summary);
             parts.join("  \u{b7}  ")
@@ -425,7 +426,7 @@ pub(super) fn build_row_item(
                         .first()
                         .and_then(|v| v.file.file_stem())
                         .and_then(|n| n.to_str())
-                        .unwrap_or("Unmanaged VPK")
+                        .unwrap_or_else(|| i18n::installed_unmanaged_vpk())
                         .to_owned()
                 })
         },
@@ -517,7 +518,7 @@ pub(super) fn classify_source(
         return if is_complock_vpk {
             (SourceKind::CompLock, "CompLock".into())
         } else {
-            (SourceKind::Manual, "Manual".into())
+            (SourceKind::Manual, i18n::manual_label().into())
         };
     };
     if s.mod_id.starts_with(complock::MOD_PREFIX) || complock::is_legacy_generated_id(&s.mod_id) {
@@ -534,7 +535,7 @@ pub(super) fn classify_source(
         return if is_complock_vpk {
             (SourceKind::CompLock, "CompLock".into())
         } else {
-            (SourceKind::Manual, "Manual".into())
+            (SourceKind::Manual, i18n::manual_label().into())
         };
     }
     (SourceKind::GameBanana, "GameBanana".into())
@@ -547,7 +548,7 @@ pub(super) fn compute_update_info(
     drift_state: Drift,
 ) -> (bool, Option<String>) {
     if published.is_some() && drift_state == Drift::UpdateAvailable {
-        return (true, Some("New build".into()));
+        return (true, Some(i18n::installed_new_build().into()));
     }
     if let (Some(s), Some(dto)) = (sc, cat_match)
         && let (Some(inst_v), Some(cat_v)) = (s.version.as_deref(), dto.version())

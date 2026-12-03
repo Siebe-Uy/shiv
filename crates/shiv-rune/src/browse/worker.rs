@@ -19,6 +19,7 @@ use shiv_core::sidecar;
 use super::{ActiveInstall, DownloadPickerModal, Hooks};
 use crate::activity::RetryTarget;
 use crate::conflict::ConflictOffer;
+use crate::i18n;
 use crate::ui_kit::Tone;
 
 pub(crate) fn refresh_installed_ids<S: 'static>(s: &mut S, hooks: Hooks<S>) {
@@ -100,10 +101,8 @@ pub(crate) fn start_install<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<
                 write(app).active_installs.remove(&mod_id);
                 match res {
                     Ok(Ok(files)) if files.is_empty() => {
-                        write(app).banner = Some((
-                            Tone::Warn,
-                            format!("No downloads published for {empty_name}."),
-                        ));
+                        write(app).banner =
+                            Some((Tone::Warn, i18n::browse_err_no_downloads(&empty_name)));
                     }
                     Ok(Ok(mut files)) if files.len() == 1 => {
                         if let Some(file) = files.pop() {
@@ -137,16 +136,16 @@ fn start_registry_install<S: 'static>(
     if !listing.installable() {
         let msg = listing
             .problem
-            .unwrap_or_else(|| "Unavailable from source.".to_owned());
+            .unwrap_or_else(|| i18n::browse_err_unavailable_from_source().to_owned());
         write(s).banner = Some((Tone::Warn, msg));
         return;
     }
     let Some(rel) = listing.release.clone() else {
-        write(s).banner = Some((Tone::Warn, "Registry listing has no release.".into()));
+        write(s).banner = Some((Tone::Warn, i18n::browse_err_no_release().into()));
         return;
     };
     let Some(art) = rel.artifacts.first().cloned() else {
-        write(s).banner = Some((Tone::Warn, "Release has no downloadable artifacts.".into()));
+        write(s).banner = Some((Tone::Warn, i18n::browse_err_no_artifacts().into()));
         return;
     };
     let file = DownloadFile {
@@ -173,7 +172,7 @@ fn stage_filename(raw: &str) -> Result<&str, String> {
     } else if is_safe_basename(raw) {
         Ok(raw)
     } else {
-        Err("Unsafe download filename.".to_owned())
+        Err(i18n::browse_err_unsafe_filename().to_owned())
     }
 }
 
@@ -194,7 +193,7 @@ fn run_download_install_blocking<S: 'static>(
     let write_act = hooks.write_activity;
     let paths = locate_game().map_err(|e| e.to_string())?;
     if game::running_at(&paths.root) {
-        return Err("Close Deadlock before installing mods.".into());
+        return Err(i18n::browse_err_close_game_install().into());
     }
     let client = Client::new(api_base);
     let mut url = file.url.clone();
@@ -328,8 +327,8 @@ pub(super) fn download_and_install_file<S: 'static>(
     write_act(s).start_transfer(
         mod_id.clone(),
         mod_dto.name.clone(),
-        "Installing",
-        Some("Browse".into()),
+        i18n::installing_label(),
+        Some(i18n::nav_browse().into()),
         RetryTarget::Browse,
     );
 
@@ -364,9 +363,9 @@ pub(super) fn download_and_install_file<S: 'static>(
                             &mod_dto_done.id,
                             shiv_core::activity::ActivityKind::Installed,
                             if unverified {
-                                "Installed (unverified checksum).".to_owned()
+                                i18n::browse_status_installed_unverified().to_owned()
                             } else {
-                                "Installed cleanly.".to_owned()
+                                i18n::browse_status_installed_cleanly().to_owned()
                             },
                             None,
                             mod_dto_done.version().map(ToOwned::to_owned),

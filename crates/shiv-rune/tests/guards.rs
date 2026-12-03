@@ -20,7 +20,7 @@
 //! polling an external resource (such as `launch`'s game watcher) locks nothing
 //! and is allowed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
@@ -1344,4 +1344,565 @@ fn main_sets_windows_gui_subsystem_in_release() {
         src.contains(r#"windows_subsystem = "windows""#),
         "src/main.rs must set windows_subsystem = \"windows\" so Windows release builds do not spawn a console window (issue #8)"
     );
+}
+
+#[derive(Clone, Copy)]
+struct JsonCursor<'a> {
+    bytes: &'a [u8],
+    src: &'a str,
+    pos: usize,
+}
+
+impl<'a> JsonCursor<'a> {
+    const fn new(src: &'a str) -> Self {
+        Self {
+            bytes: src.as_bytes(),
+            src,
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn expect_byte(&mut self, expected: u8, ctx: &str) {
+        self.skip_ws();
+        let actual = self.bytes.get(self.pos).copied();
+        assert_eq!(
+            actual,
+            Some(expected),
+            "{ctx}: expected `{}` at byte {}",
+            expected as char,
+            self.pos
+        );
+        self.pos += 1;
+    }
+
+    fn parse_string(&mut self, ctx: &str) -> String {
+        self.skip_ws();
+        assert_eq!(
+            self.bytes.get(self.pos).copied(),
+            Some(b'"'),
+            "{ctx}: expected string at byte {}",
+            self.pos
+        );
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return out;
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .unwrap_or_else(|| panic!("{ctx}: unterminated escape at {}", self.pos));
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let hex = self
+                            .src
+                            .get(self.pos..self.pos + 4)
+                            .unwrap_or_else(|| panic!("{ctx}: short \\uXXXX at {}", self.pos));
+                        let cp = u32::from_str_radix(hex, 16)
+                            .unwrap_or_else(|e| panic!("{ctx}: bad \\u{hex}: {e}"));
+                        let ch = char::from_u32(cp)
+                            .unwrap_or_else(|| panic!("{ctx}: invalid codepoint {cp}"));
+                        out.push(ch);
+                        self.pos += 4;
+                    }
+                    other => panic!("{ctx}: unsupported escape \\{}", other as char),
+                }
+                continue;
+            }
+            let ch = self.src[self.pos..]
+                .chars()
+                .next()
+                .unwrap_or_else(|| panic!("{ctx}: invalid UTF-8 at {}", self.pos));
+            out.push(ch);
+            self.pos += ch.len_utf8();
+        }
+        panic!("{ctx}: unterminated string literal");
+    }
+}
+
+fn parse_flat_json_object(src: &str, ctx: &str) -> BTreeMap<String, String> {
+    let mut cur = JsonCursor::new(src);
+    cur.expect_byte(b'{', ctx);
+    cur.skip_ws();
+    let mut map = BTreeMap::new();
+    if cur.bytes.get(cur.pos) == Some(&b'}') {
+        cur.pos += 1;
+        cur.skip_ws();
+        assert_eq!(cur.pos, cur.bytes.len(), "{ctx}: trailing content");
+        return map;
+    }
+    loop {
+        let key = cur.parse_string(ctx);
+        cur.expect_byte(b':', ctx);
+        let val = cur.parse_string(ctx);
+        assert!(
+            map.insert(key.clone(), val).is_none(),
+            "{ctx}: duplicate key `{key}`"
+        );
+        cur.skip_ws();
+        match cur.bytes.get(cur.pos).copied() {
+            Some(b',') => cur.pos += 1,
+            Some(b'}') => {
+                cur.pos += 1;
+                break;
+            }
+            other => panic!(
+                "{ctx}: expected `,` or `}}` at byte {}, got {other:?}",
+                cur.pos
+            ),
+        }
+    }
+    cur.skip_ws();
+    assert_eq!(
+        cur.pos,
+        cur.bytes.len(),
+        "{ctx}: trailing content after `}}`"
+    );
+    map
+}
+
+fn extract_placeholders(value: &str) -> BTreeSet<String> {
+    let mut vars = BTreeSet::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let end = after
+            .find("}}")
+            .unwrap_or_else(|| panic!("unclosed placeholder in `{value}`"));
+        vars.insert(after[..end].to_owned());
+        rest = &after[end + 2..];
+    }
+    vars
+}
+
+fn split_locale_entries(
+    entries: &BTreeMap<String, String>,
+) -> (
+    BTreeMap<String, String>,
+    BTreeMap<String, BTreeMap<String, String>>,
+) {
+    let mut singular = BTreeMap::new();
+    let mut plural: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (k, v) in entries {
+        assert!(
+            !v.trim().is_empty(),
+            "empty translation value for key `{k}`"
+        );
+        let split = ["one", "few", "many", "other"]
+            .into_iter()
+            .find_map(|sfx| k.strip_suffix(&format!(".{sfx}")).map(|stem| (stem, sfx)));
+        if let Some((stem, sfx)) = split {
+            plural
+                .entry(stem.to_owned())
+                .or_default()
+                .insert(sfx.to_owned(), v.clone());
+        } else {
+            singular.insert(k.clone(), v.clone());
+        }
+    }
+    (singular, plural)
+}
+
+#[test]
+fn locale_catalogs_have_complete_keys_matching_placeholders_and_non_empty_values() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest_raw = std::fs::read_to_string(root.join("locales/locales.json"))
+        .expect("read locales/locales.json");
+    assert!(
+        manifest_raw.contains("\"en\""),
+        "locales.json must list `en`"
+    );
+
+    let locale_ids = ["en", "de", "nl", "fr", "es", "ru", "zh-hans", "ja"];
+    for id in locale_ids {
+        assert!(
+            manifest_raw.contains(&format!("\"{id}\"")),
+            "locales/locales.json missing locale `{id}`"
+        );
+    }
+
+    let mut catalogs = BTreeMap::new();
+    for id in locale_ids {
+        let rel = format!("locales/app/{id}.json");
+        let text =
+            std::fs::read_to_string(root.join(&rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let parsed = parse_flat_json_object(&text, &rel);
+        catalogs.insert(id, split_locale_entries(&parsed));
+    }
+
+    let (en_singular, en_plural) = &catalogs["en"];
+    for id in locale_ids {
+        let (singular, plural) = &catalogs[id];
+        let singular_keys: BTreeSet<_> = singular.keys().cloned().collect();
+        let en_singular_keys: BTreeSet<_> = en_singular.keys().cloned().collect();
+        assert_eq!(
+            singular_keys, en_singular_keys,
+            "singular key mismatch for locale `{id}` vs `en`"
+        );
+
+        let plural_stems: BTreeSet<_> = plural.keys().cloned().collect();
+        let en_plural_stems: BTreeSet<_> = en_plural.keys().cloned().collect();
+        assert_eq!(
+            plural_stems, en_plural_stems,
+            "plural stem mismatch for locale `{id}` vs `en`"
+        );
+
+        for (k, en_val) in en_singular {
+            assert_eq!(
+                extract_placeholders(&singular[k]),
+                extract_placeholders(en_val),
+                "placeholder mismatch for `{id}` key `{k}`"
+            );
+        }
+
+        for (stem, forms) in plural {
+            let actual_forms: BTreeSet<&str> = forms.keys().map(String::as_str).collect();
+            match id {
+                "ru" => assert_eq!(
+                    actual_forms,
+                    ["few", "many", "one", "other"].into_iter().collect(),
+                    "CLDR plural form mismatch for `ru` stem `{stem}`"
+                ),
+                "zh-hans" | "ja" => {
+                    let allowed: BTreeSet<&str> = ["one", "other"].into_iter().collect();
+                    assert!(
+                        actual_forms.contains("other") && actual_forms.is_subset(&allowed),
+                        "CLDR plural form mismatch for `{id}` stem `{stem}`: {actual_forms:?}"
+                    );
+                }
+                _ => assert_eq!(
+                    actual_forms,
+                    ["one", "other"].into_iter().collect(),
+                    "CLDR plural form mismatch for `{id}` stem `{stem}`"
+                ),
+            }
+            for (form, val) in forms {
+                let en_form = if form == "one" && en_plural[stem].contains_key("one") {
+                    "one"
+                } else {
+                    "other"
+                };
+                assert_eq!(
+                    extract_placeholders(val),
+                    extract_placeholders(&en_plural[stem][en_form]),
+                    "plural placeholder mismatch for `{id}` stem `{stem}.{form}`"
+                );
+            }
+        }
+    }
+}
+
+fn strip_non_ui_sections(source: &str) -> String {
+    let without_tests = source.split("#[cfg(test)]").next().unwrap_or(source);
+    let mut out = String::with_capacity(without_tests.len());
+    let mut rest = without_tests;
+    while let Some(idx) = rest.find("fn seed_showcase") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx..];
+        let Some(open) = after.find('{') else {
+            return out;
+        };
+        let mut depth = 0_usize;
+        let mut end = after.len();
+        for (off, ch) in after[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = open + off + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for _ in after[..end].matches('\n') {
+            out.push('\n');
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn call_arg_slice(source: &str, open_paren: usize, arg_index: usize) -> Option<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let mut pos = open_paren + 1;
+    let mut depth = 1_usize;
+    let mut arg_start = pos;
+    let mut current_arg = 0_usize;
+    while pos < bytes.len() && depth > 0 {
+        match bytes[pos] {
+            b'"' => {
+                pos += 1;
+                while pos < bytes.len() {
+                    if bytes[pos] == b'\\' {
+                        pos += 2;
+                        continue;
+                    }
+                    if bytes[pos] == b'"' {
+                        pos += 1;
+                        break;
+                    }
+                    pos += 1;
+                }
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                pos += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (current_arg == arg_index).then_some((arg_start, pos));
+                }
+                pos += 1;
+            }
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                pos += 1;
+            }
+            b',' if depth == 1 => {
+                if current_arg == arg_index {
+                    return Some((arg_start, pos));
+                }
+                current_arg += 1;
+                pos += 1;
+                arg_start = pos;
+            }
+            _ => pos += 1,
+        }
+    }
+    None
+}
+
+fn parse_rust_string(slice: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = slice.as_bytes();
+    let mut pos = start + 1;
+    let mut out = String::new();
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b == b'"' {
+            return Some((out, pos + 1));
+        }
+        if b == b'\\' {
+            pos += 1;
+            let esc = *bytes.get(pos)?;
+            pos += 1;
+            match esc {
+                b'"' => out.push('"'),
+                b'\\' => out.push('\\'),
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'0' => out.push('\0'),
+                b'\n' | b'\r' => {
+                    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                        pos += 1;
+                    }
+                }
+                b'x' => {
+                    let hex = slice.get(pos..pos + 2)?;
+                    let byte = u8::from_str_radix(hex, 16).ok()?;
+                    out.push(char::from(byte));
+                    pos += 2;
+                }
+                b'u' if bytes.get(pos) == Some(&b'{') => {
+                    pos += 1;
+                    let rel_end = slice[pos..].find('}')?;
+                    let hex = &slice[pos..pos + rel_end];
+                    let cp = u32::from_str_radix(hex, 16).ok()?;
+                    out.push(char::from_u32(cp)?);
+                    pos += rel_end + 1;
+                }
+                other => out.push(char::from(other)),
+            }
+            continue;
+        }
+        let ch = slice[pos..].chars().next()?;
+        out.push(ch);
+        pos += ch.len_utf8();
+    }
+    None
+}
+
+fn collect_string_literals_in_expr(slice: &str, base_offset: usize) -> Vec<(usize, String)> {
+    let bytes = slice.as_bytes();
+    let mut out = Vec::new();
+    let mut pos = 0_usize;
+    while pos < bytes.len() {
+        if bytes[pos..].starts_with(b"r\"") || bytes[pos..].starts_with(b"r#\"") {
+            let hashes = usize::from(bytes[pos + 1] == b'#');
+            let lit_start = pos;
+            pos += 2 + hashes;
+            let content_start = pos;
+            while pos < bytes.len() {
+                if bytes[pos] == b'"' && (hashes == 0 || bytes.get(pos + 1) == Some(&b'#')) {
+                    out.push((
+                        base_offset + lit_start,
+                        slice[content_start..pos].to_owned(),
+                    ));
+                    pos += 1 + hashes;
+                    break;
+                }
+                pos += 1;
+            }
+            continue;
+        }
+        if bytes[pos] == b'"'
+            && let Some((s, next)) = parse_rust_string(slice, pos)
+        {
+            if !slice[..pos].trim_end().ends_with("env!(") {
+                out.push((base_offset + pos, s));
+            }
+            pos = next;
+            continue;
+        }
+        pos += 1;
+    }
+    out
+}
+
+fn is_allowed_ui_literal(lit: &str) -> bool {
+    const BRAND_ALLOWLIST: &[&str] = &[
+        "SHIV",
+        "CompLock",
+        "GameBanana",
+        "gameinfo.gi",
+        "deadlockconfig.com",
+        "HoppCX",
+        "jcStani",
+        "Discord",
+    ];
+    const TECHNICAL_ACRONYMS: &[&str] = &["FOV"];
+    if BRAND_ALLOWLIST.contains(&lit) {
+        return true;
+    }
+    // Ignore `{var}` format placeholders when checking whether visible prose remains.
+    let mut stripped = String::with_capacity(lit.len());
+    let mut depth = 0_usize;
+    for ch in lit.chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => stripped.push(ch),
+            _ => {}
+        }
+    }
+    stripped
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+        .all(|word| TECHNICAL_ACRONYMS.contains(&word))
+}
+
+fn hardcoded_ui_strings(rel: &str, raw: &str) -> Vec<String> {
+    const TARGETS: &[(&str, usize, bool)] = &[
+        ("Button::new(", 0, false),
+        ("text(", 0, true),
+        (".label(", 0, false),
+        (".help(", 0, false),
+        ("ui_kit::pill(", 0, false),
+        ("ui_kit::banner(", 2, false),
+        ("ui_kit::page_header(", 0, false),
+        ("ui_kit::page_header(", 1, false),
+        ("ui_kit::InputSpec::new(", 2, false),
+        ("section_box(", 0, true),
+        ("meta_pair(", 0, true),
+    ];
+
+    let stripped = strip_non_ui_sections(raw);
+    let mut violations = Vec::new();
+    for &(needle, arg_idx, boundary) in TARGETS {
+        let mut search_from = 0_usize;
+        while let Some(found) = stripped[search_from..].find(needle) {
+            let start = search_from + found;
+            search_from = start + needle.len();
+            if boundary
+                && start > 0
+                && (stripped.as_bytes()[start - 1].is_ascii_alphanumeric()
+                    || stripped.as_bytes()[start - 1] == b'.')
+            {
+                continue;
+            }
+            if stripped[..start].ends_with("fn ") {
+                continue;
+            }
+            let open_paren = start + needle.len() - 1;
+            let Some((arg_start, arg_end)) = call_arg_slice(&stripped, open_paren, arg_idx) else {
+                continue;
+            };
+            for (lit_pos, lit) in
+                collect_string_literals_in_expr(&stripped[arg_start..arg_end], arg_start)
+            {
+                if !is_allowed_ui_literal(&lit) {
+                    let line = stripped[..lit_pos].bytes().filter(|&b| b == b'\n').count() + 1;
+                    violations.push(format!("{rel}:{line}: hardcoded UI literal `{lit}`"));
+                }
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn views_do_not_hardcode_english_ui_strings() {
+    let mut violations = Vec::new();
+    for rel in controller_files() {
+        if matches!(
+            rel.as_str(),
+            "src/i18n.rs" | "src/icons.rs" | "src/probe.rs" | "src/samples.rs"
+        ) {
+            continue;
+        }
+        let raw = read_controller(&rel);
+        violations.extend(hardcoded_ui_strings(&rel, &raw));
+    }
+    assert!(
+        violations.is_empty(),
+        "hardcoded UI string(s) found:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn guards_catch_hardcoded_english_ui_strings() {
+    let bad = r#"
+        fn bad_view(n: usize) -> El {
+            col()
+                .child(Button::new("Click me"))
+                .child(text(format!("Found {n} items")))
+        }
+    "#;
+    let hits = hardcoded_ui_strings("src/sample_view.rs", bad);
+    assert_eq!(hits.len(), 2, "{hits:?}");
+
+    let lawful = r#"
+        fn good_view(deg: u32) -> El {
+            col()
+                .child(Button::new(i18n::cancel()))
+                .child(text("SHIV"))
+                .child(text(format!("{deg}\u{00b0} FOV")))
+        }
+    "#;
+    let ok_hits = hardcoded_ui_strings("src/sample_view.rs", lawful);
+    assert!(ok_hits.is_empty(), "{ok_hits:?}");
 }

@@ -17,6 +17,7 @@ use shiv_core::sidecar;
 
 use crate::activity::ActivityState;
 use crate::conflict::ConflictState;
+use crate::i18n;
 use crate::ui_kit::Tone;
 
 pub(super) const API_BASE: &str = "https://api.deadlockmods.app/api";
@@ -226,22 +227,14 @@ impl PerfState {
         self.apply_banner = if self.pending.is_empty() {
             Some((
                 Tone::Ok,
-                "gameinfo.gi already matches the CompLock profile.".to_owned(),
-                Some(
-                    "Your FOV and CompLock engine ConVars are already written on disk.".to_owned(),
-                ),
+                i18n::performance_already_matches_title().to_owned(),
+                Some(i18n::performance_already_matches_body().to_owned()),
             ))
         } else {
             Some((
                 Tone::Info,
-                format!(
-                    "Staged {} CompLock setting(s) for gameinfo.gi.",
-                    self.pending.len()
-                ),
-                Some(
-                    "Click 'Apply' in the bar below to write gameinfo.gi (original backup is saved automatically)."
-                        .to_owned(),
-                ),
+                i18n::performance_staged_complock(self.pending.len()),
+                Some(i18n::performance_staged_apply_hint().to_owned()),
             ))
         };
     }
@@ -261,11 +254,7 @@ impl PerfState {
         if admitted.skipped > 0 {
             self.apply_banner = Some((
                 Tone::Info,
-                format!(
-                    "Staged {} preset ({} blocked convars skipped).",
-                    tier.label(),
-                    admitted.skipped
-                ),
+                i18n::performance_staged_preset(tier, admitted.skipped),
                 None,
             ));
         }

@@ -617,8 +617,7 @@ impl State {
             return;
         }
         if !is_https_or_loopback(&url) {
-            self.settings_ui.add_source_status =
-                Some("Source URL must use https:// (or loopback http).".into());
+            self.settings_ui.add_source_status = Some(i18n::settings_sources_err_https().into());
             return;
         }
         let Some(handle) = self.handle.clone() else {
@@ -650,7 +649,7 @@ impl State {
         );
         if !started {
             self.settings_ui.add_source_busy = false;
-            self.settings_ui.add_source_status = Some("Could not spawn source worker.".into());
+            self.settings_ui.add_source_status = Some(i18n::settings_sources_err_spawn().into());
         }
     }
 
@@ -1008,7 +1007,7 @@ impl State {
         );
         if !started {
             self.load_started = false;
-            self.browse.status = LoadStatus::Error("Could not spawn catalog worker thread.".into());
+            self.browse.status = LoadStatus::Error(i18n::browse_err_spawn_catalog().into());
         }
 
         if matches!(self.probe, ActiveProbe::None) {
@@ -1084,7 +1083,8 @@ impl State {
             RetryTarget::Browse => browse::start_install(self, key, browse_hooks()),
             RetryTarget::CompLock => self.set_screen(Screen::CompLock),
             RetryTarget::Link => {
-                self.installed.open_local_modal("", "Retry link install");
+                self.installed
+                    .open_local_modal("", i18n::installed_clipboard_retry_title());
                 self.set_screen(Screen::Installed);
             }
             RetryTarget::None => {}
@@ -1124,13 +1124,15 @@ impl State {
                 } else {
                     let seg = if audio { "sounds" } else { "mods" };
                     let url = format!("https://gamebanana.com/{seg}/{remote_id}");
-                    self.installed.open_local_modal(&url, "Linked mod");
+                    self.installed
+                        .open_local_modal(&url, i18n::installed_clipboard_linked_mod());
                     self.set_screen(Screen::Installed);
                 }
             }
             ClipboardTarget::DeadlockerPage { slug } => {
                 let url = format!("https://deadlocker.net/mods/{slug}");
-                self.installed.open_local_modal(&url, "Deadlocker mod");
+                self.installed
+                    .open_local_modal(&url, i18n::installed_clipboard_deadlocker_mod());
                 self.set_screen(Screen::Installed);
             }
             ClipboardTarget::RegistryDescriptor { url } => {
@@ -1267,11 +1269,11 @@ pub(crate) fn repair_hooks() -> repair::Hooks<State> {
             };
             s.activity.record_entry(
                 ActivityKind::Repaired,
-                "Mod Repair Overlay",
+                i18n::repair_overlay_title(),
                 detail,
                 None,
                 None,
-                Some("Repair".into()),
+                Some(i18n::repair_overlay_source().into()),
                 Some("repair".into()),
                 None,
             );
@@ -1933,6 +1935,23 @@ pub(crate) mod tests {
             assert!(!i18n::complock_title().is_empty());
             assert!(!i18n::settings_title().is_empty());
             assert!(!i18n::mod_count(42).is_empty());
+
+            for sample in [
+                i18n::activity_active_transfers(3),
+                i18n::installed_subtitle_count(7),
+                i18n::profiles_mod_count(5),
+                i18n::repair_n_mods(2),
+                i18n::repair_result_applied_summary(2, 4),
+                i18n::performance_staged_preset(shiv_core::perf::Tier::Sweaty, 1),
+                i18n::settings_sources_configured_count(2),
+                i18n::crosshair_steam_account("64826869"),
+            ] {
+                assert!(!sample.is_empty(), "empty sample for {id}");
+                assert!(
+                    !sample.contains("{{") && !sample.contains("}}"),
+                    "unexpanded placeholder in {id}: {sample}"
+                );
+            }
         }
 
         i18n::apply_locale(LangPref::Fixed("ru"));

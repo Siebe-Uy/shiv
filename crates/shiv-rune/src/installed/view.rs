@@ -36,7 +36,7 @@ fn installed_header_actions<S: 'static>(
     let updatable = state.updatable_ids().len();
     let mut actions = row().gap(8.0).center_y();
     if updatable > 0 {
-        let mut all_btn = Button::new(format!("Update all ({updatable})"))
+        let mut all_btn = Button::new(i18n::installed_update_all(updatable))
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| run_update_all(s, hooks));
@@ -48,7 +48,7 @@ fn installed_header_actions<S: 'static>(
     actions
         .child(
             el().key("inst-check-updates").child(
-                Button::new("Check for updates")
+                Button::new(i18n::installed_check_updates())
                     .icon(&icons::REFRESH)
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
@@ -57,7 +57,7 @@ fn installed_header_actions<S: 'static>(
             ),
         )
         .child({
-            let mut add_btn = Button::new("Install a mod")
+            let mut add_btn = Button::new(i18n::installed_install_mod())
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| write(s).open_local_modal("", ""));
@@ -79,7 +79,7 @@ pub(crate) fn view<S: 'static>(
     let open_repair = hooks.open_repair;
     let actions = installed_header_actions(state, game_running, kit, hooks);
 
-    let sub = format!("{} mod(s) in citadel/addons", state.rows.len());
+    let sub = i18n::installed_subtitle_count(state.rows.len());
     let mut page = col()
         .key("installed-root")
         .w_full()
@@ -97,7 +97,7 @@ pub(crate) fn view<S: 'static>(
         page = page.child(ui_kit::banner::<S>(
             "inst-running",
             Tone::Warn,
-            "Deadlock is running \u{2014} load order, enable toggles, and uninstalls are locked.",
+            i18n::installed_game_running_locked(),
             None,
             None,
             None,
@@ -109,9 +109,12 @@ pub(crate) fn view<S: 'static>(
         page = page.child(ui_kit::banner(
             "inst-repair-stale",
             Tone::Warn,
-            "Repair overlay is out of date.",
-            Some("Your installed mods changed since the repair VPK was last built.".into()),
-            Some(("Open Repair", Box::new(move |s: &mut S| open_repair(s)))),
+            i18n::installed_repair_stale_title(),
+            Some(i18n::installed_repair_stale_body().into()),
+            Some((
+                i18n::open_repair_label(),
+                Box::new(move |s: &mut S| open_repair(s)),
+            )),
             None,
             p,
             kit,
@@ -142,14 +145,14 @@ fn installed_list_view<S: 'static>(
 ) -> El {
     if state.loading && state.rows.is_empty() {
         return el().w_full().grow(1.0).center().child(
-            text("Loading installed mods...")
+            text(i18n::installed_loading())
                 .font(type_::BODY)
                 .color(p.text_muted),
         );
     }
     if state.rows.is_empty() {
         return el().w_full().grow(1.0).center().child(
-            text("No mods installed yet. Browse the catalog or drop a VPK/archive here.")
+            text(i18n::installed_empty())
                 .font(type_::BODY)
                 .color(p.text_muted),
         );
@@ -227,7 +230,7 @@ fn build_title_row(item: &RowItem, p: &Palette) -> El {
         .child(source_pill);
     if item.nsfw {
         title_row = title_row.child(ui_kit::pill(
-            "NSFW",
+            i18n::nsfw_label(),
             p.danger_soft,
             p.danger.alpha(0.5),
             p.danger,
@@ -235,7 +238,7 @@ fn build_title_row(item: &RowItem, p: &Palette) -> El {
     }
     if item.unverified {
         title_row = title_row.child(ui_kit::pill(
-            "Unverified",
+            i18n::installed_badge_unverified(),
             p.warn_soft,
             p.warn.alpha(0.45),
             p.warn,
@@ -243,19 +246,19 @@ fn build_title_row(item: &RowItem, p: &Palette) -> El {
     }
     match item.drift {
         Drift::Modified => title_row.child(ui_kit::pill(
-            "Modified",
+            i18n::installed_badge_modified(),
             p.warn_soft,
             p.warn.alpha(0.45),
             p.warn,
         )),
         Drift::UpdateAvailable => title_row.child(ui_kit::pill(
-            "Update available",
+            i18n::installed_badge_update_available(),
             p.ok_soft,
             p.ok.alpha(0.45),
             p.ok,
         )),
         Drift::Retired => title_row.child(ui_kit::pill(
-            "Retired",
+            i18n::installed_badge_retired(),
             p.danger_soft,
             p.danger.alpha(0.45),
             p.danger,
@@ -315,7 +318,7 @@ fn mod_card<S: 'static>(
 
     let toggle_id = id.clone();
     let mut toggle = Switch::new(item.enabled)
-        .label(format!("Enable {}", item.name))
+        .label(i18n::enable_named(&item.name))
         .hide_label()
         .on_toggle(move |s: &mut S| toggle_mod(s, toggle_id.clone(), hooks));
     if game_running {
@@ -451,9 +454,9 @@ fn build_card_actions<S: 'static>(
             .gap(4.0)
             .child(
                 text(if tr.installing {
-                    "Installing...".to_owned()
+                    i18n::installing_ellipsis().to_owned()
                 } else {
-                    format!("Downloading {}%", tr.pct)
+                    i18n::installed_downloading_pct(tr.pct)
                 })
                 .font(MICRO_MONO)
                 .color(p.accent),
@@ -469,16 +472,20 @@ fn build_card_actions<S: 'static>(
         return row()
             .gap(6.0)
             .center_y()
-            .child(text("Delete files?").font(type_::LABEL).color(p.danger))
             .child(
-                Button::new("Keep")
+                text(i18n::installed_delete_files_confirm())
+                    .font(type_::LABEL)
+                    .color(p.danger),
+            )
+            .child(
+                Button::new(i18n::keep_label())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| keep_cb(s).set_uninstall_confirm(None))
                     .build(kit),
             )
             .child(
-                Button::new("Delete")
+                Button::new(i18n::delete_label())
                     .variant(ButtonVariant::Danger)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| confirm_uninstall(s, del_id.clone(), hooks))
@@ -490,11 +497,10 @@ fn build_card_actions<S: 'static>(
     if item.has_update {
         let upd_id = id.clone();
         let upd_cb = hooks.update_browse_mod;
-        let mut ubtn = Button::new(
-            item.update_label
-                .as_deref()
-                .map_or_else(|| "Update".to_owned(), |v| format!("Update to {v}")),
-        )
+        let mut ubtn = Button::new(item.update_label.as_deref().map_or_else(
+            || i18n::update_label().to_owned(),
+            i18n::installed_update_to,
+        ))
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| upd_cb(s, upd_id.clone()));
@@ -506,7 +512,7 @@ fn build_card_actions<S: 'static>(
     if item.can_restore {
         let res_id = id.clone();
         r = r.child(
-            Button::new("Restore previous")
+            Button::new(i18n::installed_restore_previous())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| open_restore_modal(s, res_id.clone(), hooks))
@@ -516,11 +522,15 @@ fn build_card_actions<S: 'static>(
     let ed_id = id.clone();
     r = r
         .child(
-            Button::new(if item.managed { "Edit" } else { "Adopt" })
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| write(s).open_edit_modal_by_id(&ed_id))
-                .build(kit),
+            Button::new(if item.managed {
+                i18n::installed_edit()
+            } else {
+                i18n::installed_adopt()
+            })
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| write(s).open_edit_modal_by_id(&ed_id))
+            .build(kit),
         )
         .child({
             let un_id = id.clone();
@@ -532,7 +542,8 @@ fn build_card_actions<S: 'static>(
             if game_running {
                 dbtn = dbtn.state(rune_kit::State::Disabled);
             }
-            dbtn.build(kit).label("Uninstall mod").help("Uninstall mod")
+            let uninstall_lbl = i18n::installed_uninstall_mod();
+            dbtn.build(kit).label(uninstall_lbl).help(uninstall_lbl)
         });
     r
 }
@@ -579,7 +590,7 @@ fn drop_overlay(p: &Palette) -> El {
                 .border(2.0, p.accent)
                 .child(icon(&icons::FOLDER, 32.0).color(p.accent))
                 .child(
-                    text("Drop .vpk, .zip, .rar, or .7z to install or update")
+                    text(i18n::installed_drop_hint())
                         .font(ui_kit::CARD_TITLE)
                         .color(p.text),
                 ),
@@ -598,7 +609,7 @@ fn local_install_dialog<S: 'static>(
         .w_full()
         .gap(12.0)
         .child(
-            text("INSTALL LOCAL MOD OR LINK")
+            text(i18n::installed_modal_local_title())
                 .font(KICKER)
                 .color(p.text_subtle),
         )
@@ -612,7 +623,7 @@ fn local_install_dialog<S: 'static>(
                         ui_kit::InputSpec::new(
                             "local-src-in",
                             &state.local_source_input,
-                            "Archive path, .vpk path, or URL...",
+                            i18n::installed_modal_path_placeholder(),
                             move |s: &mut S| &mut write(s).local_source_input,
                         )
                         .on_submit(move |s: &mut S, _| submit_local_install(s, hooks))
@@ -620,7 +631,7 @@ fn local_install_dialog<S: 'static>(
                     ),
                 )
                 .child(
-                    Button::new("Browse...")
+                    Button::new(i18n::game_browse())
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| browse_local_file(s, hooks))
@@ -631,7 +642,7 @@ fn local_install_dialog<S: 'static>(
             ui_kit::InputSpec::new(
                 "local-name-in",
                 &state.local_name_input,
-                "Optional display name...",
+                i18n::installed_modal_display_name_placeholder(),
                 move |s: &mut S| &mut write(s).local_name_input,
             )
             .build(p, kit),
@@ -650,7 +661,7 @@ fn local_install_dialog<S: 'static>(
     };
 
     let card = card.child(ui_kit::modal_footer(vec![
-        Button::new("Cancel")
+        Button::new(i18n::cancel())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| {
@@ -663,9 +674,9 @@ fn local_install_dialog<S: 'static>(
             .build(kit),
         {
             let mut b = Button::new(if modal.busy {
-                "Installing..."
+                i18n::installing_ellipsis()
             } else {
-                "Install"
+                i18n::install_label()
             })
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Regular)
@@ -697,7 +708,7 @@ fn update_file_dialog<S: 'static>(
     let write = hooks.write;
     let file_as_new = modal.file.clone();
     let mut actions = vec![
-        Button::new("Cancel")
+        Button::new(i18n::cancel())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| {
@@ -708,7 +719,7 @@ fn update_file_dialog<S: 'static>(
     ];
     if modal.allow_new {
         actions.push(
-            Button::new("Install as new mod")
+            Button::new(i18n::installed_modal_install_as_new())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| {
@@ -721,9 +732,9 @@ fn update_file_dialog<S: 'static>(
     }
     actions.push(
         Button::new(if modal.busy {
-            "Updating..."
+            i18n::updating_ellipsis()
         } else {
-            "Replace existing"
+            i18n::installed_modal_replace_existing()
         })
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Regular)
@@ -735,7 +746,7 @@ fn update_file_dialog<S: 'static>(
         .w_full()
         .gap(12.0)
         .child(
-            text("UPDATE MATCHING MOD")
+            text(i18n::installed_modal_match_title())
                 .font(KICKER)
                 .color(p.text_subtle),
         )
@@ -745,10 +756,9 @@ fn update_file_dialog<S: 'static>(
                 .color(p.text),
         )
         .child(
-            text(format!(
-                "Matched {} ({}). Replace existing files while keeping its pak slot and notes?",
-                modal.file.display(),
-                modal.reason
+            text(i18n::installed_modal_match_body(
+                &modal.file.display().to_string(),
+                &modal.reason,
             ))
             .font(type_::LABEL)
             .color(p.text_muted)
@@ -782,9 +792,9 @@ fn edit_mod_dialog<S: 'static>(
         .gap(12.0)
         .child(
             text(if modal.adopt {
-                "ADOPT UNMANAGED VPK"
+                i18n::installed_modal_adopt_title()
             } else {
-                "EDIT MOD METADATA"
+                i18n::installed_modal_edit_title()
             })
             .font(KICKER)
             .color(p.text_subtle),
@@ -793,7 +803,7 @@ fn edit_mod_dialog<S: 'static>(
             ui_kit::InputSpec::new(
                 "edit-mod-name",
                 &state.edit_name_input,
-                "Mod display name...",
+                i18n::installed_modal_mod_name_placeholder(),
                 move |s: &mut S| &mut write(s).edit_name_input,
             )
             .build(p, kit),
@@ -802,7 +812,7 @@ fn edit_mod_dialog<S: 'static>(
             ui_kit::InputSpec::new(
                 "edit-mod-pak",
                 &state.edit_pak_input,
-                "Optional pak number (01-99)...",
+                i18n::installed_modal_pak_placeholder(),
                 move |s: &mut S| &mut write(s).edit_pak_input,
             )
             .build(p, kit),
@@ -811,7 +821,7 @@ fn edit_mod_dialog<S: 'static>(
             ui_kit::InputSpec::new(
                 "edit-mod-notes",
                 &state.edit_notes_input,
-                "Personal notes...",
+                i18n::installed_modal_notes_placeholder(),
                 move |s: &mut S| &mut write(s).edit_notes_input,
             )
             .build(p, kit),
@@ -820,16 +830,20 @@ fn edit_mod_dialog<S: 'static>(
         card = card.child(text(err.clone()).font(type_::LABEL).color(p.danger));
     }
     card = card.child(ui_kit::modal_footer(vec![
-        Button::new("Cancel")
+        Button::new(i18n::cancel())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| write(s).edit_modal = None)
             .build(kit),
-        Button::new(if modal.adopt { "Adopt" } else { "Save" })
-            .variant(ButtonVariant::Submit)
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| run_edit_save(s, hooks))
-            .build(kit),
+        Button::new(if modal.adopt {
+            i18n::installed_adopt()
+        } else {
+            i18n::save_label()
+        })
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| run_edit_save(s, hooks))
+        .build(kit),
     ]));
 
     ui_kit::modal_backdrop(
@@ -848,7 +862,7 @@ fn restore_dialog<S: 'static>(modal: &RestoreModal, p: &Palette, kit: &Kit, hook
         .w_full()
         .gap(12.0)
         .child(
-            text("RESTORE PREVIOUS BACKUP")
+            text(i18n::installed_modal_restore_title())
                 .font(KICKER)
                 .color(p.text_subtle),
         )
@@ -858,15 +872,17 @@ fn restore_dialog<S: 'static>(modal: &RestoreModal, p: &Palette, kit: &Kit, hook
                 .color(p.text),
         )
         .child(
-            text(format!(
-                "Swap current version ({}) with backed up version ({})?",
-                modal.current_ver.as_deref().unwrap_or("current"),
+            text(i18n::installed_modal_restore_body(
+                modal
+                    .current_ver
+                    .as_deref()
+                    .unwrap_or_else(|| i18n::installed_modal_current_fallback()),
                 modal
                     .backup
                     .sidecar
                     .version_label
                     .as_deref()
-                    .unwrap_or("backup")
+                    .unwrap_or_else(|| i18n::installed_modal_backup_fallback()),
             ))
             .font(type_::LABEL)
             .color(p.text_muted)
@@ -874,12 +890,12 @@ fn restore_dialog<S: 'static>(modal: &RestoreModal, p: &Palette, kit: &Kit, hook
             .wrap(),
         )
         .child(ui_kit::modal_footer(vec![
-            Button::new("Cancel")
+            Button::new(i18n::cancel())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| write(s).restore_modal = None)
                 .build(kit),
-            Button::new("Restore backup")
+            Button::new(i18n::restore_backup_label())
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| run_restore(s, id.clone(), hooks))

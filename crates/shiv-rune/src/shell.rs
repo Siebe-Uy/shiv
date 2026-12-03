@@ -455,9 +455,12 @@ fn tracker_icon_button(site: TrackerSite, url: String, icon_px: f32, p: &Palette
 
 fn update_notice_pill(updater: &UpdaterState, p: &Palette) -> Option<El> {
     let (label, bg_fill, fg_col, ready) = match &updater.status {
-        UpdateStatus::Available { tag, .. } => {
-            (format!("Update {tag}"), p.accent_soft, p.accent, false)
-        }
+        UpdateStatus::Available { tag, .. } => (
+            i18n::settings_updates_badge_short(tag),
+            p.accent_soft,
+            p.accent,
+            false,
+        ),
         UpdateStatus::ReadyToRestart { tag, .. } => {
             (i18n::updates_restart(tag), p.ok.alpha(0.18), p.ok, true)
         }

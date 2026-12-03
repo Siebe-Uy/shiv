@@ -370,7 +370,7 @@ pub(crate) fn view<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let clear_cb = hooks.write;
-    let mut clear_btn = Button::new("Clear history")
+    let mut clear_btn = Button::new(i18n::activity_clear_history())
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| clear_cb(s).clear_history());
@@ -386,7 +386,7 @@ pub(crate) fn view<S: 'static>(
         .gap(14.0)
         .child(ui_kit::page_header(
             i18n::activity_title(),
-            Some("Live downloads, pack installations, and recent mod history."),
+            Some(i18n::activity_subtitle()),
             p,
             el().key("activity-clear").child(clear_btn.build(kit)),
         ));
@@ -435,7 +435,7 @@ fn active_section<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let mut sec = col().w_full().gap(8.0).child(
-        text(format!("ACTIVE TRANSFERS ({})", state.active.len()))
+        text(i18n::activity_active_transfers(state.active.len()))
             .font(KICKER)
             .color(p.text_subtle),
     );
@@ -454,7 +454,7 @@ fn active_row_action<S: 'static>(item: &ActiveTransfer, kit: &Kit, hooks: Hooks<
     let retry_target = item.retry;
     match item.phase {
         TransferPhase::Downloading => el().key(format!("act-cancel-{key}")).child(
-            Button::new("Cancel")
+            Button::new(i18n::cancel())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| cancel_cb(s, &key))
@@ -467,7 +467,7 @@ fn active_row_action<S: 'static>(item: &ActiveTransfer, kit: &Kit, hooks: Hooks<
                 let rt = retry_target;
                 row_btns = row_btns.child(
                     el().key(format!("act-retry-{key}")).child(
-                        Button::new("Retry")
+                        Button::new(i18n::retry())
                             .variant(ButtonVariant::Submit)
                             .control_size(ControlSize::Regular)
                             .on_press(move |s: &mut S| retry_cb(s, k2.clone(), rt))
@@ -478,7 +478,7 @@ fn active_row_action<S: 'static>(item: &ActiveTransfer, kit: &Kit, hooks: Hooks<
             let k3 = key.clone();
             row_btns.child(
                 el().key(format!("act-clear-{key}")).child(
-                    Button::new("Dismiss")
+                    Button::new(i18n::dismiss_label())
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| dismiss_cb(s).remove_active(&k3))
@@ -497,21 +497,20 @@ fn active_row<S: 'static>(item: &ActiveTransfer, p: &Palette, kit: &Kit, hooks: 
     });
     let status_line = match item.phase {
         TransferPhase::Downloading => match item.total {
-            Some(total) if total > 0 => format!(
-                "{} of {}  \u{b7}  {}/s",
-                fmt_size(Some(item.done)),
-                fmt_size(Some(total)),
-                fmt_size(Some(item.speed_bps))
+            Some(total) if total > 0 => i18n::activity_transfer_progress(
+                &fmt_size(Some(item.done)),
+                &fmt_size(Some(total)),
+                &fmt_size(Some(item.speed_bps)),
             ),
-            _ => format!("{} downloaded", fmt_size(Some(item.done))),
+            _ => i18n::activity_downloaded_size(&fmt_size(Some(item.done))),
         },
-        TransferPhase::Installing => "Extracting & installing...".to_owned(),
-        TransferPhase::Cancelling => "Cancelling...".to_owned(),
+        TransferPhase::Installing => i18n::activity_extracting().to_owned(),
+        TransferPhase::Cancelling => i18n::activity_cancelling().to_owned(),
         TransferPhase::Failed => item
             .error
             .clone()
-            .unwrap_or_else(|| "Download failed.".to_owned()),
-        TransferPhase::Cancelled => "Cancelled".to_owned(),
+            .unwrap_or_else(|| i18n::activity_download_failed().to_owned()),
+        TransferPhase::Cancelled => i18n::cancelled_label().to_owned(),
     };
 
     let action = active_row_action(item, kit, hooks);
@@ -563,7 +562,7 @@ fn history_section<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let mut sec = col().w_full().gap(8.0).child(
-        text(format!("HISTORY ({})", state.history.len()))
+        text(i18n::activity_history_header(state.history.len()))
             .font(KICKER)
             .color(p.text_subtle),
     );
@@ -576,7 +575,7 @@ fn history_section<S: 'static>(
                 .fill(p.surface)
                 .border(1.0, p.border)
                 .child(
-                    text("No recorded activity yet.")
+                    text(i18n::activity_empty())
                         .font(type_::BODY)
                         .color(p.text_muted),
                 ),
@@ -613,7 +612,7 @@ fn history_row<S: 'static>(
         .gap(8.0)
         .center_y()
         .child(ui_kit::pill(
-            entry.kind.label(),
+            i18n::activity_kind_label(entry.kind),
             bg_fill,
             pill_border,
             fg_col,
@@ -629,7 +628,12 @@ fn history_row<S: 'static>(
         top = top.child(ui_kit::pill(src, p.pill, p.border, p.text_muted));
     }
     if superseded {
-        top = top.child(ui_kit::pill("Superseded", p.pill, p.border, p.text_subtle));
+        top = top.child(ui_kit::pill(
+            i18n::activity_superseded(),
+            p.pill,
+            p.border,
+            p.text_subtle,
+        ));
     }
     top = top.child(spacer()).child(
         text(format_timestamp(entry.timestamp, now))
@@ -656,8 +660,8 @@ fn history_row<S: 'static>(
 
     let ver_line = match (&entry.from_version, &entry.to_version) {
         (Some(from), Some(to)) => Some(format!("{from} \u{2192} {to}")),
-        (None, Some(to)) => Some(format!("Version {to}")),
-        (Some(from), None) => Some(format!("From {from}")),
+        (None, Some(to)) => Some(i18n::activity_version_to(to)),
+        (Some(from), None) => Some(i18n::activity_version_from(from)),
         (None, None) => None,
     };
     if let Some(v) = ver_line {
@@ -693,7 +697,7 @@ fn history_folder_btn<S: 'static>(id: &str, folder: &str, kit: &Kit) -> El {
     let folder_tip = folder.to_owned();
     let folder_open = folder_tip.clone();
     el().key(format!("hist-dir-{id}")).help(folder_tip).child(
-        Button::new("Open folder")
+        Button::new(i18n::activity_open_folder())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .on_press(move |_: &mut S| {

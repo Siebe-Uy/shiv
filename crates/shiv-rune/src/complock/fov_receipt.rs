@@ -298,7 +298,7 @@ fn receipt_actions_column<S: 'static>(
 
     let mut actions = col().w_full().gap(8.0).child(
         el().key("complock-stage-all").w_full().child(
-            Button::new("Stage gameinfo.gi profile")
+            Button::new(i18n::complock_stage_gameinfo_profile())
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Large)
                 .on_press(move |s: &mut S| pw(s).stage_complock_profile(&pack_stage, &fov_stage))
@@ -307,7 +307,7 @@ fn receipt_actions_column<S: 'static>(
     );
 
     if perf.has_gameinfo_backup {
-        let mut undo_btn = Button::new("Undo gameinfo.gi")
+        let mut undo_btn = Button::new(i18n::complock_undo_gameinfo())
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| performance::restore_gameinfo(s, perf_hooks));
@@ -323,7 +323,7 @@ fn receipt_actions_column<S: 'static>(
 
     if has_any_complock {
         if perf.remove_complock_confirm {
-            let mut confirm_btn = Button::new("Confirm remove")
+            let mut confirm_btn = Button::new(i18n::complock_confirm_remove())
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| performance::remove_all_complock(s, perf_hooks));
@@ -337,7 +337,7 @@ fn receipt_actions_column<S: 'static>(
                     .gap(6.0)
                     .child(el().grow(1.0).child(confirm_btn.build(kit)))
                     .child(
-                        Button::new("Cancel")
+                        Button::new(i18n::cancel())
                             .variant(ButtonVariant::Ghost)
                             .control_size(ControlSize::Regular)
                             .on_press(move |s: &mut S| pw(s).remove_complock_confirm = false)
@@ -345,7 +345,7 @@ fn receipt_actions_column<S: 'static>(
                     ),
             );
         } else {
-            let mut rm_btn = Button::new("Remove CompLock")
+            let mut rm_btn = Button::new(i18n::complock_remove_all())
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| pw(s).remove_complock_confirm = true);
@@ -371,7 +371,7 @@ fn receipt_actions_column<S: 'static>(
             ),
         )
         .child(
-            text("Stage updates pending ConVars (click Apply in the bar below). Use Undo gameinfo.gi or Remove CompLock to revert.")
+            text(i18n::complock_stage_hint())
                 .font(type_::LABEL)
                 .color(p.text_subtle)
                 .w_full()

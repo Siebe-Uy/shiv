@@ -26,6 +26,7 @@ use shiv_core::registry::AddedSource;
 use crate::activity::ActivityState;
 use crate::conflict::ConflictState;
 use crate::detail_tabs::{DetailTab, DetailTabsState, TabTarget};
+use crate::i18n;
 use crate::icons;
 use crate::theme::Palette;
 use crate::thumbs_pool::{PIXEL_CACHE_CAP, ThumbPixels, ThumbPool};
@@ -323,7 +324,7 @@ pub(super) fn build_quick_category_pills(
         if !cat.eq_ignore_ascii_case("Skins") && audio_count > 0 && !sounds_inserted {
             out.push(QuickCategoryPill {
                 key: "cat-Sounds".into(),
-                label: Some("Sounds".into()),
+                label: Some(i18n::browse_cat_sounds().into()),
                 filter: CategoryFilter::Sounds,
             });
             sounds_inserted = true;
@@ -336,7 +337,7 @@ pub(super) fn build_quick_category_pills(
         if cat.eq_ignore_ascii_case("Skins") && audio_count > 0 && !sounds_inserted {
             out.push(QuickCategoryPill {
                 key: "cat-Sounds".into(),
-                label: Some("Sounds".into()),
+                label: Some(i18n::browse_cat_sounds().into()),
                 filter: CategoryFilter::Sounds,
             });
             sounds_inserted = true;
@@ -345,7 +346,7 @@ pub(super) fn build_quick_category_pills(
     if audio_count > 0 && !sounds_inserted {
         out.push(QuickCategoryPill {
             key: "cat-Sounds".into(),
-            label: Some("Sounds".into()),
+            label: Some(i18n::browse_cat_sounds().into()),
             filter: CategoryFilter::Sounds,
         });
     }
@@ -567,7 +568,7 @@ impl BrowseState {
                 let reason = listing
                     .problem
                     .clone()
-                    .unwrap_or_else(|| "Unavailable".to_owned());
+                    .unwrap_or_else(|| i18n::browse_unavailable_short().to_owned());
                 self.unavailable_reasons.insert(id.clone(), reason);
             }
             self.registry_listings.insert(id, (src, listing));
@@ -987,10 +988,10 @@ pub(crate) fn view<S: 'static>(
         page = page.child(ui_kit::banner(
             "browse-author-banner",
             Tone::Info,
-            format!("Showing mods by {author}"),
+            i18n::browse_showing_by_author(author),
             None,
             Some((
-                "Show all mods",
+                i18n::browse_show_all_mods(),
                 Box::new(move |s: &mut S| {
                     let b = write(s);
                     b.author_filter = None;

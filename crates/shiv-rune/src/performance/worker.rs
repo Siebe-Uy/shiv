@@ -24,6 +24,7 @@ use shiv_core::sidecar;
 
 use super::{API_BASE, Hooks, InstalledPackInfo, PackTransfer, is_complock_or_builder_mod};
 use crate::activity::RetryTarget;
+use crate::i18n;
 use crate::ui_kit::Tone;
 
 type DiskOnlyPayload = (
@@ -148,7 +149,8 @@ pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hook
                         let p = write(app);
                         p.loading_catalog = false;
                         if !has_cached {
-                            p.catalog_error = Some("Performance catalog not cached.".to_owned());
+                            p.catalog_error =
+                                Some(i18n::performance_catalog_not_cached().to_owned());
                         }
                     });
                 }
@@ -235,7 +237,7 @@ fn download_pack_parts_blocking<S: 'static>(
         let mut piece_paths = Vec::with_capacity(part.urls.len());
         for (u_idx, raw_url) in part.urls.iter().enumerate() {
             let full_url =
-                part_url(raw_url).ok_or_else(|| format!("Invalid piece URL: {raw_url}"))?;
+                part_url(raw_url).ok_or_else(|| i18n::performance_invalid_piece_url(raw_url))?;
             let piece_file = staging_dir.join(format!("{part_idx}_{u_idx}.z"));
             let h = handle.clone();
             let mid = mod_id.to_owned();
@@ -277,7 +279,7 @@ fn download_pack_parts_blocking<S: 'static>(
                         h.update(move |app, _| {
                             if let Some(tr) = write(app).pack_transfers.get_mut(&m2) {
                                 tr.pct = pct;
-                                tr.label = format!("Downloading {tt2} {pct}%");
+                                tr.label = i18n::performance_downloading_pct(&tt2, pct);
                             }
                             write_act(app).update_progress(
                                 &tk2,
@@ -322,7 +324,7 @@ fn download_and_install_pack_blocking<S: 'static>(
     let write_conf = hooks.write_conflict;
     let paths = locate_game().map_err(|e| e.to_string())?;
     if game::running_at(&paths.root) {
-        return Err("Close Deadlock before installing CompLock packs.".to_owned());
+        return Err(i18n::performance_err_close_game_packs().to_owned());
     }
     let tempdir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (final_paths, reused_records) = download_pack_parts_blocking(
@@ -420,8 +422,7 @@ fn apply_pack_install_result<S: 'static>(
             );
             if p.pending.is_empty() && !p.complock_active_on_disk {
                 p.stage_complock_profile(pack_done, &req_done.auto_stage_fov);
-                p.switch_notice =
-                    Some("Staged CompLock gameinfo.gi profile to match installed pack.".to_owned());
+                p.switch_notice = Some(i18n::performance_staged_to_match_pack().to_owned());
             }
             write_act(app).finish_transfer_ok(
                 &req_done.mod_id,
@@ -430,14 +431,16 @@ fn apply_pack_install_result<S: 'static>(
                 } else {
                     shiv_core::activity::ActivityKind::Installed
                 },
-                format!("Installed {} into reserved CompLock slot.", req_done.title),
+                i18n::performance_installed_slot(&req_done.title),
                 None,
                 Some(pack_done.game().to_owned()),
                 Some(req_done.mod_id.clone()),
                 None,
             );
-            write(app).pack_banner =
-                Some((Tone::Ok, format!("{} installed cleanly.", req_done.title)));
+            write(app).pack_banner = Some((
+                Tone::Ok,
+                i18n::performance_installed_cleanly(&req_done.title),
+            ));
             on_changed(app);
             refresh_disk_state(app, false, hooks);
         }
@@ -476,7 +479,7 @@ pub(crate) fn install_pack<S: 'static>(
     write(s).pack_transfers.insert(
         mod_id.clone(),
         PackTransfer {
-            label: format!("Downloading {}...", req_work.title),
+            label: i18n::performance_downloading_ellipsis(&req_work.title),
             pct: 0,
             cancel: Arc::clone(&cancel),
         },
@@ -484,7 +487,7 @@ pub(crate) fn install_pack<S: 'static>(
     write_act(s).start_transfer(
         transfer_key.clone(),
         req_work.title.clone(),
-        "CompLock pack",
+        i18n::performance_complock_pack_label(),
         Some("CompLock".to_owned()),
         RetryTarget::CompLock,
     );
@@ -533,7 +536,7 @@ pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move || -> Result<(), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             if game::running_at(&paths.root) {
-                return Err("Close Deadlock before writing gameinfo.gi.".to_owned());
+                return Err(i18n::performance_err_close_game_write().to_owned());
             }
             perf::apply(&paths, &entries).map_err(|e| e.to_string())?;
             Ok(())
@@ -549,16 +552,16 @@ pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         p.switch_notice = None;
                         p.apply_banner = Some((
                             Tone::Ok,
-                            format!("Applied {count} ConVar change(s) to gameinfo.gi."),
-                            Some("Backup saved alongside gameinfo.gi.bak.".into()),
+                            i18n::performance_applied_gameinfo(count),
+                            Some(i18n::performance_backup_saved().into()),
                         ));
                         write_act(app).record_entry(
                             shiv_core::activity::ActivityKind::SettingsApplied,
                             "gameinfo.gi",
-                            format!("Applied {count} ConVar change(s)."),
+                            i18n::performance_applied_convars(count),
                             None,
                             None,
-                            Some("Performance".into()),
+                            Some(i18n::nav_performance().into()),
                             Some("gameinfo.gi".into()),
                             None,
                         );
@@ -568,7 +571,7 @@ pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                     Ok(Err(err)) | Err(err) => {
                         p.apply_banner = Some((
                             Tone::Danger,
-                            "Failed to apply gameinfo.gi".into(),
+                            i18n::performance_err_apply_gameinfo().into(),
                             Some(err),
                         ));
                     }
@@ -598,7 +601,7 @@ pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move || -> Result<bool, String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             if game::running_at(&paths.root) {
-                return Err("Close Deadlock before restoring gameinfo.gi.".to_owned());
+                return Err(i18n::performance_err_close_game_restore().to_owned());
             }
             perf::restore_original(&paths).map_err(|e| e.to_string())
         },
@@ -613,19 +616,16 @@ pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         p.switch_notice = None;
                         p.apply_banner = Some((
                             Tone::Ok,
-                            "Restored original gameinfo.gi.".into(),
-                            Some(
-                                "CompLock engine tweaks were undone while keeping your mods mount."
-                                    .into(),
-                            ),
+                            i18n::performance_restored_gameinfo().into(),
+                            Some(i18n::performance_restored_gameinfo_body().into()),
                         ));
                         write_act(app).record_entry(
                             shiv_core::activity::ActivityKind::Restored,
                             "gameinfo.gi",
-                            "Restored original gameinfo.gi.",
+                            i18n::performance_restored_gameinfo(),
                             None,
                             None,
-                            Some("Performance".into()),
+                            Some(i18n::nav_performance().into()),
                             Some("gameinfo.gi".into()),
                             None,
                         );
@@ -635,17 +635,14 @@ pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                     Ok(Ok(false)) => {
                         p.apply_banner = Some((
                             Tone::Warn,
-                            "No gameinfo.gi backup found.".into(),
-                            Some(
-                                "Use Steam -> Verify integrity of game files to restore stock gameinfo.gi."
-                                    .into(),
-                            ),
+                            i18n::performance_err_no_gameinfo_backup().into(),
+                            Some(i18n::performance_err_no_gameinfo_backup_hint().into()),
                         ));
                     }
                     Ok(Err(err)) | Err(err) => {
                         p.apply_banner = Some((
                             Tone::Danger,
-                            "Failed to restore gameinfo.gi".into(),
+                            i18n::performance_err_restore_gameinfo().into(),
                             Some(err),
                         ));
                     }
@@ -676,7 +673,7 @@ pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move || -> Result<(usize, bool), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             if game::running_at(&paths.root) {
-                return Err("Close Deadlock before removing CompLock.".to_owned());
+                return Err(i18n::performance_err_close_game_remove().to_owned());
             }
             let guard = InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
             let mut removed = 0_usize;
@@ -701,14 +698,15 @@ pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         p.review_open = false;
                         p.switch_notice = None;
                         let detail = match (removed, restored) {
-                            (0, true) => "Restored original gameinfo.gi (mods mount kept).".into(),
-                            (n, true) => format!(
-                                "Removed {n} CompLock pack(s) and restored original gameinfo.gi."
-                            ),
-                            (n, false) => format!("Removed {n} CompLock pack(s) from addons."),
+                            (0, true) => i18n::performance_restored_mods_mount_kept().into(),
+                            (n, true) => i18n::performance_removed_packs_and_gameinfo(n),
+                            (n, false) => i18n::performance_removed_packs(n),
                         };
-                        p.apply_banner =
-                            Some((Tone::Ok, "CompLock removed".into(), Some(detail.clone())));
+                        p.apply_banner = Some((
+                            Tone::Ok,
+                            i18n::performance_complock_removed().into(),
+                            Some(detail.clone()),
+                        ));
                         write_act(app).record_entry(
                             shiv_core::activity::ActivityKind::Removed,
                             "CompLock",
@@ -716,15 +714,18 @@ pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                             None,
                             None,
                             Some("CompLock".into()),
-                            Some("addons + gameinfo.gi".into()),
+                            Some(i18n::performance_addons_and_gameinfo().into()),
                             None,
                         );
                         on_changed(app);
                         refresh_disk_state(app, false, hooks);
                     }
                     Ok(Err(err)) | Err(err) => {
-                        p.apply_banner =
-                            Some((Tone::Danger, "Failed to remove CompLock".into(), Some(err)));
+                        p.apply_banner = Some((
+                            Tone::Danger,
+                            i18n::performance_err_remove_complock().into(),
+                            Some(err),
+                        ));
                     }
                 }
             });

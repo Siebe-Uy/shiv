@@ -37,7 +37,7 @@ pub(super) fn appearance_card<S: 'static>(
         .w_full()
         .gap(10.0)
         .child(
-            text("APPEARANCE & LANGUAGE")
+            text(i18n::settings_section_appearance_language())
                 .font(KICKER)
                 .color(p.text_subtle),
         )
@@ -65,7 +65,7 @@ pub(super) fn navigation_visibility_card<S: 'static>(
         .w_full()
         .gap(10.0)
         .child(
-            text("NAVIGATION & VISIBILITY")
+            text(i18n::settings_section_nav_visibility())
                 .font(KICKER)
                 .color(p.text_subtle),
         )
@@ -144,7 +144,7 @@ fn theme_card<S: 'static>(t: ThemeId, ctx: &ViewCtx<'_>, on_theme: fn(&mut S, Th
                 .fill(p.accent_soft)
                 .border(1.0, p.accent.alpha(0.35))
                 .child(
-                    text(format!("Omarchy: {name}"))
+                    text(i18n::settings_omarchy_active(name))
                         .font(MICRO_MONO)
                         .color(p.accent)
                         .shrink()

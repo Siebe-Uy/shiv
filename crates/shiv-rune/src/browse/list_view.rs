@@ -42,7 +42,7 @@ pub(super) fn install_control<S: 'static>(
                     .center_y()
                     .child(
                         text(if inst.installing {
-                            "Installing".to_owned()
+                            i18n::installing_label().to_owned()
                         } else {
                             format!("{}%", inst.pct)
                         })
@@ -53,7 +53,7 @@ pub(super) fn install_control<S: 'static>(
                     .child(
                         el().key(format!("br-cancel-{cid}"))
                             .cursor(Cursor::Pointer)
-                            .child(text("Cancel").font(type_::LABEL).color(p.text_muted))
+                            .child(text(i18n::cancel()).font(type_::LABEL).color(p.text_muted))
                             .on_press(move |s: &mut S| write(s).cancel_install(&cid)),
                     ),
             )
@@ -63,12 +63,12 @@ pub(super) fn install_control<S: 'static>(
     }
 
     if state.installed_ids.contains(&mod_dto.id) {
-        return ui_kit::pill("Installed", p.ok_soft, p.ok.alpha(0.45), p.ok);
+        return ui_kit::pill(i18n::installed_label(), p.ok_soft, p.ok.alpha(0.45), p.ok);
     }
 
     if let Some(reason) = state.unavailable_reasons.get(&mod_dto.id) {
         return el().help(reason.clone()).child(ui_kit::pill(
-            "No download",
+            i18n::browse_no_download(),
             p.pill,
             p.border,
             p.text_subtle,
@@ -76,7 +76,7 @@ pub(super) fn install_control<S: 'static>(
     }
 
     let mid = mod_dto.id.clone();
-    let mut btn = Button::new("Install")
+    let mut btn = Button::new(i18n::install_label())
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| start_install(s, mid.clone(), hooks));
@@ -106,7 +106,7 @@ pub(super) fn row_details(mod_dto: &ModDto, blurb: Option<&str>, p: &Palette) ->
     }
     if mod_dto.is_nsfw {
         pills = pills.child(ui_kit::pill(
-            "NSFW",
+            i18n::nsfw_label(),
             p.danger_soft,
             p.danger.alpha(0.45),
             p.danger,
@@ -223,7 +223,7 @@ pub(super) fn catalog_header<S: 'static>(
         .child(
             el().key("browse-nsfw-sw").child(
                 Switch::new(nsfw_on)
-                    .label("Show NSFW")
+                    .label(i18n::show_nsfw_label())
                     .on_toggle(move |s: &mut S| toggle_nsfw(s, !nsfw_on))
                     .build(kit),
             ),
@@ -306,7 +306,7 @@ fn hero_picker_trigger<S: 'static>(
             .next()
             .cloned()
             .unwrap_or_else(|| i18n::all_heroes().to_owned()),
-        n => format!("{n} heroes"),
+        n => i18n::browse_hero_count(n),
     };
     let active = !state.selected_heroes.is_empty();
     let mut b = Button::new(label)
@@ -348,10 +348,14 @@ fn hero_checklist_bar<S: 'static>(
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text("FILTER BY HERO").font(KICKER).color(p.text_subtle))
+                .child(
+                    text(i18n::browse_filter_hero())
+                        .font(KICKER)
+                        .color(p.text_subtle),
+                )
                 .child(spacer())
                 .child(
-                    Button::new("All heroes")
+                    Button::new(i18n::browse_all_heroes_btn())
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
                         .on_press_tx(move |s: &mut S, tx| {
@@ -448,7 +452,7 @@ fn source_row<S: 'static>(
     }
     r.child(spacer()).child(
         el().key("manage-registries").child(
-            Button::new("Manage registries")
+            Button::new(i18n::browse_manage_registries())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .icon(&icons::SETTINGS)
@@ -522,7 +526,7 @@ fn category_row<S: 'static>(
     };
     let has_extra = state.categories.len() > 4 || extra_active.is_some();
     if has_extra {
-        let more_label = extra_active.unwrap_or("More");
+        let more_label = extra_active.unwrap_or_else(|| i18n::browse_more());
         r = r.child(
             el().key("cat-more-btn").child(
                 Button::new(more_label)
@@ -556,7 +560,7 @@ fn category_checklist_bar<S: 'static>(
     if state.audio_count > 0 {
         opts.push((
             "cat-opt-Sounds".to_owned(),
-            format!("Sounds ({})", state.audio_count),
+            format!("{} ({})", i18n::browse_cat_sounds(), state.audio_count),
             CategoryFilter::Sounds,
         ));
     }
@@ -612,7 +616,11 @@ fn category_checklist_bar<S: 'static>(
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text("CATEGORIES").font(KICKER).color(p.text_subtle))
+                .child(
+                    text(i18n::browse_categories())
+                        .font(KICKER)
+                        .color(p.text_subtle),
+                )
                 .child(spacer())
                 .child(
                     Button::new(i18n::all_categories())
@@ -688,29 +696,27 @@ pub(super) fn catalog_body<S: 'static>(
                         .build(kit),
                 ),
             ),
-        LoadStatus::Ready
-            if !state.gamebanana_enabled && state.bundle.source_spans.is_empty() =>
-        {
+        LoadStatus::Ready if !state.gamebanana_enabled && state.bundle.source_spans.is_empty() => {
             col()
-            .w_full()
-            .grow(1.0)
-            .center()
-            .gap(12.0)
-            .child(
-                text("No mod sources enabled. Re-enable GameBanana or add a dmm-source registry.")
-                    .font(type_::BODY)
-                    .color(p.text_muted),
-            )
-            .child(
-                Button::new("Manage registries")
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Regular)
-                    .icon(&icons::SETTINGS)
-                    .on_press(move |s: &mut S| {
-                        (hooks.write)(s).registries_modal_open = true;
-                    })
-                    .build(kit),
-            )
+                .w_full()
+                .grow(1.0)
+                .center()
+                .gap(12.0)
+                .child(
+                    text(i18n::browse_no_sources_enabled())
+                        .font(type_::BODY)
+                        .color(p.text_muted),
+                )
+                .child(
+                    Button::new(i18n::browse_manage_registries())
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .icon(&icons::SETTINGS)
+                        .on_press(move |s: &mut S| {
+                            (hooks.write)(s).registries_modal_open = true;
+                        })
+                        .build(kit),
+                )
         }
         LoadStatus::Ready if state.filtered.is_empty() => {
             col().w_full().grow(1.0).center().gap(10.0).child(

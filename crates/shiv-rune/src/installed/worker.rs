@@ -26,6 +26,7 @@ use shiv_repair::{OverlayState, overlay_state};
 use super::{Hooks, RestoreModal, RowItem, UpdateFileModal, build_row_item};
 use crate::activity::RetryTarget;
 use crate::conflict::ConflictOffer;
+use crate::i18n;
 use crate::ui_kit::Tone;
 
 pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>) {
@@ -158,7 +159,7 @@ pub(crate) fn toggle_mod<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<S>)
         move || -> Result<(), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             if game::running_at(&paths.root) {
-                return Err("Close Deadlock before enabling or disabling mods.".into());
+                return Err(i18n::installed_err_close_game_toggle().into());
             }
             for vpk in &installed.vpks {
                 addons::set_enabled(vpk, target_enable).map_err(|e| e.to_string())?;
@@ -194,7 +195,7 @@ pub(crate) fn move_order<S: 'static>(s: &mut S, mod_id: &str, mv: Move, hooks: H
         move || -> Result<(), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             if game::running_at(&paths.root) {
-                return Err("Close Deadlock before changing load order.".into());
+                return Err(i18n::installed_err_close_game_order().into());
             }
             let guard = InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
             sidecar::move_mod(&paths.addons, &raw_mods, idx, mv, guard.permit())
@@ -258,7 +259,7 @@ pub(super) fn confirm_uninstall<S: 'static>(s: &mut S, mod_id: String, hooks: Ho
                         write_act(app).record_entry(
                             shiv_core::activity::ActivityKind::Removed,
                             title,
-                            "Uninstalled mod files cleanly.".to_owned(),
+                            i18n::installed_status_uninstalled().to_owned(),
                             None,
                             None,
                             Some(src),
@@ -301,7 +302,8 @@ pub(super) fn open_restore_modal<S: 'static>(s: &mut S, mod_id: String, hooks: H
                         backup: bk,
                     });
                 } else {
-                    write(app).banner = Some((Tone::Warn, "Backup no longer available.".into()));
+                    write(app).banner =
+                        Some((Tone::Warn, i18n::installed_err_backup_missing().into()));
                 }
             });
         },
@@ -336,11 +338,11 @@ pub(super) fn run_restore<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<S>
                 match res {
                     Ok(Ok(name)) => {
                         write(app).banner =
-                            Some((Tone::Ok, format!("Restored previous \"{name}\".")));
+                            Some((Tone::Ok, i18n::installed_status_restored_named(&name)));
                         write_act(app).record_entry(
                             shiv_core::activity::ActivityKind::Restored,
                             name,
-                            "Restored previous local backup.".to_owned(),
+                            i18n::installed_status_restored_local().to_owned(),
                             None,
                             None,
                             None,
@@ -380,7 +382,7 @@ pub(super) fn run_edit_save<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move || -> Result<(), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             let sc = if modal.adopt {
-                let target = raw_mod.ok_or_else(|| "Mod missing.".to_owned())?;
+                let target = raw_mod.ok_or_else(|| i18n::installed_err_mod_missing().to_owned())?;
                 sidecar::adopt(&paths.addons, &target, &new_name, new_notes)
                     .map_err(|e| e.to_string())?
             } else {
@@ -434,7 +436,10 @@ pub(super) fn browse_local_file<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         "shiv-rune-pick-mod",
         || {
             rfd::FileDialog::new()
-                .add_filter("Mod archive or VPK", &["vpk", "zip", "rar", "7z"])
+                .add_filter(
+                    i18n::installed_picker_archive_or_vpk(),
+                    &["vpk", "zip", "rar", "7z"],
+                )
                 .pick_file()
         },
         move |picked| {
@@ -519,7 +524,7 @@ fn submit_url_install<S: 'static>(
                     write_act(app).finish_transfer_ok(
                         &done_key,
                         shiv_core::activity::ActivityKind::Installed,
-                        format!("Installed {}", sc.name),
+                        i18n::installed_status_installed_title(&sc.name),
                         None,
                         None,
                         Some(sc.mod_id),
@@ -579,14 +584,15 @@ fn submit_file_install<S: 'static>(
             handle.update(move |app, _| match res {
                 Ok(Ok(sc)) => {
                     write(app).local_modal = None;
-                    write(app).banner = Some((Tone::Ok, format!("Installed \"{}\".", sc.name)));
+                    write(app).banner =
+                        Some((Tone::Ok, i18n::installed_status_installed_named(&sc.name)));
                     write_act(app).record_entry(
                         shiv_core::activity::ActivityKind::Installed,
                         sc.name,
-                        "Installed from local file.".to_owned(),
+                        i18n::installed_status_installed_local().to_owned(),
                         None,
                         None,
-                        Some("Manual".into()),
+                        Some(i18n::manual_label().into()),
                         Some(sc.mod_id),
                         None,
                     );
@@ -620,7 +626,7 @@ pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     }
     if raw.is_empty() {
-        modal.error = Some("Choose a file path or paste a mod link.".into());
+        modal.error = Some(i18n::installed_err_choose_path_or_link().into());
         return;
     }
 
@@ -640,7 +646,8 @@ pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                     let url = DeadlockerClient::default()
                         .mod_link(&slug)
                         .map_err(|e| e.to_string())?;
-                    link_target::classify(&url)?.ok_or_else(|| "Unrecognized mod link.".to_owned())
+                    link_target::classify(&url)?
+                        .ok_or_else(|| i18n::installed_err_unrecognized_link().to_owned())
                 },
                 move |res| {
                     handle.update(move |app, _| match res {
@@ -651,7 +658,7 @@ pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         Ok(Ok(_)) => {
                             if let Some(m) = &mut write(app).local_modal {
                                 m.busy = false;
-                                m.error = Some("Unsupported target link.".into());
+                                m.error = Some(i18n::installed_err_unsupported_link().into());
                             }
                         }
                         Ok(Err(err)) | Err(err) => {
@@ -679,7 +686,7 @@ pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             let title = if custom_name.is_empty() {
                 url.rsplit('/')
                     .next()
-                    .unwrap_or("Downloaded mod")
+                    .unwrap_or_else(|| i18n::installed_default_downloaded_mod())
                     .to_owned()
             } else {
                 custom_name.clone()
@@ -687,8 +694,8 @@ pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             write_act(s).start_transfer(
                 key.clone(),
                 title,
-                "Downloading",
-                Some("Link".into()),
+                i18n::downloading_label(),
+                Some(i18n::installed_source_link().into()),
                 RetryTarget::Link,
             );
             submit_url_install(s, url, custom_name, key, cancel, handle, hooks);
@@ -824,7 +831,8 @@ pub(super) fn run_replace_local<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         "shiv-rune-replace-local",
         move || -> Result<(), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
-            let target = raw_target.ok_or_else(|| "Target mod missing.".to_owned())?;
+            let target =
+                raw_target.ok_or_else(|| i18n::installed_err_target_missing().to_owned())?;
             let guard = InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
             replace_local_with(
                 &file,
@@ -840,14 +848,15 @@ pub(super) fn run_replace_local<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             handle.update(move |app, _| match res {
                 Ok(Ok(())) => {
                     write(app).update_file_modal = None;
-                    write(app).banner = Some((Tone::Ok, format!("Updated \"{tname}\" from file.")));
+                    write(app).banner =
+                        Some((Tone::Ok, i18n::installed_status_updated_named(&tname)));
                     write_act(app).record_entry(
                         shiv_core::activity::ActivityKind::Replaced,
                         tname,
-                        "Replaced local VPK cleanly.".to_owned(),
+                        i18n::installed_status_replaced_local().to_owned(),
                         None,
                         None,
-                        Some("Manual".into()),
+                        Some(i18n::manual_label().into()),
                         Some(tid),
                         None,
                     );

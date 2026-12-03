@@ -12,6 +12,7 @@ use shiv_core::addons;
 use shiv_core::install::{InstallGuard, SlotChoice, SlotOccupant};
 use shiv_core::sidecar::{self, Move};
 
+use crate::i18n;
 use crate::theme::Palette;
 use crate::ui_kit::{self, KICKER};
 
@@ -117,7 +118,7 @@ fn prompt_slots_one<S: 'static>(
         .iter()
         .map(|o| {
             if o.look_alike {
-                format!("{} ({}) looks like the pack", o.label, o.file)
+                i18n::conflict_looks_like_pack(&o.label, &o.file)
             } else {
                 format!("{} ({})", o.label, o.file)
             }
@@ -189,7 +190,7 @@ fn slot_modal<S: 'static>(
 ) -> El {
     let mut actions = vec![
         el().key("slot-cancel").child(
-            Button::new("Cancel")
+            Button::new(i18n::cancel())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| write(s).answer_slot(None))
@@ -199,7 +200,7 @@ fn slot_modal<S: 'static>(
     if prompt.look_alike {
         actions.push(
             el().key("slot-replace").child(
-                Button::new("Replace")
+                Button::new(i18n::conflict_replace())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| write(s).answer_slot(Some(SlotChoice::Replace)))
@@ -210,9 +211,9 @@ fn slot_modal<S: 'static>(
     actions.push(
         el().key("slot-move").child(
             Button::new(if prompt.look_alike {
-                "Keep both"
+                i18n::conflict_keep_both()
             } else {
-                "Move existing"
+                i18n::conflict_move_existing()
             })
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Regular)
@@ -225,12 +226,12 @@ fn slot_modal<S: 'static>(
         .w_full()
         .gap(12.0)
         .child(
-            text("COMP LOCK SLOT COLLISION")
+            text(i18n::conflict_slot_title())
                 .font(KICKER)
                 .color(p.text_subtle),
         )
         .child(
-            text("These installed files already occupy fixed CompLock pak slots:")
+            text(i18n::conflict_slot_body())
                 .font(type_::LABEL)
                 .color(p.text)
                 .w_full()
@@ -280,7 +281,7 @@ fn conflict_modal<S: 'static>(
     if offer.enable_id.is_some() {
         actions.push(
             el().key("conflict-cancel").child(
-                Button::new("Cancel")
+                Button::new(i18n::cancel())
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| {
@@ -293,7 +294,7 @@ fn conflict_modal<S: 'static>(
 
     actions.push(
         el().key("conflict-keep-both").child(
-            Button::new("Enable both")
+            Button::new(i18n::conflict_enable_both())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| resolve_offer(s, hooks, Resolution::KeepBoth))
@@ -302,7 +303,7 @@ fn conflict_modal<S: 'static>(
     );
     actions.push(
         el().key("conflict-load-first").child(
-            Button::new("Both, new first")
+            Button::new(i18n::conflict_both_new_first())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| resolve_offer(s, hooks, Resolution::NewFirst))
@@ -310,9 +311,9 @@ fn conflict_modal<S: 'static>(
         ),
     );
     let swap_label = if offer.enable_id.is_some() {
-        "Swap"
+        i18n::conflict_swap()
     } else {
-        "Swap for the new one"
+        i18n::conflict_swap_for_new()
     };
     let mut swap_btn = Button::new(swap_label)
         .variant(ButtonVariant::Submit)
@@ -326,16 +327,13 @@ fn conflict_modal<S: 'static>(
     let card = col()
         .w_full()
         .gap(12.0)
-        .child(text("HERO CONFLICT").font(KICKER).color(p.warn))
+        .child(text(i18n::conflict_hero_title()).font(KICKER).color(p.warn))
         .child(
-            text(format!(
-                "{} touches the same hero and category as:",
-                offer.new_name
-            ))
-            .font(type_::LABEL)
-            .color(p.text)
-            .w_full()
-            .wrap(),
+            text(i18n::conflict_hero_body(&offer.new_name))
+                .font(type_::LABEL)
+                .color(p.text)
+                .w_full()
+                .wrap(),
         )
         .child(
             el().w_full()

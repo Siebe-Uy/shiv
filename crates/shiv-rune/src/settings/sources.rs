@@ -74,7 +74,7 @@ struct SourceRowSpec<S: 'static> {
 }
 
 fn source_list_row<S: 'static>(p: &Palette, kit: &Kit, spec: SourceRowSpec<S>) -> El {
-    let switch_label = format!("Enable {}", spec.title);
+    let switch_label = i18n::enable_named(&spec.title);
     let info = row()
         .grow(1.0)
         .min_w(0.0)
@@ -152,6 +152,56 @@ fn source_list_row<S: 'static>(p: &Palette, kit: &Kit, spec: SourceRowSpec<S>) -
         .child(el().w(78.0).center().child(spec.action_slot))
 }
 
+fn add_custom_source_section<S: 'static>(
+    ui: &SettingsUiState,
+    p: &Palette,
+    kit: &Kit,
+    hooks: SourcesHooks<S>,
+) -> El {
+    let add_cb = hooks.add_source;
+    let input = InputSpec::new(
+        "settings-add-source-input",
+        &ui.add_source_input,
+        i18n::sources_add_placeholder(),
+        hooks.add_source_edit,
+    )
+    .on_submit(move |s: &mut S, _| add_cb(s))
+    .build(p, kit);
+
+    let mut add_btn = Button::new(if ui.add_source_busy {
+        i18n::sources_adding()
+    } else {
+        i18n::sources_add()
+    })
+    .variant(ButtonVariant::Outline)
+    .control_size(ControlSize::Regular)
+    .on_press(move |s: &mut S| add_cb(s));
+    if ui.add_source_busy {
+        add_btn = add_btn.state(KitState::Disabled);
+    }
+
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            text(i18n::settings_sources_add_kicker())
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0).min_w(0.0).child(input))
+                .child(
+                    el().key("settings-add-source-btn")
+                        .child(add_btn.build(kit)),
+                ),
+        )
+}
+
+/// Renders the custom `dmm-source` registries list and add/review controls.
 pub(crate) fn registries_manager_body<S: 'static>(
     ui: &SettingsUiState,
     gamebanana_on: bool,
@@ -161,7 +211,6 @@ pub(crate) fn registries_manager_body<S: 'static>(
     hooks: SourcesHooks<S>,
 ) -> El {
     let gb_cb = hooks.gamebanana_enabled;
-    let add_cb = hooks.add_source;
     let docs_bar = sources_docs_bar::<S>(p, kit);
 
     let gb_badge = el()
@@ -170,7 +219,11 @@ pub(crate) fn registries_manager_body<S: 'static>(
         .radius(4.0)
         .fill(p.pill)
         .border(1.0, p.border)
-        .child(text("Built-in").font(MICRO_MONO).color(p.text_subtle));
+        .child(
+            text(i18n::settings_sources_built_in())
+                .font(MICRO_MONO)
+                .color(p.text_subtle),
+        );
 
     let gb_row = source_list_row(
         p,
@@ -180,7 +233,7 @@ pub(crate) fn registries_manager_body<S: 'static>(
             switch_key: "settings-gb-switch".into(),
             glyph: &icons::DATABASE,
             title: i18n::sources_gamebanana().to_owned(),
-            subtitle: "api.deadlockmods.app · Official GameBanana catalog".into(),
+            subtitle: i18n::settings_sources_gb_subtitle().into(),
             count: catalog_count,
             enabled: gamebanana_on,
             on_toggle: Box::new(move |s: &mut S| gb_cb(s, !gamebanana_on)),
@@ -209,46 +262,9 @@ pub(crate) fn registries_manager_body<S: 'static>(
         }
     }
 
-    let input = InputSpec::new(
-        "settings-add-source-input",
-        &ui.add_source_input,
-        i18n::sources_add_placeholder(),
-        hooks.add_source_edit,
-    )
-    .on_submit(move |s: &mut S, _| add_cb(s))
-    .build(p, kit);
-
-    let mut add_btn = Button::new(if ui.add_source_busy {
-        i18n::sources_adding()
-    } else {
-        i18n::sources_add()
-    })
-    .variant(ButtonVariant::Outline)
-    .control_size(ControlSize::Regular)
-    .on_press(move |s: &mut S| add_cb(s));
-    if ui.add_source_busy {
-        add_btn = add_btn.state(KitState::Disabled);
-    }
-
     card = card
         .child(el().w_full().h(1.0).fill(p.border).my(4.0))
-        .child(
-            col()
-                .w_full()
-                .gap(8.0)
-                .child(text("ADD CUSTOM SOURCE").font(KICKER).color(p.text_subtle))
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(el().grow(1.0).min_w(0.0).child(input))
-                        .child(
-                            el().key("settings-add-source-btn")
-                                .child(add_btn.build(kit)),
-                        ),
-                ),
-        );
+        .child(add_custom_source_section(ui, p, kit, hooks));
 
     if let Some(desc) = &ui.pending_source_review {
         card = card.child(source_review_card(p, kit, desc, hooks));
@@ -294,7 +310,11 @@ fn source_review_card<S: 'static>(
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text("REVIEW SOURCE").font(KICKER).color(p.accent))
+                .child(
+                    text(i18n::settings_sources_review_kicker())
+                        .font(KICKER)
+                        .color(p.accent),
+                )
                 .child(text(desc.name.clone()).font(CARD_TITLE).color(p.text))
                 .child(
                     text(format!("({})", desc.source_id))
@@ -303,7 +323,7 @@ fn source_review_card<S: 'static>(
                 ),
         )
         .child(
-            text(format!("Download & API origins: {origins}"))
+            text(i18n::settings_sources_origins(&origins))
                 .font(MICRO_MONO)
                 .color(p.text_muted)
                 .w_full()
@@ -315,7 +335,7 @@ fn source_review_card<S: 'static>(
                 .gap(8.0)
                 .child(spacer())
                 .child(
-                    Button::new("Cancel")
+                    Button::new(i18n::cancel())
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| cancel(s))

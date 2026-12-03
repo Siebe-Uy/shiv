@@ -62,7 +62,11 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
         .key("settings-system-section")
         .w_full()
         .gap(10.0)
-        .child(text("SYSTEM").font(KICKER).color(p.text_subtle))
+        .child(
+            text(i18n::settings_section_system())
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
         .child(
             col()
                 .w_full()
@@ -86,12 +90,12 @@ fn update_status_summary(
             Some((i18n::updates_available(tag), p.accent, note.clone()))
         }
         UpdateStatus::Downloading { tag, progress_pct } => Some((
-            format!("Downloading {tag}... {progress_pct}%"),
+            i18n::settings_updates_downloading_pct(tag, *progress_pct),
             p.accent,
             None,
         )),
         UpdateStatus::ReadyToRestart { tag, .. } => {
-            Some((format!("Update {tag} staged and ready."), p.ok, None))
+            Some((i18n::settings_updates_staged_ready(tag), p.ok, None))
         }
         UpdateStatus::Error(err) => Some((err.clone(), p.danger, None)),
     }
@@ -148,7 +152,7 @@ fn update_action_row<S: 'static>(
         let apply_cb = hooks.apply_update;
         action_row = action_row.child(
             el().key("settings-apply-update").child(
-                Button::new("Download & apply")
+                Button::new(i18n::settings_updates_download_apply())
                     .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| apply_cb(s))
@@ -263,14 +267,14 @@ fn registries_shortcut_row<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El
                         .color(p.text_subtle),
                 )
                 .child(
-                    text(format!("{n} custom registry source(s) configured"))
+                    text(i18n::settings_sources_configured_count(n))
                         .font(type_::LABEL)
                         .color(p.text_muted),
                 ),
         )
         .child(
             el().key("settings-manage-registries").child(
-                Button::new("Manage in Browse")
+                Button::new(i18n::settings_sources_manage_in_browse())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| open_cb(s))
@@ -296,7 +300,7 @@ fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
         i18n::game_override_placeholder(),
         hooks.game_path_edit,
     )
-    .label("Deadlock folder path")
+    .label(i18n::settings_game_folder_label())
     .invalid(ui.game_path_error.is_some())
     .on_submit(move |s: &mut S, _| apply_cb(s))
     .build(p, kit);
@@ -409,7 +413,7 @@ fn steam_trackers_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El 
         i18n::trackers_override_placeholder(),
         hooks.steam_id_edit,
     )
-    .label("Steam account override")
+    .label(i18n::settings_trackers_override_label())
     .invalid(!input_valid)
     .on_submit(move |s: &mut S, _| apply_cb(s))
     .build(p, kit);
@@ -421,7 +425,11 @@ fn steam_trackers_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El 
         .radius(radius::SM)
         .fill(p.sunken)
         .border(1.0, p.border)
-        .child(text("STEAM ACCOUNT").font(KICKER).color(p.text_subtle))
+        .child(
+            text(i18n::settings_section_steam_account())
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
         .child(steam_account_row(
             p,
             kit,

@@ -154,8 +154,11 @@ pub(crate) fn scan_if_needed<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>
                     }
                     Ok(Ok(None)) => {}
                     Ok(Err(err)) | Err(err) => {
-                        r.result_banner =
-                            Some((Tone::Danger, "Repair scan failed".into(), vec![err]));
+                        r.result_banner = Some((
+                            Tone::Danger,
+                            i18n::repair_result_scan_failed().into(),
+                            vec![err],
+                        ));
                     }
                 }
             });
@@ -193,11 +196,10 @@ pub(crate) fn run_action<S: 'static>(s: &mut S, action: ConfirmAction, hooks: Ho
                     let rep = apply_with(&paths, &target_ids, game_running_here)
                         .map_err(|e| e.to_string())?;
                     (
-                        "Mod repair package built.".into(),
-                        vec![format!(
-                            "Repaired {} mod(s), packed {} file(s).",
+                        i18n::repair_result_built().into(),
+                        vec![i18n::repair_result_applied_summary(
                             rep.fixed.len(),
-                            rep.packed_files
+                            rep.packed_files,
                         )],
                     )
                 }
@@ -205,11 +207,10 @@ pub(crate) fn run_action<S: 'static>(s: &mut S, action: ConfirmAction, hooks: Ho
                     let rep =
                         restore_last_with(&paths, game_running_here).map_err(|e| e.to_string())?;
                     (
-                        "Restored previous repair state.".into(),
-                        vec![format!(
-                            "Restored {} file(s), removed {} file(s).",
+                        i18n::repair_result_restored().into(),
+                        vec![i18n::repair_result_restored_summary(
                             rep.restored.len(),
-                            rep.removed.len()
+                            rep.removed.len(),
                         )],
                     )
                 }
@@ -217,8 +218,8 @@ pub(crate) fn run_action<S: 'static>(s: &mut S, action: ConfirmAction, hooks: Ho
                     let rep = remove_package_with(&paths, game_running_here)
                         .map_err(|e| e.to_string())?;
                     (
-                        "Removed repair overlay package.".into(),
-                        vec![format!("Removed {} file(s).", rep.removed.len())],
+                        i18n::repair_result_removed().into(),
+                        vec![i18n::repair_result_removed_files(rep.removed.len())],
                     )
                 }
             };
@@ -236,8 +237,11 @@ pub(crate) fn run_action<S: 'static>(s: &mut S, action: ConfirmAction, hooks: Ho
                         on_changed(app, title, lines);
                     }
                     Ok(Err(err)) | Err(err) => {
-                        r.result_banner =
-                            Some((Tone::Danger, "Repair action failed".into(), vec![err]));
+                        r.result_banner = Some((
+                            Tone::Danger,
+                            i18n::repair_result_action_failed().into(),
+                            vec![err],
+                        ));
                     }
                 }
                 scan_if_needed(app, true, hooks);
@@ -256,13 +260,13 @@ fn repair_actions_bar<S: 'static>(
 ) -> El {
     let write = hooks.write;
     let primary_label = if fixable > 0 {
-        format!("Repair {fixable} mod(s)")
+        i18n::repair_n_mods(fixable)
     } else if has_fixed {
-        "Re-apply repairs".to_owned()
+        i18n::repair_reapply().to_owned()
     } else if state.has_package {
-        "Remove old repairs".to_owned()
+        i18n::repair_remove_old().to_owned()
     } else {
-        "Repair mods".to_owned()
+        i18n::repair_mods().to_owned()
     };
 
     let mut apply_btn = Button::new(primary_label)
@@ -274,9 +278,9 @@ fn repair_actions_bar<S: 'static>(
     }
 
     let mut rescan_btn = Button::new(if state.scanning {
-        "Scanning..."
+        i18n::repair_scanning()
     } else {
-        "Re-scan"
+        i18n::repair_rescan()
     })
     .variant(ButtonVariant::Outline)
     .control_size(ControlSize::Regular)
@@ -285,7 +289,7 @@ fn repair_actions_bar<S: 'static>(
         rescan_btn = rescan_btn.state(rune_kit::State::Disabled);
     }
 
-    let mut undo_btn = Button::new("Undo last repair")
+    let mut undo_btn = Button::new(i18n::repair_undo_last())
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| write(s).confirm = Some(ConfirmAction::Undo));
@@ -293,7 +297,7 @@ fn repair_actions_bar<S: 'static>(
         undo_btn = undo_btn.state(rune_kit::State::Disabled);
     }
 
-    let mut remove_btn = Button::new("Remove repair package")
+    let mut remove_btn = Button::new(i18n::repair_remove_package())
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| write(s).confirm = Some(ConfirmAction::Remove));
@@ -335,7 +339,7 @@ pub(crate) fn view<S: 'static>(
         .gap(14.0)
         .child(ui_kit::page_header(
             i18n::repair_title(),
-            Some("Patches outdated mod vdata and localization into a clean overlay without modifying source VPKs."),
+            Some(i18n::repair_subtitle()),
             p,
             actions,
         ));
@@ -344,7 +348,7 @@ pub(crate) fn view<S: 'static>(
         page = page.child(ui_kit::banner::<S>(
             "repair-running",
             Tone::Warn,
-            "Deadlock is running \u{2014} close the game before applying or removing repair overlays.",
+            i18n::repair_game_running_locked(),
             None,
             None,
             None,
@@ -356,8 +360,8 @@ pub(crate) fn view<S: 'static>(
         page = page.child(ui_kit::banner::<S>(
             "repair-stale",
             Tone::Warn,
-            "Current repair package is stale.",
-            Some("Your installed mods or game build changed since the last repair.".into()),
+            i18n::repair_stale_title(),
+            Some(i18n::repair_stale_body().into()),
             None,
             None,
             p,
@@ -388,9 +392,9 @@ pub(crate) fn view<S: 'static>(
                 .border(1.0, p.border)
                 .child(
                     text(if state.scanning {
-                        "Scanning installed mods..."
+                        i18n::repair_scanning_mods()
                     } else {
-                        "No installed mods found to check."
+                        i18n::repair_no_mods()
                     })
                     .font(type_::BODY)
                     .color(p.text_muted),
@@ -427,19 +431,19 @@ pub(crate) fn dialog_view<S: 'static>(
     let write = hooks.write;
     let (title, body, confirm_label) = match action {
         ConfirmAction::Apply => (
-            "Build repair overlay?",
-            "Builds citadel/shiv_repair/pak01_dir.vpk and updates gameinfo.gi ahead of addons (with automatic backup).",
-            "Build & apply",
+            i18n::repair_confirm_build_title(),
+            i18n::repair_confirm_build_body(),
+            i18n::repair_confirm_build_btn(),
         ),
         ConfirmAction::Undo => (
-            "Undo last repair?",
-            "Restores the previous repair overlay backup and reverts the citadel/shiv_repair search path.",
-            "Restore backup",
+            i18n::repair_confirm_undo_title(),
+            i18n::repair_confirm_undo_body(),
+            i18n::restore_backup_label(),
         ),
         ConfirmAction::Remove => (
-            "Remove repair package?",
-            "Deletes citadel/shiv_repair overlay files and removes its gameinfo.gi search path (with backup).",
-            "Remove package",
+            i18n::repair_confirm_remove_title(),
+            i18n::repair_confirm_remove_body(),
+            i18n::repair_confirm_remove_btn(),
         ),
     };
 
@@ -447,7 +451,7 @@ pub(crate) fn dialog_view<S: 'static>(
         .w_full()
         .gap(12.0)
         .child(
-            text("CONFIRM REPAIR ACTION")
+            text(i18n::repair_confirm_kicker())
                 .font(KICKER)
                 .color(p.text_subtle),
         )
@@ -461,7 +465,7 @@ pub(crate) fn dialog_view<S: 'static>(
         )
         .child(ui_kit::modal_footer(vec![
             el().key("repair-dlg-cancel").child(
-                Button::new("Cancel")
+                Button::new(i18n::cancel())
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| write(s).confirm = None)
@@ -486,12 +490,13 @@ pub(crate) fn dialog_view<S: 'static>(
 }
 
 fn mod_card(m: &ModHealth, p: &Palette) -> El {
-    let (tag_label, bg, border, fg) = match m.status {
-        RepairStatus::Works => ("Works", p.pill, p.border, p.text_muted),
-        RepairStatus::Fixable => ("Fixable", p.accent_soft, p.accent.alpha(0.45), p.accent),
-        RepairStatus::NeedsUpdate => ("Needs update", p.danger_soft, p.danger.alpha(0.5), p.danger),
-        RepairStatus::Fixed => ("Repaired", p.ok_soft, p.ok.alpha(0.45), p.ok),
-        RepairStatus::NotChecked => ("Not checked", p.pill, p.border, p.text_subtle),
+    let tag_label = i18n::repair_status_label(m.status);
+    let (bg, border, fg) = match m.status {
+        RepairStatus::Works => (p.pill, p.border, p.text_muted),
+        RepairStatus::Fixable => (p.accent_soft, p.accent.alpha(0.45), p.accent),
+        RepairStatus::NeedsUpdate => (p.danger_soft, p.danger.alpha(0.5), p.danger),
+        RepairStatus::Fixed => (p.ok_soft, p.ok.alpha(0.45), p.ok),
+        RepairStatus::NotChecked => (p.pill, p.border, p.text_subtle),
     };
 
     let mut card = col()
@@ -548,7 +553,7 @@ fn mod_card(m: &ModHealth, p: &Palette) -> El {
     }
     if m.changes.len() > 6 {
         card = card.child(
-            text(format!("...and {} more change(s)", m.changes.len() - 6))
+            text(i18n::repair_more_changes(m.changes.len() - 6))
                 .font(MICRO_MONO)
                 .color(p.text_subtle),
         );
@@ -564,7 +569,7 @@ fn mod_card(m: &ModHealth, p: &Palette) -> El {
     }
     if !m.enabled && m.status == RepairStatus::Fixable {
         card = card.child(
-            text("Disabled: enable it to include it in a repair.")
+            text(i18n::repair_disabled_hint())
                 .font(type_::LABEL)
                 .color(p.text_subtle),
         );

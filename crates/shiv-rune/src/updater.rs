@@ -17,6 +17,8 @@ use shiv_app::runtime::{open_system_link, spawn_open_link, spawn_worker};
 use shiv_app::update_target::{Target, asset_for, detect_target};
 use shiv_core::registry::check_download;
 
+use crate::i18n;
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("shiv/", env!("CARGO_PKG_VERSION"));
 pub(crate) const RELEASES_URL: &str = "https://github.com/Siebe-Uy/shiv/releases/latest";
@@ -93,7 +95,7 @@ pub(crate) fn check_for_updates<S: 'static>(
     let can_apply = st.can_self_update();
     let note = match &st.target {
         Target::Managed(msg) => Some((*msg).to_owned()),
-        Target::Dev => Some("Cargo development build.".to_owned()),
+        Target::Dev => Some(i18n::updater_dev_build().to_owned()),
         _ => None,
     };
 
@@ -188,7 +190,7 @@ fn apply_self_update_blocking<S: 'static>(
 ) -> Result<Option<PathBuf>, String> {
     let digest_text = asset_digest(sha_url).map_err(|e| e.to_string())?;
     let expected =
-        digest_hex(&digest_text).ok_or_else(|| "Malformed .sha256 file in release.".to_owned())?;
+        digest_hex(&digest_text).ok_or_else(|| i18n::updater_malformed_sha().to_owned())?;
     let client = Client::new(DOWNLOADS_BASE);
     let cancel = AtomicBool::new(false);
     let allowed: Vec<String> = ASSET_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
@@ -270,11 +272,11 @@ pub(crate) fn start_apply<S: 'static>(
     let asset_name = asset_kind.file_name(&version);
     let sha_name = format!("{asset_name}.sha256");
     let Some(bin_asset) = rel.asset(&asset_name) else {
-        st.status = UpdateStatus::Error(format!("Release asset {asset_name} not found."));
+        st.status = UpdateStatus::Error(i18n::updater_asset_missing(&asset_name));
         return;
     };
     let Some(sha_asset) = rel.asset(&sha_name) else {
-        st.status = UpdateStatus::Error(format!("Checksum {sha_name} not found."));
+        st.status = UpdateStatus::Error(i18n::updater_checksum_missing(&sha_name));
         return;
     };
 

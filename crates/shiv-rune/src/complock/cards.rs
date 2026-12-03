@@ -257,16 +257,16 @@ pub(super) fn gameinfo_card<S: 'static>(
     let fov_val = state.fov_value.clone();
     let stage_btn = el().key("cl-stage-gameinfo").child(
         Button::new(if perf.complock_active_on_disk {
-            "Re-stage gameinfo.gi"
+            i18n::complock_restage_gameinfo()
         } else {
-            "Stage gameinfo.gi"
+            i18n::complock_stage_gameinfo()
         })
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| pw(s).stage_complock_profile(&pack_arc, &fov_val))
         .build(kit),
     );
-    let mut undo_btn = Button::new("Undo gameinfo.gi")
+    let mut undo_btn = Button::new(i18n::complock_undo_gameinfo())
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| performance::restore_gameinfo(s, perf_hooks));
@@ -441,8 +441,12 @@ fn damage_choice_card<S: 'static>(
     }
 
     let gain = match (choice.avg.as_deref(), choice.low.as_deref()) {
-        (Some(a), Some(l)) => Some(format!("{a} avg  /  {l} 1% low")),
-        (Some(a), None) => Some(format!("{a} avg")),
+        (Some(a), Some(l)) => Some(format!(
+            "{a} {}  /  {l} {}",
+            i18n::avg_metric(),
+            i18n::low_metric()
+        )),
+        (Some(a), None) => Some(format!("{a} {}", i18n::avg_metric())),
         _ => None,
     };
 
@@ -605,14 +609,18 @@ fn option_card<S: 'static>(
         let mut hpbars_bar = row().w_full().gap(8.0).center_y();
         if let Some(BuilderPak::HpBars { custom }) = perf.builder_hpbars {
             hpbars_bar = hpbars_bar.child(status_chip(
-                if custom { "Custom build" } else { "Installed" },
+                if custom {
+                    i18n::complock_custom_build()
+                } else {
+                    i18n::installed_label()
+                },
                 true,
                 p,
             ));
         }
         hpbars_bar = hpbars_bar.child(open_url_btn::<S>(
             "cl-hpbar-builder",
-            "Open HP Bars Builder",
+            i18n::complock_open_hpbars_builder(),
             HPBAR_BUILDER_URL,
             kit,
         ));
@@ -803,7 +811,7 @@ pub(super) fn web_configurators_card<S: 'static>(perf: &PerfState, p: &Palette, 
             p,
         ));
     if installed {
-        header = header.child(status_chip("Installed", true, p));
+        header = header.child(status_chip(i18n::installed_label(), true, p));
     }
     header = header.child(spacer()).child(
         el().key("cl-hitsound-open").child(
@@ -849,7 +857,7 @@ pub(super) fn web_configurators_card<S: 'static>(perf: &PerfState, p: &Palette, 
                 )
                 .child(header)
                 .child(
-                    text("Build a custom hit/kill sound VPK on deadlockconfig.com and drop it onto Shiv Installed.")
+                    text(i18n::complock_hitsound_hint())
                         .font(type_::LABEL)
                         .color(p.text_muted)
                         .w_full()

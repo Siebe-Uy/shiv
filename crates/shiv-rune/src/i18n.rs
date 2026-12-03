@@ -4,7 +4,11 @@ use core::fmt::Display;
 
 use rune_i18n::{I18n, Key, LocaleInfo, PluralKey, system_languages};
 use shiv_api::SortKey;
+use shiv_core::activity::ActivityKind;
+use shiv_core::health::FindingKind;
+use shiv_core::perf::Tier;
 use shiv_core::settings::NavLayout;
+use shiv_repair::RepairStatus;
 
 use crate::theme::{ColorMode, ThemeId};
 
@@ -751,4 +755,1563 @@ pub(crate) fn profiles_title() -> &'static str {
 
 pub(crate) fn activity_title() -> &'static str {
     tr(k!("activity.title"))
+}
+
+// ---- Common ----
+
+pub(crate) fn cancel() -> &'static str {
+    tr(k!("common.cancel"))
+}
+
+pub(crate) fn close_label() -> &'static str {
+    tr(k!("common.close"))
+}
+
+pub(crate) fn save_label() -> &'static str {
+    tr(k!("common.save"))
+}
+
+pub(crate) fn delete_label() -> &'static str {
+    tr(k!("common.delete"))
+}
+
+pub(crate) fn keep_label() -> &'static str {
+    tr(k!("common.keep"))
+}
+
+pub(crate) fn install_label() -> &'static str {
+    tr(k!("common.install"))
+}
+
+pub(crate) fn installing_label() -> &'static str {
+    tr(k!("common.installing"))
+}
+
+pub(crate) fn installing_ellipsis() -> &'static str {
+    tr(k!("common.installing_ellipsis"))
+}
+
+pub(crate) fn installed_label() -> &'static str {
+    tr(k!("common.installed"))
+}
+
+pub(crate) fn update_label() -> &'static str {
+    tr(k!("common.update"))
+}
+
+pub(crate) fn updating_ellipsis() -> &'static str {
+    tr(k!("common.updating_ellipsis"))
+}
+
+pub(crate) fn enabled_label() -> &'static str {
+    tr(k!("common.enabled"))
+}
+
+pub(crate) fn disabled_label() -> &'static str {
+    tr(k!("common.disabled"))
+}
+
+pub(crate) fn active_label() -> &'static str {
+    tr(k!("common.active"))
+}
+
+pub(crate) fn cancelled_label() -> &'static str {
+    tr(k!("common.cancelled"))
+}
+
+pub(crate) fn nsfw_label() -> &'static str {
+    tr(k!("common.nsfw"))
+}
+
+pub(crate) fn show_nsfw_label() -> &'static str {
+    tr(k!("common.show_nsfw"))
+}
+
+pub(crate) fn manual_label() -> &'static str {
+    tr(k!("common.manual"))
+}
+
+pub(crate) fn downloading_label() -> &'static str {
+    tr(k!("common.downloading"))
+}
+
+pub(crate) fn enable_named(name: &str) -> String {
+    fmt(k!("common.enable_named"), &[("name", &name)])
+}
+
+pub(crate) fn open_repair_label() -> &'static str {
+    tr(k!("common.open_repair"))
+}
+
+pub(crate) fn restore_backup_label() -> &'static str {
+    tr(k!("common.restore_backup"))
+}
+
+pub(crate) fn load_more_label() -> &'static str {
+    tr(k!("common.load_more"))
+}
+
+pub(crate) fn previous_label() -> &'static str {
+    tr(k!("common.previous"))
+}
+
+pub(crate) fn next_label() -> &'static str {
+    tr(k!("common.next"))
+}
+
+pub(crate) fn dismiss_label() -> &'static str {
+    tr(k!("common.dismiss"))
+}
+
+pub(crate) fn undo_label() -> &'static str {
+    tr(k!("common.undo"))
+}
+
+pub(crate) fn revert_label() -> &'static str {
+    tr(k!("common.revert"))
+}
+
+// ---- Browse (extra) ----
+
+pub(crate) fn browse_no_download() -> &'static str {
+    tr(k!("browse.no_download"))
+}
+
+pub(crate) fn browse_filter_hero() -> &'static str {
+    tr(k!("browse.filter_hero"))
+}
+
+pub(crate) fn browse_all_heroes_btn() -> &'static str {
+    tr(k!("browse.all_heroes_btn"))
+}
+
+pub(crate) fn browse_hero_count(count: usize) -> String {
+    I18N.plural_format(p_k!("browse.hero_count"), count as u64, &[])
+}
+
+pub(crate) fn browse_manage_registries() -> &'static str {
+    tr(k!("browse.manage_registries"))
+}
+
+pub(crate) fn browse_more() -> &'static str {
+    tr(k!("browse.more"))
+}
+
+pub(crate) fn browse_cat_sounds() -> &'static str {
+    tr(k!("browse.cat.sounds"))
+}
+
+pub(crate) fn browse_categories() -> &'static str {
+    tr(k!("browse.categories"))
+}
+
+pub(crate) fn browse_no_sources_enabled() -> &'static str {
+    tr(k!("browse.no_sources_enabled"))
+}
+
+pub(crate) fn browse_showing_by_author(author: &str) -> String {
+    fmt(k!("browse.showing_by_author"), &[("author", &author)])
+}
+
+pub(crate) fn browse_show_all_mods() -> &'static str {
+    tr(k!("browse.show_all_mods"))
+}
+
+pub(crate) fn browse_unavailable_short() -> &'static str {
+    tr(k!("browse.unavailable_short"))
+}
+
+pub(crate) fn browse_detail_version() -> &'static str {
+    tr(k!("browse.detail.version"))
+}
+
+pub(crate) fn browse_detail_support_on(platform: &str) -> String {
+    fmt(k!("browse.detail.support_on"), &[("platform", &platform)])
+}
+
+pub(crate) fn browse_detail_choose_file() -> &'static str {
+    tr(k!("browse.detail.choose_file"))
+}
+
+pub(crate) fn browse_detail_sources_kicker() -> &'static str {
+    tr(k!("browse.detail.sources_kicker"))
+}
+
+pub(crate) fn browse_err_no_downloads(name: &str) -> String {
+    fmt(k!("browse.err.no_downloads"), &[("name", &name)])
+}
+
+pub(crate) fn browse_err_unavailable_from_source() -> &'static str {
+    tr(k!("browse.err.unavailable_from_source"))
+}
+
+pub(crate) fn browse_err_no_release() -> &'static str {
+    tr(k!("browse.err.no_release"))
+}
+
+pub(crate) fn browse_err_no_artifacts() -> &'static str {
+    tr(k!("browse.err.no_artifacts"))
+}
+
+pub(crate) fn browse_err_unsafe_filename() -> &'static str {
+    tr(k!("browse.err.unsafe_filename"))
+}
+
+pub(crate) fn browse_err_close_game_install() -> &'static str {
+    tr(k!("browse.err.close_game_install"))
+}
+
+pub(crate) fn browse_err_spawn_catalog() -> &'static str {
+    tr(k!("browse.err.spawn_catalog"))
+}
+
+pub(crate) fn browse_status_installed_unverified() -> &'static str {
+    tr(k!("browse.status.installed_unverified"))
+}
+
+pub(crate) fn browse_status_installed_cleanly() -> &'static str {
+    tr(k!("browse.status.installed_cleanly"))
+}
+
+// ---- Detail Tabs ----
+
+pub(crate) fn detail_tab_description() -> &'static str {
+    tr(k!("detail_tabs.tab.description"))
+}
+
+pub(crate) fn detail_tab_files() -> &'static str {
+    tr(k!("detail_tabs.tab.files"))
+}
+
+pub(crate) fn detail_tab_changelog() -> &'static str {
+    tr(k!("detail_tabs.tab.changelog"))
+}
+
+pub(crate) fn detail_tab_comments() -> &'static str {
+    tr(k!("detail_tabs.tab.comments"))
+}
+
+pub(crate) fn detail_tab_pak_contents() -> &'static str {
+    tr(k!("detail_tabs.tab.pak_contents"))
+}
+
+pub(crate) fn detail_tabs_not_installed() -> &'static str {
+    tr(k!("detail_tabs.not_installed"))
+}
+
+pub(crate) fn detail_tabs_loading_files() -> &'static str {
+    tr(k!("detail_tabs.loading_files"))
+}
+
+pub(crate) fn detail_tabs_no_files() -> &'static str {
+    tr(k!("detail_tabs.no_files"))
+}
+
+pub(crate) fn detail_tabs_downloads_short(count: &str) -> String {
+    fmt(k!("detail_tabs.downloads_short"), &[("count", &count)])
+}
+
+pub(crate) fn detail_tabs_loading_changelog() -> &'static str {
+    tr(k!("detail_tabs.loading_changelog"))
+}
+
+pub(crate) fn detail_tabs_no_changelog() -> &'static str {
+    tr(k!("detail_tabs.no_changelog"))
+}
+
+pub(crate) fn detail_tabs_comments_hidden() -> &'static str {
+    tr(k!("detail_tabs.comments_hidden"))
+}
+
+pub(crate) fn detail_tabs_loading_comments() -> &'static str {
+    tr(k!("detail_tabs.loading_comments"))
+}
+
+pub(crate) fn detail_tabs_no_comments() -> &'static str {
+    tr(k!("detail_tabs.no_comments"))
+}
+
+pub(crate) fn detail_tabs_replies_count(count: u64) -> String {
+    I18N.plural_format(p_k!("detail_tabs.replies_count"), count, &[])
+}
+
+pub(crate) fn detail_tabs_collapsed() -> &'static str {
+    tr(k!("detail_tabs.collapsed"))
+}
+
+pub(crate) fn detail_tabs_open() -> &'static str {
+    tr(k!("detail_tabs.open"))
+}
+
+pub(crate) fn detail_tabs_inspecting_vpks() -> &'static str {
+    tr(k!("detail_tabs.inspecting_vpks"))
+}
+
+pub(crate) fn detail_tabs_filter_placeholder() -> &'static str {
+    tr(k!("detail_tabs.filter_placeholder"))
+}
+
+pub(crate) fn detail_tabs_paks_count(count: usize) -> String {
+    I18N.plural_format(p_k!("detail_tabs.paks_count"), count as u64, &[])
+}
+
+pub(crate) fn detail_tabs_files_count(count: usize) -> String {
+    I18N.plural_format(p_k!("detail_tabs.files_count"), count as u64, &[])
+}
+
+// ---- Installed ----
+
+pub(crate) fn installed_update_all(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.update_all_count"), count as u64, &[])
+}
+
+pub(crate) fn installed_check_updates() -> &'static str {
+    tr(k!("installed.check_updates"))
+}
+
+pub(crate) fn installed_install_mod() -> &'static str {
+    tr(k!("installed.install_mod"))
+}
+
+pub(crate) fn installed_subtitle_count(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.subtitle_count"), count as u64, &[])
+}
+
+pub(crate) fn installed_file_count(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.file_count"), count as u64, &[])
+}
+
+pub(crate) fn installed_game_running_locked() -> &'static str {
+    tr(k!("installed.game_running_locked"))
+}
+
+pub(crate) fn installed_repair_stale_title() -> &'static str {
+    tr(k!("installed.repair_stale_title"))
+}
+
+pub(crate) fn installed_repair_stale_body() -> &'static str {
+    tr(k!("installed.repair_stale_body"))
+}
+
+pub(crate) fn installed_loading() -> &'static str {
+    tr(k!("installed.loading"))
+}
+
+pub(crate) fn installed_empty() -> &'static str {
+    tr(k!("installed.empty"))
+}
+
+pub(crate) fn installed_badge_unverified() -> &'static str {
+    tr(k!("installed.badge.unverified"))
+}
+
+pub(crate) fn installed_badge_modified() -> &'static str {
+    tr(k!("installed.badge.modified"))
+}
+
+pub(crate) fn installed_badge_update_available() -> &'static str {
+    tr(k!("installed.badge.update_available"))
+}
+
+pub(crate) fn installed_badge_retired() -> &'static str {
+    tr(k!("installed.badge.retired"))
+}
+
+pub(crate) fn installed_partly_enabled() -> &'static str {
+    tr(k!("installed.partly_enabled"))
+}
+
+pub(crate) fn installed_unmanaged_vpk() -> &'static str {
+    tr(k!("installed.unmanaged_vpk"))
+}
+
+pub(crate) fn installed_new_build() -> &'static str {
+    tr(k!("installed.new_build"))
+}
+
+pub(crate) fn installed_downloading_pct(pct: u8) -> String {
+    fmt(k!("installed.downloading_pct"), &[("pct", &pct)])
+}
+
+pub(crate) fn installed_delete_files_confirm() -> &'static str {
+    tr(k!("installed.delete_files_confirm"))
+}
+
+pub(crate) fn installed_update_to(ver: &str) -> String {
+    fmt(k!("installed.update_to"), &[("ver", &ver)])
+}
+
+pub(crate) fn installed_restore_previous() -> &'static str {
+    tr(k!("installed.restore_previous"))
+}
+
+pub(crate) fn installed_edit() -> &'static str {
+    tr(k!("installed.edit"))
+}
+
+pub(crate) fn installed_adopt() -> &'static str {
+    tr(k!("installed.adopt"))
+}
+
+pub(crate) fn installed_uninstall_mod() -> &'static str {
+    tr(k!("installed.uninstall_mod"))
+}
+
+pub(crate) fn installed_drop_hint() -> &'static str {
+    tr(k!("installed.drop_hint"))
+}
+
+pub(crate) fn installed_modal_local_title() -> &'static str {
+    tr(k!("installed.modal.local_title"))
+}
+
+pub(crate) fn installed_modal_path_placeholder() -> &'static str {
+    tr(k!("installed.modal.path_placeholder"))
+}
+
+pub(crate) fn installed_modal_display_name_placeholder() -> &'static str {
+    tr(k!("installed.modal.display_name_placeholder"))
+}
+
+pub(crate) fn installed_modal_match_title() -> &'static str {
+    tr(k!("installed.modal.match_title"))
+}
+
+pub(crate) fn installed_modal_match_body(name: &str, reason: &str) -> String {
+    fmt(
+        k!("installed.modal.match_body"),
+        &[("name", &name), ("reason", &reason)],
+    )
+}
+
+pub(crate) fn installed_modal_install_as_new() -> &'static str {
+    tr(k!("installed.modal.install_as_new"))
+}
+
+pub(crate) fn installed_modal_replace_existing() -> &'static str {
+    tr(k!("installed.modal.replace_existing"))
+}
+
+pub(crate) fn installed_modal_adopt_title() -> &'static str {
+    tr(k!("installed.modal.adopt_title"))
+}
+
+pub(crate) fn installed_modal_edit_title() -> &'static str {
+    tr(k!("installed.modal.edit_title"))
+}
+
+pub(crate) fn installed_modal_mod_name_placeholder() -> &'static str {
+    tr(k!("installed.modal.mod_name_placeholder"))
+}
+
+pub(crate) fn installed_modal_pak_placeholder() -> &'static str {
+    tr(k!("installed.modal.pak_placeholder"))
+}
+
+pub(crate) fn installed_modal_notes_placeholder() -> &'static str {
+    tr(k!("installed.modal.notes_placeholder"))
+}
+
+pub(crate) fn installed_modal_restore_title() -> &'static str {
+    tr(k!("installed.modal.restore_title"))
+}
+
+pub(crate) fn installed_modal_restore_body(current: &str, backup: &str) -> String {
+    fmt(
+        k!("installed.modal.restore_body"),
+        &[("current", &current), ("backup", &backup)],
+    )
+}
+
+pub(crate) fn installed_picker_archive_or_vpk() -> &'static str {
+    tr(k!("installed.picker.archive_or_vpk"))
+}
+
+pub(crate) fn installed_err_close_game_toggle() -> &'static str {
+    tr(k!("installed.err.close_game_toggle"))
+}
+
+pub(crate) fn installed_err_close_game_order() -> &'static str {
+    tr(k!("installed.err.close_game_order"))
+}
+
+pub(crate) fn installed_err_mod_missing() -> &'static str {
+    tr(k!("installed.err.mod_missing"))
+}
+
+pub(crate) fn installed_err_target_missing() -> &'static str {
+    tr(k!("installed.err.target_missing"))
+}
+
+pub(crate) fn installed_err_choose_path_or_link() -> &'static str {
+    tr(k!("installed.err.choose_path_or_link"))
+}
+
+pub(crate) fn installed_err_unrecognized_link() -> &'static str {
+    tr(k!("installed.err.unrecognized_link"))
+}
+
+pub(crate) fn installed_err_unsupported_link() -> &'static str {
+    tr(k!("installed.err.unsupported_link"))
+}
+
+pub(crate) fn installed_err_backup_missing() -> &'static str {
+    tr(k!("installed.err.backup_missing"))
+}
+
+pub(crate) fn installed_status_uninstalled() -> &'static str {
+    tr(k!("installed.status.uninstalled"))
+}
+
+pub(crate) fn installed_status_restored_named(name: &str) -> String {
+    fmt(k!("installed.status.restored_named"), &[("name", &name)])
+}
+
+pub(crate) fn installed_status_restored_local() -> &'static str {
+    tr(k!("installed.status.restored_local"))
+}
+
+pub(crate) fn installed_status_installed_title(name: &str) -> String {
+    fmt(k!("installed.status.installed_title"), &[("name", &name)])
+}
+
+pub(crate) fn installed_status_installed_named(name: &str) -> String {
+    fmt(k!("installed.status.installed_named"), &[("name", &name)])
+}
+
+pub(crate) fn installed_status_installed_local() -> &'static str {
+    tr(k!("installed.status.installed_local"))
+}
+
+pub(crate) fn installed_status_updated_named(name: &str) -> String {
+    fmt(k!("installed.status.updated_named"), &[("name", &name)])
+}
+
+pub(crate) fn installed_status_replaced_local() -> &'static str {
+    tr(k!("installed.status.replaced_local"))
+}
+
+pub(crate) fn installed_default_downloaded_mod() -> &'static str {
+    tr(k!("installed.default.downloaded_mod"))
+}
+
+pub(crate) fn installed_source_link() -> &'static str {
+    tr(k!("installed.source.link"))
+}
+
+pub(crate) fn installed_clipboard_retry_title() -> &'static str {
+    tr(k!("installed.clipboard.retry_title"))
+}
+
+pub(crate) fn installed_clipboard_linked_mod() -> &'static str {
+    tr(k!("installed.clipboard.linked_mod"))
+}
+
+pub(crate) fn installed_clipboard_deadlocker_mod() -> &'static str {
+    tr(k!("installed.clipboard.deadlocker_mod"))
+}
+
+// ---- CompLock (extra) ----
+
+pub(crate) fn complock_restage_gameinfo() -> &'static str {
+    tr(k!("complock.restage_gameinfo"))
+}
+
+pub(crate) fn complock_stage_gameinfo() -> &'static str {
+    tr(k!("complock.stage_gameinfo"))
+}
+
+pub(crate) fn complock_stage_gameinfo_profile() -> &'static str {
+    tr(k!("complock.stage_gameinfo_profile"))
+}
+
+pub(crate) fn complock_undo_gameinfo() -> &'static str {
+    tr(k!("complock.undo_gameinfo"))
+}
+
+pub(crate) fn complock_confirm_remove() -> &'static str {
+    tr(k!("complock.confirm_remove"))
+}
+
+pub(crate) fn complock_remove_all() -> &'static str {
+    tr(k!("complock.remove_all"))
+}
+
+pub(crate) fn complock_stage_hint() -> &'static str {
+    tr(k!("complock.stage_hint"))
+}
+
+pub(crate) fn complock_custom_build() -> &'static str {
+    tr(k!("complock.custom_build"))
+}
+
+pub(crate) fn complock_open_hpbars_builder() -> &'static str {
+    tr(k!("complock.open_hpbars_builder"))
+}
+
+pub(crate) fn complock_hitsound_hint() -> &'static str {
+    tr(k!("complock.hitsound_hint"))
+}
+
+// ---- Conflict ----
+
+pub(crate) fn conflict_slot_title() -> &'static str {
+    tr(k!("conflict.slot_title"))
+}
+
+pub(crate) fn conflict_slot_body() -> &'static str {
+    tr(k!("conflict.slot_body"))
+}
+
+pub(crate) fn conflict_looks_like_pack(label: &str, file: &str) -> String {
+    fmt(
+        k!("conflict.looks_like_pack"),
+        &[("label", &label), ("file", &file)],
+    )
+}
+
+pub(crate) fn conflict_replace() -> &'static str {
+    tr(k!("conflict.replace"))
+}
+
+pub(crate) fn conflict_keep_both() -> &'static str {
+    tr(k!("conflict.keep_both"))
+}
+
+pub(crate) fn conflict_move_existing() -> &'static str {
+    tr(k!("conflict.move_existing"))
+}
+
+pub(crate) fn conflict_hero_title() -> &'static str {
+    tr(k!("conflict.hero_title"))
+}
+
+pub(crate) fn conflict_hero_body(name: &str) -> String {
+    fmt(k!("conflict.hero_body"), &[("name", &name)])
+}
+
+pub(crate) fn conflict_enable_both() -> &'static str {
+    tr(k!("conflict.enable_both"))
+}
+
+pub(crate) fn conflict_both_new_first() -> &'static str {
+    tr(k!("conflict.both_new_first"))
+}
+
+pub(crate) fn conflict_swap() -> &'static str {
+    tr(k!("conflict.swap"))
+}
+
+pub(crate) fn conflict_swap_for_new() -> &'static str {
+    tr(k!("conflict.swap_for_new"))
+}
+
+// ---- Crosshair ----
+
+pub(crate) fn crosshair_origin_not_loaded() -> &'static str {
+    tr(k!("crosshair.origin.not_loaded"))
+}
+
+pub(crate) fn crosshair_origin_loaded_steam() -> &'static str {
+    tr(k!("crosshair.origin.loaded_steam"))
+}
+
+pub(crate) fn crosshair_origin_default_preset() -> &'static str {
+    tr(k!("crosshair.origin.default_preset"))
+}
+
+pub(crate) fn crosshair_origin_load_failed() -> &'static str {
+    tr(k!("crosshair.origin.load_failed"))
+}
+
+pub(crate) fn crosshair_origin_applied() -> &'static str {
+    tr(k!("crosshair.origin.applied"))
+}
+
+pub(crate) fn crosshair_steam_account(id: &str) -> String {
+    fmt(k!("crosshair.steam_account"), &[("id", &id)])
+}
+
+pub(crate) fn crosshair_steam_unresolved() -> &'static str {
+    tr(k!("crosshair.steam_unresolved"))
+}
+
+pub(crate) fn crosshair_unsaved(origin: &str) -> String {
+    fmt(k!("crosshair.unsaved"), &[("origin", &origin)])
+}
+
+pub(crate) fn crosshair_apply() -> &'static str {
+    tr(k!("crosshair.apply"))
+}
+
+pub(crate) fn crosshair_reset() -> &'static str {
+    tr(k!("crosshair.reset"))
+}
+
+pub(crate) fn crosshair_applied_ok() -> &'static str {
+    tr(k!("crosshair.applied_ok"))
+}
+
+pub(crate) fn crosshair_applied_running_hint() -> &'static str {
+    tr(k!("crosshair.applied_running_hint"))
+}
+
+pub(crate) fn crosshair_apply_failed() -> &'static str {
+    tr(k!("crosshair.apply_failed"))
+}
+
+pub(crate) fn crosshair_banner_running_title() -> &'static str {
+    tr(k!("crosshair.banner.running_title"))
+}
+
+pub(crate) fn crosshair_banner_running_body() -> &'static str {
+    tr(k!("crosshair.banner.running_body"))
+}
+
+pub(crate) fn crosshair_banner_themed_title() -> &'static str {
+    tr(k!("crosshair.banner.themed_title"))
+}
+
+pub(crate) fn crosshair_banner_themed_body() -> &'static str {
+    tr(k!("crosshair.banner.themed_body"))
+}
+
+pub(crate) fn crosshair_banner_hud_title() -> &'static str {
+    tr(k!("crosshair.banner.hud_title"))
+}
+
+pub(crate) fn crosshair_banner_hud_body() -> &'static str {
+    tr(k!("crosshair.banner.hud_body"))
+}
+
+pub(crate) fn crosshair_dark_backdrop() -> &'static str {
+    tr(k!("crosshair.dark_backdrop"))
+}
+
+pub(crate) fn crosshair_light_backdrop() -> &'static str {
+    tr(k!("crosshair.light_backdrop"))
+}
+
+pub(crate) fn crosshair_console_commands() -> &'static str {
+    tr(k!("crosshair.console_commands"))
+}
+
+pub(crate) fn crosshair_copied() -> &'static str {
+    tr(k!("crosshair.copied"))
+}
+
+pub(crate) fn crosshair_copy_commands() -> &'static str {
+    tr(k!("crosshair.copy_commands"))
+}
+
+pub(crate) fn crosshair_zoom(zoom: &str) -> String {
+    fmt(k!("crosshair.zoom"), &[("zoom", &zoom)])
+}
+
+pub(crate) fn crosshair_section_colour() -> &'static str {
+    tr(k!("crosshair.section.colour"))
+}
+
+pub(crate) fn crosshair_section_pips() -> &'static str {
+    tr(k!("crosshair.section.pips"))
+}
+
+pub(crate) fn crosshair_section_centre_dot() -> &'static str {
+    tr(k!("crosshair.section.centre_dot"))
+}
+
+pub(crate) fn crosshair_length() -> &'static str {
+    tr(k!("crosshair.length"))
+}
+
+pub(crate) fn crosshair_thickness() -> &'static str {
+    tr(k!("crosshair.thickness"))
+}
+
+pub(crate) fn crosshair_gap() -> &'static str {
+    tr(k!("crosshair.gap"))
+}
+
+pub(crate) fn crosshair_opacity() -> &'static str {
+    tr(k!("crosshair.opacity"))
+}
+
+pub(crate) fn crosshair_pip_outline() -> &'static str {
+    tr(k!("crosshair.pip_outline"))
+}
+
+pub(crate) fn crosshair_static_gap() -> &'static str {
+    tr(k!("crosshair.static_gap"))
+}
+
+pub(crate) fn crosshair_dot_opacity() -> &'static str {
+    tr(k!("crosshair.dot_opacity"))
+}
+
+pub(crate) fn crosshair_outline_opacity() -> &'static str {
+    tr(k!("crosshair.outline_opacity"))
+}
+
+// ---- Performance ----
+
+pub(crate) fn performance_subtitle() -> &'static str {
+    tr(k!("performance.subtitle"))
+}
+
+pub(crate) fn perf_tier_label(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Pretty => tr(k!("performance.tier.pretty")),
+        Tier::Balanced => tr(k!("performance.tier.balanced")),
+        Tier::Sweaty => tr(k!("performance.tier.sweaty")),
+        Tier::Potato => tr(k!("performance.tier.potato")),
+    }
+}
+
+pub(crate) fn performance_reinstall() -> &'static str {
+    tr(k!("performance.reinstall"))
+}
+
+pub(crate) fn performance_install_with_size(size: &str) -> String {
+    fmt(k!("performance.install_with_size"), &[("size", &size)])
+}
+
+pub(crate) fn performance_comment_out_val() -> &'static str {
+    tr(k!("performance.comment_out_val"))
+}
+
+pub(crate) fn performance_applying() -> &'static str {
+    tr(k!("performance.applying"))
+}
+
+pub(crate) fn performance_apply_changes(count: usize) -> String {
+    I18N.plural_format(p_k!("performance.apply_changes"), count as u64, &[])
+}
+
+pub(crate) fn performance_pending_changes(count: usize) -> String {
+    I18N.plural_format(p_k!("performance.pending_changes"), count as u64, &[])
+}
+
+pub(crate) fn performance_game_running() -> &'static str {
+    tr(k!("performance.game_running"))
+}
+
+pub(crate) fn performance_hide_review() -> &'static str {
+    tr(k!("performance.hide_review"))
+}
+
+pub(crate) fn performance_review() -> &'static str {
+    tr(k!("performance.review"))
+}
+
+pub(crate) fn performance_discard_all() -> &'static str {
+    tr(k!("performance.discard_all"))
+}
+
+pub(crate) fn performance_search_placeholder() -> &'static str {
+    tr(k!("performance.search_placeholder"))
+}
+
+pub(crate) fn performance_complock_locked_title() -> &'static str {
+    tr(k!("performance.complock_locked_title"))
+}
+
+pub(crate) fn performance_complock_locked_body() -> &'static str {
+    tr(k!("performance.complock_locked_body"))
+}
+
+pub(crate) fn performance_catalog_offline() -> &'static str {
+    tr(k!("performance.catalog_offline"))
+}
+
+pub(crate) fn performance_catalog_not_cached() -> &'static str {
+    tr(k!("performance.catalog_not_cached"))
+}
+
+pub(crate) fn performance_pending() -> &'static str {
+    tr(k!("performance.pending"))
+}
+
+pub(crate) fn performance_inspector_kicker() -> &'static str {
+    tr(k!("performance.inspector_kicker"))
+}
+
+pub(crate) fn performance_default_val(val: &str) -> String {
+    fmt(k!("performance.default_val"), &[("val", &val)])
+}
+
+pub(crate) fn performance_current_on_disk(val: &str) -> String {
+    fmt(k!("performance.current_on_disk"), &[("val", &val)])
+}
+
+pub(crate) fn performance_unset() -> &'static str {
+    tr(k!("performance.unset"))
+}
+
+pub(crate) fn performance_select_convar() -> &'static str {
+    tr(k!("performance.select_convar"))
+}
+
+pub(crate) fn performance_locked_safety() -> &'static str {
+    tr(k!("performance.locked_safety"))
+}
+
+pub(crate) fn performance_comment_out() -> &'static str {
+    tr(k!("performance.comment_out"))
+}
+
+pub(crate) fn performance_value_placeholder() -> &'static str {
+    tr(k!("performance.value_placeholder"))
+}
+
+pub(crate) fn performance_stage() -> &'static str {
+    tr(k!("performance.stage"))
+}
+
+pub(crate) fn performance_already_matches_title() -> &'static str {
+    tr(k!("performance.already_matches_title"))
+}
+
+pub(crate) fn performance_already_matches_body() -> &'static str {
+    tr(k!("performance.already_matches_body"))
+}
+
+pub(crate) fn performance_staged_complock(count: usize) -> String {
+    I18N.plural_format(p_k!("performance.staged_complock"), count as u64, &[])
+}
+
+pub(crate) fn performance_staged_apply_hint() -> &'static str {
+    tr(k!("performance.staged_apply_hint"))
+}
+
+pub(crate) fn performance_staged_preset(tier: Tier, skipped: usize) -> String {
+    let tier_label = perf_tier_label(tier);
+    fmt(
+        k!("performance.staged_preset"),
+        &[("tier", &tier_label), ("skipped", &skipped)],
+    )
+}
+
+pub(crate) fn performance_invalid_piece_url(url: &str) -> String {
+    fmt(k!("performance.invalid_piece_url"), &[("url", &url)])
+}
+
+pub(crate) fn performance_downloading_pct(title: &str, pct: u8) -> String {
+    fmt(
+        k!("performance.downloading_pct"),
+        &[("title", &title), ("pct", &pct)],
+    )
+}
+
+pub(crate) fn performance_downloading_ellipsis(title: &str) -> String {
+    fmt(k!("performance.downloading_ellipsis"), &[("title", &title)])
+}
+
+pub(crate) fn performance_err_close_game_packs() -> &'static str {
+    tr(k!("performance.err.close_game_packs"))
+}
+
+pub(crate) fn performance_staged_to_match_pack() -> &'static str {
+    tr(k!("performance.staged_to_match_pack"))
+}
+
+pub(crate) fn performance_installed_slot(title: &str) -> String {
+    fmt(k!("performance.installed_slot"), &[("title", &title)])
+}
+
+pub(crate) fn performance_installed_cleanly(title: &str) -> String {
+    fmt(k!("performance.installed_cleanly"), &[("title", &title)])
+}
+
+pub(crate) fn performance_complock_pack_label() -> &'static str {
+    tr(k!("performance.complock_pack_label"))
+}
+
+pub(crate) fn performance_err_close_game_write() -> &'static str {
+    tr(k!("performance.err.close_game_write"))
+}
+
+pub(crate) fn performance_applied_gameinfo(count: usize) -> String {
+    I18N.plural_format(p_k!("performance.applied_gameinfo"), count as u64, &[])
+}
+
+pub(crate) fn performance_backup_saved() -> &'static str {
+    tr(k!("performance.backup_saved"))
+}
+
+pub(crate) fn performance_applied_convars(count: usize) -> String {
+    I18N.plural_format(p_k!("performance.applied_convars"), count as u64, &[])
+}
+
+pub(crate) fn performance_err_apply_gameinfo() -> &'static str {
+    tr(k!("performance.err.apply_gameinfo"))
+}
+
+pub(crate) fn performance_err_close_game_restore() -> &'static str {
+    tr(k!("performance.err.close_game_restore"))
+}
+
+pub(crate) fn performance_restored_gameinfo() -> &'static str {
+    tr(k!("performance.restored_gameinfo"))
+}
+
+pub(crate) fn performance_restored_gameinfo_body() -> &'static str {
+    tr(k!("performance.restored_gameinfo_body"))
+}
+
+pub(crate) fn performance_err_no_gameinfo_backup() -> &'static str {
+    tr(k!("performance.err.no_gameinfo_backup"))
+}
+
+pub(crate) fn performance_err_no_gameinfo_backup_hint() -> &'static str {
+    tr(k!("performance.err.no_gameinfo_backup_hint"))
+}
+
+pub(crate) fn performance_err_restore_gameinfo() -> &'static str {
+    tr(k!("performance.err.restore_gameinfo"))
+}
+
+pub(crate) fn performance_err_close_game_remove() -> &'static str {
+    tr(k!("performance.err.close_game_remove"))
+}
+
+pub(crate) fn performance_restored_mods_mount_kept() -> &'static str {
+    tr(k!("performance.restored_mods_mount_kept"))
+}
+
+pub(crate) fn performance_removed_packs_and_gameinfo(count: usize) -> String {
+    I18N.plural_format(
+        p_k!("performance.removed_packs_and_gameinfo"),
+        count as u64,
+        &[],
+    )
+}
+
+pub(crate) fn performance_removed_packs(count: usize) -> String {
+    I18N.plural_format(p_k!("performance.removed_packs"), count as u64, &[])
+}
+
+pub(crate) fn performance_complock_removed() -> &'static str {
+    tr(k!("performance.complock_removed"))
+}
+
+pub(crate) fn performance_addons_and_gameinfo() -> &'static str {
+    tr(k!("performance.addons_and_gameinfo"))
+}
+
+pub(crate) fn performance_err_remove_complock() -> &'static str {
+    tr(k!("performance.err.remove_complock"))
+}
+
+// ---- Profiles ----
+
+pub(crate) fn profiles_subtitle() -> &'static str {
+    tr(k!("profiles.subtitle"))
+}
+
+pub(crate) fn profiles_turn_on() -> &'static str {
+    tr(k!("profiles.turn_on"))
+}
+
+pub(crate) fn profiles_enable_kicker() -> &'static str {
+    tr(k!("profiles.enable_kicker"))
+}
+
+pub(crate) fn profiles_enable_body() -> &'static str {
+    tr(k!("profiles.enable_body"))
+}
+
+pub(crate) fn profiles_unsupported_title() -> &'static str {
+    tr(k!("profiles.unsupported_title"))
+}
+
+pub(crate) fn profiles_unsupported_body() -> &'static str {
+    tr(k!("profiles.unsupported_body"))
+}
+
+pub(crate) fn profiles_game_running_locked() -> &'static str {
+    tr(k!("profiles.game_running_locked"))
+}
+
+pub(crate) fn profiles_new_placeholder() -> &'static str {
+    tr(k!("profiles.new_placeholder"))
+}
+
+pub(crate) fn profiles_create() -> &'static str {
+    tr(k!("profiles.create"))
+}
+
+pub(crate) fn profiles_mod_count(count: usize) -> String {
+    I18N.plural_format(p_k!("profiles.mod_count"), count as u64, &[])
+}
+
+pub(crate) fn profiles_switch() -> &'static str {
+    tr(k!("profiles.switch"))
+}
+
+pub(crate) fn profiles_rename() -> &'static str {
+    tr(k!("profiles.rename"))
+}
+
+pub(crate) fn profiles_duplicate() -> &'static str {
+    tr(k!("profiles.duplicate"))
+}
+
+pub(crate) fn profiles_name_placeholder() -> &'static str {
+    tr(k!("profiles.name_placeholder"))
+}
+
+pub(crate) fn profiles_delete_confirm(name: &str) -> String {
+    fmt(k!("profiles.delete_confirm"), &[("name", &name)])
+}
+
+pub(crate) fn profiles_created_banner(name: &str) -> String {
+    fmt(k!("profiles.created_banner"), &[("name", &name)])
+}
+
+pub(crate) fn profiles_duplicated_banner(name: &str) -> String {
+    fmt(k!("profiles.duplicated_banner"), &[("name", &name)])
+}
+
+pub(crate) fn profiles_copy_name(stem: &str) -> String {
+    fmt(k!("profiles.copy_name"), &[("stem", &stem)])
+}
+
+pub(crate) fn profiles_copy_name_n(stem: &str, n: usize) -> String {
+    fmt(k!("profiles.copy_name_n"), &[("stem", &stem), ("n", &n)])
+}
+
+// ---- Repair ----
+
+pub(crate) fn repair_subtitle() -> &'static str {
+    tr(k!("repair.subtitle"))
+}
+
+pub(crate) fn repair_game_running_locked() -> &'static str {
+    tr(k!("repair.game_running_locked"))
+}
+
+pub(crate) fn repair_stale_title() -> &'static str {
+    tr(k!("repair.stale_title"))
+}
+
+pub(crate) fn repair_stale_body() -> &'static str {
+    tr(k!("repair.stale_body"))
+}
+
+pub(crate) fn repair_scanning_mods() -> &'static str {
+    tr(k!("repair.scanning_mods"))
+}
+
+pub(crate) fn repair_no_mods() -> &'static str {
+    tr(k!("repair.no_mods"))
+}
+
+pub(crate) fn repair_scanning() -> &'static str {
+    tr(k!("repair.scanning"))
+}
+
+pub(crate) fn repair_rescan() -> &'static str {
+    tr(k!("repair.rescan"))
+}
+
+pub(crate) fn repair_undo_last() -> &'static str {
+    tr(k!("repair.undo_last"))
+}
+
+pub(crate) fn repair_remove_package() -> &'static str {
+    tr(k!("repair.remove_package"))
+}
+
+pub(crate) fn repair_n_mods(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.repair_n_mods"), count as u64, &[])
+}
+
+pub(crate) fn repair_reapply() -> &'static str {
+    tr(k!("repair.reapply"))
+}
+
+pub(crate) fn repair_remove_old() -> &'static str {
+    tr(k!("repair.remove_old"))
+}
+
+pub(crate) fn repair_mods() -> &'static str {
+    tr(k!("repair.repair_mods"))
+}
+
+pub(crate) fn repair_confirm_kicker() -> &'static str {
+    tr(k!("repair.confirm_kicker"))
+}
+
+pub(crate) fn repair_confirm_build_title() -> &'static str {
+    tr(k!("repair.confirm.build_title"))
+}
+
+pub(crate) fn repair_confirm_build_body() -> &'static str {
+    tr(k!("repair.confirm.build_body"))
+}
+
+pub(crate) fn repair_confirm_build_btn() -> &'static str {
+    tr(k!("repair.confirm.build_btn"))
+}
+
+pub(crate) fn repair_confirm_undo_title() -> &'static str {
+    tr(k!("repair.confirm.undo_title"))
+}
+
+pub(crate) fn repair_confirm_undo_body() -> &'static str {
+    tr(k!("repair.confirm.undo_body"))
+}
+
+pub(crate) fn repair_confirm_remove_title() -> &'static str {
+    tr(k!("repair.confirm.remove_title"))
+}
+
+pub(crate) fn repair_confirm_remove_body() -> &'static str {
+    tr(k!("repair.confirm.remove_body"))
+}
+
+pub(crate) fn repair_confirm_remove_btn() -> &'static str {
+    tr(k!("repair.confirm.remove_btn"))
+}
+
+pub(crate) fn repair_status_label(status: RepairStatus) -> &'static str {
+    match status {
+        RepairStatus::Works => tr(k!("repair.status.works")),
+        RepairStatus::Fixable => tr(k!("repair.status.fixable")),
+        RepairStatus::NeedsUpdate => tr(k!("repair.status.needs_update")),
+        RepairStatus::Fixed => tr(k!("repair.status.repaired")),
+        RepairStatus::NotChecked => tr(k!("repair.status.not_checked")),
+    }
+}
+
+pub(crate) fn repair_more_changes(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.more_changes"), count as u64, &[])
+}
+
+pub(crate) fn repair_disabled_hint() -> &'static str {
+    tr(k!("repair.disabled_hint"))
+}
+
+pub(crate) fn repair_result_scan_failed() -> &'static str {
+    tr(k!("repair.result.scan_failed"))
+}
+
+pub(crate) fn repair_result_action_failed() -> &'static str {
+    tr(k!("repair.result.action_failed"))
+}
+
+pub(crate) fn repair_result_built() -> &'static str {
+    tr(k!("repair.result.built"))
+}
+
+pub(crate) fn repair_result_restored() -> &'static str {
+    tr(k!("repair.result.restored"))
+}
+
+pub(crate) fn repair_result_removed() -> &'static str {
+    tr(k!("repair.result.removed"))
+}
+
+pub(crate) fn repair_result_removed_files(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.result.removed_files"), count as u64, &[])
+}
+
+pub(crate) fn repair_result_applied_summary(mods: usize, files: usize) -> String {
+    let first = I18N.plural_format(p_k!("repair.result.repaired_mods_part"), mods as u64, &[]);
+    let second = I18N.plural_format(p_k!("repair.result.packed_files_part"), files as u64, &[]);
+    fmt(
+        k!("repair.result.pair_summary"),
+        &[("first", &first), ("second", &second)],
+    )
+}
+
+pub(crate) fn repair_result_restored_summary(restored: usize, removed: usize) -> String {
+    let first = I18N.plural_format(
+        p_k!("repair.result.restored_files_part"),
+        restored as u64,
+        &[],
+    );
+    let second = I18N.plural_format(
+        p_k!("repair.result.removed_files_part"),
+        removed as u64,
+        &[],
+    );
+    fmt(
+        k!("repair.result.pair_summary"),
+        &[("first", &first), ("second", &second)],
+    )
+}
+
+pub(crate) fn repair_overlay_title() -> &'static str {
+    tr(k!("repair.overlay_title"))
+}
+
+pub(crate) fn repair_overlay_source() -> &'static str {
+    tr(k!("repair.overlay_source"))
+}
+
+// ---- Activity ----
+
+pub(crate) fn activity_subtitle() -> &'static str {
+    tr(k!("activity.subtitle"))
+}
+
+pub(crate) fn activity_clear_history() -> &'static str {
+    tr(k!("activity.clear_history"))
+}
+
+pub(crate) fn activity_active_transfers(count: usize) -> String {
+    fmt(k!("activity.active_transfers"), &[("count", &count)])
+}
+
+pub(crate) fn activity_history_header(count: usize) -> String {
+    fmt(k!("activity.history_header"), &[("count", &count)])
+}
+
+pub(crate) fn activity_empty() -> &'static str {
+    tr(k!("activity.empty"))
+}
+
+pub(crate) fn activity_superseded() -> &'static str {
+    tr(k!("activity.superseded"))
+}
+
+pub(crate) fn activity_open_folder() -> &'static str {
+    tr(k!("activity.open_folder"))
+}
+
+pub(crate) fn activity_transfer_progress(done: &str, total: &str, speed: &str) -> String {
+    fmt(
+        k!("activity.transfer_progress"),
+        &[("done", &done), ("total", &total), ("speed", &speed)],
+    )
+}
+
+pub(crate) fn activity_downloaded_size(done: &str) -> String {
+    fmt(k!("activity.downloaded_size"), &[("done", &done)])
+}
+
+pub(crate) fn activity_extracting() -> &'static str {
+    tr(k!("activity.extracting"))
+}
+
+pub(crate) fn activity_cancelling() -> &'static str {
+    tr(k!("activity.cancelling"))
+}
+
+pub(crate) fn activity_download_failed() -> &'static str {
+    tr(k!("activity.download_failed"))
+}
+
+pub(crate) fn activity_version_to(to: &str) -> String {
+    fmt(k!("activity.version_to"), &[("to", &to)])
+}
+
+pub(crate) fn activity_version_from(from: &str) -> String {
+    fmt(k!("activity.version_from"), &[("from", &from)])
+}
+
+pub(crate) fn activity_kind_label(kind: ActivityKind) -> &'static str {
+    match kind {
+        ActivityKind::Installed => tr(k!("activity.kind.installed")),
+        ActivityKind::Updated => tr(k!("activity.kind.updated")),
+        ActivityKind::Replaced => tr(k!("activity.kind.replaced")),
+        ActivityKind::Removed => tr(k!("activity.kind.removed")),
+        ActivityKind::Reset => tr(k!("activity.kind.reset")),
+        ActivityKind::Restored => tr(k!("activity.kind.restored")),
+        ActivityKind::Repaired => tr(k!("activity.kind.repaired")),
+        ActivityKind::SettingsApplied => tr(k!("activity.kind.settings")),
+        ActivityKind::Failed => tr(k!("activity.kind.failed")),
+        ActivityKind::Cancelled => tr(k!("activity.kind.cancelled")),
+    }
+}
+
+// ---- Launch ----
+
+pub(crate) fn launch_pre_check_kicker() -> &'static str {
+    tr(k!("launch.pre_check_kicker"))
+}
+
+pub(crate) fn launch_all_passed() -> &'static str {
+    tr(k!("launch.all_passed"))
+}
+
+pub(crate) fn launch_repair_stale_title() -> &'static str {
+    tr(k!("launch.repair_stale_title"))
+}
+
+pub(crate) fn launch_repair_stale_body() -> &'static str {
+    tr(k!("launch.repair_stale_body"))
+}
+
+pub(crate) fn launch_status_cancelled() -> &'static str {
+    tr(k!("launch.status.cancelled"))
+}
+
+pub(crate) fn launch_status_preparing_vanilla() -> &'static str {
+    tr(k!("launch.status.preparing_vanilla"))
+}
+
+pub(crate) fn launch_status_launching() -> &'static str {
+    tr(k!("launch.status.launching"))
+}
+
+pub(crate) fn launch_status_waiting_window() -> &'static str {
+    tr(k!("launch.status.waiting_window"))
+}
+
+pub(crate) fn launch_status_sent_steam() -> &'static str {
+    tr(k!("launch.status.sent_steam"))
+}
+
+pub(crate) fn launch_status_running() -> &'static str {
+    tr(k!("launch.status.running"))
+}
+
+pub(crate) fn launch_status_closed() -> &'static str {
+    tr(k!("launch.status.closed"))
+}
+
+pub(crate) fn launch_finding_title(kind: FindingKind) -> &'static str {
+    match kind {
+        FindingKind::UnreadableVpk => tr(k!("launch.finding.unreadable_vpk")),
+        FindingKind::TruncatedVpk => tr(k!("launch.finding.truncated_vpk")),
+        FindingKind::ZeroByte => tr(k!("launch.finding.zero_byte")),
+        FindingKind::PartialDownload => tr(k!("launch.finding.partial_download")),
+        FindingKind::DuplicatePak => tr(k!("launch.finding.duplicate_pak")),
+        FindingKind::MissingSearchPath => tr(k!("launch.finding.missing_search_path")),
+        FindingKind::GameinfoUnwritable => tr(k!("launch.finding.gameinfo_unwritable")),
+        FindingKind::GameinfoOutdated => tr(k!("launch.finding.gameinfo_outdated")),
+        FindingKind::GameinfoReset => tr(k!("launch.finding.gameinfo_reset")),
+        FindingKind::GameinfoEdited => tr(k!("launch.finding.gameinfo_edited")),
+    }
+}
+
+// ---- Settings / Shell / Updater (extra) ----
+
+pub(crate) fn settings_section_appearance_language() -> &'static str {
+    tr(k!("settings.section.appearance_language"))
+}
+
+pub(crate) fn settings_section_nav_visibility() -> &'static str {
+    tr(k!("settings.section.nav_visibility"))
+}
+
+pub(crate) fn settings_section_system() -> &'static str {
+    tr(k!("settings.section.system"))
+}
+
+pub(crate) fn settings_section_steam_account() -> &'static str {
+    tr(k!("settings.section.steam_account"))
+}
+
+pub(crate) fn settings_omarchy_active(name: &str) -> String {
+    fmt(k!("settings.omarchy_active"), &[("name", &name)])
+}
+
+pub(crate) fn settings_sources_built_in() -> &'static str {
+    tr(k!("settings.sources.built_in"))
+}
+
+pub(crate) fn settings_sources_gb_subtitle() -> &'static str {
+    tr(k!("settings.sources.gb_subtitle"))
+}
+
+pub(crate) fn settings_sources_add_kicker() -> &'static str {
+    tr(k!("settings.sources.add_kicker"))
+}
+
+pub(crate) fn settings_sources_review_kicker() -> &'static str {
+    tr(k!("settings.sources.review_kicker"))
+}
+
+pub(crate) fn settings_sources_origins(origins: &str) -> String {
+    fmt(k!("settings.sources.origins"), &[("origins", &origins)])
+}
+
+pub(crate) fn settings_sources_configured_count(count: usize) -> String {
+    I18N.plural_format(p_k!("settings.sources.configured_count"), count as u64, &[])
+}
+
+pub(crate) fn settings_sources_manage_in_browse() -> &'static str {
+    tr(k!("settings.sources.manage_in_browse"))
+}
+
+pub(crate) fn settings_sources_err_https() -> &'static str {
+    tr(k!("settings.sources.err_https"))
+}
+
+pub(crate) fn settings_sources_err_spawn() -> &'static str {
+    tr(k!("settings.sources.err_spawn"))
+}
+
+pub(crate) fn settings_game_folder_label() -> &'static str {
+    tr(k!("settings.game.folder_label"))
+}
+
+pub(crate) fn settings_trackers_override_label() -> &'static str {
+    tr(k!("settings.trackers.override_label"))
+}
+
+pub(crate) fn settings_updates_downloading_pct(tag: &str, pct: u8) -> String {
+    fmt(
+        k!("settings.updates.downloading_pct"),
+        &[("tag", &tag), ("pct", &pct)],
+    )
+}
+
+pub(crate) fn settings_updates_staged_ready(tag: &str) -> String {
+    fmt(k!("settings.updates.staged_ready"), &[("tag", &tag)])
+}
+
+pub(crate) fn settings_updates_download_apply() -> &'static str {
+    tr(k!("settings.updates.download_apply"))
+}
+
+pub(crate) fn settings_updates_badge_short(tag: &str) -> String {
+    fmt(k!("settings.updates.badge_short"), &[("tag", &tag)])
+}
+
+pub(crate) fn updater_dev_build() -> &'static str {
+    tr(k!("updater.dev_build"))
+}
+
+pub(crate) fn updater_malformed_sha() -> &'static str {
+    tr(k!("updater.malformed_sha"))
+}
+
+pub(crate) fn updater_asset_missing(asset: &str) -> String {
+    fmt(k!("updater.asset_missing"), &[("asset", &asset)])
+}
+
+pub(crate) fn updater_checksum_missing(sha: &str) -> String {
+    fmt(k!("updater.checksum_missing"), &[("sha", &sha)])
+}
+
+pub(crate) fn crosshair_red() -> &'static str {
+    tr(k!("crosshair.red"))
+}
+
+pub(crate) fn crosshair_green() -> &'static str {
+    tr(k!("crosshair.green"))
+}
+
+pub(crate) fn crosshair_blue() -> &'static str {
+    tr(k!("crosshair.blue"))
+}
+
+pub(crate) fn crosshair_unknown_account() -> &'static str {
+    tr(k!("crosshair.unknown_account"))
+}
+
+pub(crate) fn installed_modal_current_fallback() -> &'static str {
+    tr(k!("installed.modal.current_fallback"))
+}
+
+pub(crate) fn installed_modal_backup_fallback() -> &'static str {
+    tr(k!("installed.modal.backup_fallback"))
+}
+
+pub(crate) fn performance_commented() -> &'static str {
+    tr(k!("performance.commented"))
 }

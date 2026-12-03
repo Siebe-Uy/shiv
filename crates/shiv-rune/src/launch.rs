@@ -199,7 +199,7 @@ pub(crate) fn cancel_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     st.cancel_signal.1.notify_all();
     st.busy = false;
     st.waiting = false;
-    st.status_text = Some("Cancelled launch (Steam may still open if already triggered).".into());
+    st.status_text = Some(i18n::launch_status_cancelled().into());
     st.status_error = false;
 }
 
@@ -244,9 +244,9 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
     st.waiting = true;
     st.status_error = false;
     st.status_text = Some(if vanilla_mode {
-        "Preparing vanilla launch...".into()
+        i18n::launch_status_preparing_vanilla().into()
     } else {
-        "Launching Deadlock...".into()
+        i18n::launch_status_launching().into()
     });
     st.cancel_flag = Arc::new(AtomicBool::new(false));
     st.cancel_signal = Arc::new((Mutex::new(false), Condvar::new()));
@@ -278,11 +278,11 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
                 match res {
                     Ok(Ok(())) => {
                         if detect_supported {
-                            l.status_text = Some("Waiting for Deadlock window...".into());
+                            l.status_text = Some(i18n::launch_status_waiting_window().into());
                             start_watcher(app, hooks);
                         } else {
                             l.waiting = false;
-                            l.status_text = Some("Launch request sent to Steam.".into());
+                            l.status_text = Some(i18n::launch_status_sent_steam().into());
                         }
                     }
                     Ok(Err(err)) | Err(err) => {
@@ -346,7 +346,7 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 l.running = true;
                 l.waiting = false;
                 l.status_error = false;
-                l.status_text = Some("Deadlock is running.".into());
+                l.status_text = Some(i18n::launch_status_running().into());
                 on_game_toggled(app);
             });
 
@@ -374,7 +374,7 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 l.running = false;
                 l.watching = false;
                 l.status_error = false;
-                l.status_text = Some("Deadlock closed.".into());
+                l.status_text = Some(i18n::launch_status_closed().into());
                 on_game_toggled(app);
                 check_health(app, true, hooks);
             });
@@ -708,10 +708,10 @@ fn dialog_problems_list<S: 'static>(
         list = list.child(ui_kit::banner(
             "launch-stale-repair",
             ui_kit::Tone::Warn,
-            "Mod repair package is stale",
-            Some("Your game or mods changed since the last repair overlay was built.".into()),
+            i18n::launch_repair_stale_title(),
+            Some(i18n::launch_repair_stale_body().into()),
             Some((
-                "Open Repair",
+                i18n::open_repair_label(),
                 Box::new(move |s: &mut S| {
                     write(s).dialog_open = false;
                     open_repair(s);
@@ -733,7 +733,7 @@ fn dialog_problems_list<S: 'static>(
                 .fill(p.sunken)
                 .border(1.0, p.border)
                 .child(
-                    text(finding_title(finding.kind))
+                    text(i18n::launch_finding_title(finding.kind))
                         .font(type_::LABEL)
                         .color(p.danger),
                 )
@@ -748,7 +748,7 @@ fn dialog_problems_list<S: 'static>(
     }
     if state.problem_count() == 0 {
         list = list.child(
-            text("All health checks passed cleanly.")
+            text(i18n::launch_all_passed())
                 .font(type_::LABEL)
                 .color(p.ok),
         );
@@ -771,7 +771,7 @@ pub(crate) fn dialog_view<S: 'static>(
 
     let mut actions = vec![
         el().key("launch-dlg-cancel").child(
-            Button::new("Cancel")
+            Button::new(i18n::cancel())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| {
@@ -810,7 +810,11 @@ pub(crate) fn dialog_view<S: 'static>(
     let card = col()
         .w_full()
         .gap(12.0)
-        .child(text("PRE-LAUNCH CHECK").font(KICKER).color(p.text_subtle))
+        .child(
+            text(i18n::launch_pre_check_kicker())
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
         .child(
             text(i18n::launch_dialog_title())
                 .font(ui_kit::CARD_TITLE)
@@ -830,19 +834,4 @@ pub(crate) fn dialog_view<S: 'static>(
             l.dialog_pending_launch = false;
         })),
     ))
-}
-
-const fn finding_title(kind: FindingKind) -> &'static str {
-    match kind {
-        FindingKind::UnreadableVpk => "Unreadable VPK archive",
-        FindingKind::TruncatedVpk => "Truncated VPK file",
-        FindingKind::ZeroByte => "Empty 0-byte VPK file",
-        FindingKind::PartialDownload => "Leftover partial download",
-        FindingKind::DuplicatePak => "Duplicate pak slot number",
-        FindingKind::MissingSearchPath => "Addons search path missing in gameinfo.gi",
-        FindingKind::GameinfoUnwritable => "gameinfo.gi missing or read-only",
-        FindingKind::GameinfoOutdated => "gameinfo.gi out of date",
-        FindingKind::GameinfoReset => "Game update reset gameinfo.gi",
-        FindingKind::GameinfoEdited => "gameinfo.gi was edited outside Shiv",
-    }
 }

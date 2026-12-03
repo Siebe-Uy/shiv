@@ -204,6 +204,10 @@ when the file is a reset. Pinned by
 
 `crates/shiv-rune/src/main.rs` sets `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so Windows release binaries launch directly into the GUI without spawning a persistent Command Prompt window whose closure terminates the app (issue `#8`), while debug builds keep console output. Pinned by `main_sets_windows_gui_subsystem_in_release` in `crates/shiv-rune/tests/guards.rs`.
 
+## Locale catalogs and views stay fail-closed for i18n
+
+All 8 locale files under `crates/shiv-rune/locales/app/` (`en`, `de`, `nl`, `fr`, `es`, `ru`, `zh-hans`, `ja`) must stay strictly aligned on singular keys, CLDR plural stems and forms (`.one`/`.other` for Western locales, `.one`/`.few`/`.many`/`.other` for `ru`, and `.other` for `zh-hans`/`ja`), placeholder variable sets, and non-empty values, while UI views must route visible strings through `crates/shiv-rune/src/i18n.rs` rather than hardcoding English literals in text/widget constructors (issue `#11`). Enforced by `locale_catalogs_have_complete_keys_matching_placeholders_and_non_empty_values` and `views_do_not_hardcode_english_ui_strings` in `crates/shiv-rune/tests/guards.rs`, plus `rune_i18n_covers_all_8_locales_and_russian_plurals` in `crates/shiv-rune/src/main.rs`.
+
 ## A second pair of eyes for every feature
 
 Every feature PR gets two review passes (core logic / trust boundaries, and

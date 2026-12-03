@@ -519,7 +519,8 @@ fn fetch_paks_tab<S: 'static>(
                 Ok::<Vec<VpkPakContents>, String>(vpk_inspect::inspect_vpks(&vpks))
             } else {
                 let paths = locate_game().map_err(|e| e.to_string())?;
-                let id = installed_id.ok_or_else(|| "Mod is not installed.".to_owned())?;
+                let id =
+                    installed_id.ok_or_else(|| i18n::detail_tabs_not_installed().to_owned())?;
                 Ok(vpk_inspect::inspect_mod(&paths.addons, &id))
             }
         },
@@ -586,19 +587,44 @@ pub(crate) fn tabs_panel<S: 'static>(
 ) -> El {
     let mut tab_bar = row().key("detail-tabs").w_full().gap(6.0).center_y();
     let candidates = [
-        (DetailTab::Description, "Description", true),
-        (DetailTab::Files, "Files", tabs.has_files()),
-        (DetailTab::Changelog, "Changelog", tabs.has_changelog()),
-        (DetailTab::Comments, "Comments", tabs.has_comments()),
-        (DetailTab::PakContents, "Pak contents", tabs.has_paks()),
+        (
+            DetailTab::Description,
+            "Description",
+            i18n::detail_tab_description(),
+            true,
+        ),
+        (
+            DetailTab::Files,
+            "Files",
+            i18n::detail_tab_files(),
+            tabs.has_files(),
+        ),
+        (
+            DetailTab::Changelog,
+            "Changelog",
+            i18n::detail_tab_changelog(),
+            tabs.has_changelog(),
+        ),
+        (
+            DetailTab::Comments,
+            "Comments",
+            i18n::detail_tab_comments(),
+            tabs.has_comments(),
+        ),
+        (
+            DetailTab::PakContents,
+            "Pak contents",
+            i18n::detail_tab_pak_contents(),
+            tabs.has_paks(),
+        ),
     ];
-    for (tab, label, enabled) in candidates {
+    for (tab, key_suffix, label, enabled) in candidates {
         if !enabled {
             continue;
         }
         let active = tabs.active == tab;
         tab_bar = tab_bar.child(
-            el().key(format!("detail-tab-{label}"))
+            el().key(format!("detail-tab-{key_suffix}"))
                 .px(12.0)
                 .py(6.0)
                 .cursor(Cursor::Pointer)
@@ -685,11 +711,11 @@ fn files_body<S: 'static>(
     handle_of: fn(&S) -> Option<AppHandle<S>>,
 ) -> El {
     match &tabs.files_status {
-        TabStatus::Idle | TabStatus::Loading => loading_box("Loading mod files...", p),
+        TabStatus::Idle | TabStatus::Loading => loading_box(i18n::detail_tabs_loading_files(), p),
         TabStatus::Failed(err) => error_box(err, DetailTab::Files, p, kit, write_tabs, handle_of),
         TabStatus::Hidden | TabStatus::Ready => {
             if tabs.files.is_empty() {
-                return empty_box("No uploaded files listed.", p);
+                return empty_box(i18n::detail_tabs_no_files(), p);
             }
             let mut list = col().w_full().gap(8.0).pr(14.0);
             for (idx, f) in tabs.files.iter().enumerate() {
@@ -718,7 +744,7 @@ fn files_body<S: 'static>(
                                 .color(p.accent),
                         )
                         .child(
-                            text(format!("{} dl", fmt_count(f.downloads)))
+                            text(i18n::detail_tabs_downloads_short(&fmt_count(f.downloads)))
                                 .font(MICRO_MONO)
                                 .color(p.text_muted),
                         ),
@@ -748,7 +774,7 @@ fn changelog_body<S: 'static>(
     if matches!(tabs.changes_status, TabStatus::Idle | TabStatus::Loading)
         && tabs.changes.is_empty()
     {
-        return loading_box("Loading changelog...", p);
+        return loading_box(i18n::detail_tabs_loading_changelog(), p);
     }
     if let TabStatus::Failed(err) = &tabs.changes_status
         && tabs.changes.is_empty()
@@ -756,7 +782,7 @@ fn changelog_body<S: 'static>(
         return error_box(err, DetailTab::Changelog, p, kit, write_tabs, handle_of);
     }
     if tabs.changes.is_empty() {
-        return empty_box("No changelog entries.", p);
+        return empty_box(i18n::detail_tabs_no_changelog(), p);
     }
     let mut list = col().w_full().gap(10.0).pr(14.0);
     for (idx, ch) in tabs.changes.iter().enumerate() {
@@ -807,7 +833,7 @@ fn changelog_body<S: 'static>(
     if !tabs.changes_complete {
         list = list.child(
             el().key("chg-more").child(
-                Button::new("Load more")
+                Button::new(i18n::load_more_label())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| {
@@ -837,12 +863,12 @@ fn comments_body<S: 'static>(
     handle_of: fn(&S) -> Option<AppHandle<S>>,
 ) -> El {
     if tabs.comments_status == TabStatus::Hidden {
-        return empty_box("Comments are hidden for this mod.", p);
+        return empty_box(i18n::detail_tabs_comments_hidden(), p);
     }
     if matches!(tabs.comments_status, TabStatus::Idle | TabStatus::Loading)
         && tabs.comments.is_empty()
     {
-        return loading_box("Loading comments...", p);
+        return loading_box(i18n::detail_tabs_loading_comments(), p);
     }
     if let TabStatus::Failed(err) = &tabs.comments_status
         && tabs.comments.is_empty()
@@ -850,7 +876,7 @@ fn comments_body<S: 'static>(
         return error_box(err, DetailTab::Comments, p, kit, write_tabs, handle_of);
     }
     if tabs.comments.is_empty() {
-        return empty_box("No comments yet.", p);
+        return empty_box(i18n::detail_tabs_no_comments(), p);
     }
     let mut list = col().w_full().gap(10.0).pr(14.0);
     for (idx, c) in tabs.comments.iter().enumerate() {
@@ -872,7 +898,7 @@ fn comments_body<S: 'static>(
                         .child(spacer())
                         .child(
                             text(if c.replies > 0 {
-                                format!("{} replies", c.replies)
+                                i18n::detail_tabs_replies_count(c.replies)
                             } else {
                                 String::new()
                             })
@@ -892,7 +918,7 @@ fn comments_body<S: 'static>(
     if !tabs.comments_complete {
         list = list.child(
             el().key("cmt-more").child(
-                Button::new("Load more")
+                Button::new(i18n::load_more_label())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| {
@@ -933,7 +959,11 @@ fn pak_group_rows<S: 'static>(
                 .color(p.accent),
         )
         .child(ui_kit::pill(
-            if group.enabled { "Enabled" } else { "Disabled" },
+            if group.enabled {
+                i18n::enabled_label()
+            } else {
+                i18n::disabled_label()
+            },
             if group.enabled { p.ok_soft } else { p.pill },
             p.border,
             if group.enabled { p.ok } else { p.text_muted },
@@ -973,9 +1003,13 @@ fn pak_group_rows<S: 'static>(
                         .child(text(dir_label.clone()).font(MICRO_MONO).color(p.text))
                         .child(spacer())
                         .child(
-                            text(if *collapsed { "Collapsed" } else { "Open" })
-                                .font(type_::LABEL)
-                                .color(p.text_subtle),
+                            text(if *collapsed {
+                                i18n::detail_tabs_collapsed()
+                            } else {
+                                i18n::detail_tabs_open()
+                            })
+                            .font(type_::LABEL)
+                            .color(p.text_subtle),
                         )
                         .on_press(move |s: &mut S| write_tabs(s).toggle_pak_folder(&fk)),
                 );
@@ -1015,7 +1049,7 @@ fn pak_contents_body<S: 'static>(
 ) -> El {
     match &tabs.pak_status {
         TabStatus::Idle | TabStatus::Loading => {
-            return loading_box("Inspecting VPK archives...", p);
+            return loading_box(i18n::detail_tabs_inspecting_vpks(), p);
         }
         TabStatus::Failed(err) => {
             return error_box(err, DetailTab::PakContents, p, kit, write_tabs, handle_of);
@@ -1033,7 +1067,7 @@ fn pak_contents_body<S: 'static>(
     let filter_box = ui_kit::InputSpec::new(
         "pak-filter-input",
         &tabs.pak_filter,
-        "Filter files inside VPK...",
+        i18n::detail_tabs_filter_placeholder(),
         move |s: &mut S| &mut write_tabs(s).pak_filter,
     )
     .clear_button(true)
@@ -1063,7 +1097,9 @@ fn pak_contents_body<S: 'static>(
                 .child(el().grow(1.0).min_w(0.0).child(filter_box))
                 .child(
                     text(format!(
-                        "{total_paks} paks \u{b7} {total_files} files \u{b7} {}",
+                        "{} \u{b7} {} \u{b7} {}",
+                        i18n::detail_tabs_paks_count(total_paks),
+                        i18n::detail_tabs_files_count(total_files),
                         fmt_size(Some(total_bytes))
                     ))
                     .font(MICRO_MONO)

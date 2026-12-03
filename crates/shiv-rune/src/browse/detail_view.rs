@@ -131,7 +131,7 @@ fn detail_top_bar<S: 'static>(
     if m.is_nsfw {
         top_bar = top_bar
             .child(ui_kit::pill(
-                "NSFW",
+                i18n::nsfw_label(),
                 p.danger_soft,
                 p.danger.alpha(0.45),
                 p.danger,
@@ -139,7 +139,7 @@ fn detail_top_bar<S: 'static>(
             .child(
                 el().key("detail-nsfw-sw").child(
                     Switch::new(nsfw_on)
-                        .label("Show NSFW")
+                        .label(i18n::show_nsfw_label())
                         .on_toggle(move |s: &mut S| toggle_nsfw(s, !nsfw_on))
                         .build(kit),
                 ),
@@ -150,7 +150,7 @@ fn detail_top_bar<S: 'static>(
         let u = don_url.to_owned();
         top_bar = top_bar.child(
             el().key("detail-donate").child(
-                Button::new(format!("Support on {platform}"))
+                Button::new(i18n::browse_detail_support_on(platform))
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |_: &mut S| {
@@ -251,7 +251,7 @@ fn detail_gallery<S: 'static>(
             .gap(8.0)
             .center_y()
             .child(
-                Button::new("Previous")
+                Button::new(i18n::previous_label())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| write(s).step_gallery(-1))
@@ -265,7 +265,7 @@ fn detail_gallery<S: 'static>(
             )
             .child(spacer())
             .child(
-                Button::new("Next")
+                Button::new(i18n::next_label())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| write(s).step_gallery(1))
@@ -380,7 +380,7 @@ fn detail_meta_card<S: 'static>(
         card = card.child(meta_pair(i18n::detail_added(), date, p));
     }
     if let Some(ver) = m.version() {
-        card = card.child(meta_pair("Version", ver, p));
+        card = card.child(meta_pair(i18n::browse_detail_version(), ver, p));
     }
 
     card.child(
@@ -484,7 +484,7 @@ pub(crate) fn download_picker_modal<S: 'static>(
                         .color(p.text_muted),
                 )
                 .child(
-                    Button::new("Install")
+                    Button::new(i18n::install_label())
                         .variant(ButtonVariant::Submit)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| {
@@ -507,7 +507,7 @@ pub(crate) fn download_picker_modal<S: 'static>(
         .w_full()
         .gap(12.0)
         .child(
-            text("CHOOSE DOWNLOAD FILE")
+            text(i18n::browse_detail_choose_file())
                 .font(KICKER)
                 .color(p.text_subtle),
         )
@@ -524,7 +524,7 @@ pub(crate) fn download_picker_modal<S: 'static>(
                 .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
         )
         .child(ui_kit::modal_footer(vec![
-            Button::new("Cancel")
+            Button::new(i18n::cancel())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| write(s).download_picker = None)
@@ -576,19 +576,19 @@ pub(crate) fn registries_modal<S: 'static>(
                         .min_w(0.0)
                         .gap(2.0)
                         .child(
-                            text("MOD SOURCES & REGISTRIES")
+                            text(i18n::browse_detail_sources_kicker())
                                 .font(KICKER)
                                 .color(p.text_subtle),
                         )
                         .child(
-                            text("Manage registries")
+                            text(i18n::browse_manage_registries())
                                 .font(ui_kit::CARD_TITLE)
                                 .color(p.text),
                         ),
                 )
                 .child(
                     el().key("registries-modal-close").child(
-                        Button::new("Close")
+                        Button::new(i18n::close_label())
                             .variant(ButtonVariant::Ghost)
                             .control_size(ControlSize::Regular)
                             .icon(&icons::CLOSE)

@@ -213,7 +213,7 @@ pub(crate) fn create_profile<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 match res {
                     Ok(Ok(name)) => {
                         p.create_input.text.clear();
-                        p.banner = Some((Tone::Ok, format!("Created profile \"{name}\".")));
+                        p.banner = Some((Tone::Ok, i18n::profiles_created_banner(&name)));
                     }
                     Ok(Err(err)) | Err(err) => p.banner = Some((Tone::Danger, err)),
                 }
@@ -250,7 +250,8 @@ fn duplicate_profile<S: 'static>(s: &mut S, row_item: &ProfileRow, hooks: Hooks<
                 write(app).busy = false;
                 match res {
                     Ok(Ok(name)) => {
-                        write(app).banner = Some((Tone::Ok, format!("Duplicated as \"{name}\".")));
+                        write(app).banner =
+                            Some((Tone::Ok, i18n::profiles_duplicated_banner(&name)));
                     }
                     Ok(Err(err)) | Err(err) => write(app).banner = Some((Tone::Danger, err)),
                 }
@@ -335,13 +336,13 @@ fn next_copy_name(base: &str, existing: &[ProfileRow]) -> String {
             .any(|r| r.profile.name.eq_ignore_ascii_case(cand))
     };
     let stem: String = base.chars().take(31).collect();
-    let first = format!("{stem} copy");
+    let first = i18n::profiles_copy_name(&stem);
     if !taken(&first) {
         return first;
     }
     for n in 2..99 {
         let stem: String = base.chars().take(28).collect();
-        let cand = format!("{stem} copy {n}");
+        let cand = i18n::profiles_copy_name_n(&stem, n);
         if !taken(&cand) {
             return cand;
         }
@@ -435,7 +436,7 @@ pub(crate) fn quick_switcher<S: 'static>(
 }
 
 fn profiles_setup_card<S: 'static>(locked: bool, p: &Palette, kit: &Kit, hooks: Hooks<S>) -> El {
-    let mut setup_btn = Button::new("Turn on profiles")
+    let mut setup_btn = Button::new(i18n::profiles_turn_on())
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| refresh(s, false, hooks));
@@ -449,9 +450,13 @@ fn profiles_setup_card<S: 'static>(locked: bool, p: &Palette, kit: &Kit, hooks: 
         .radius(radius::MD)
         .fill(p.surface)
         .border(1.0, p.border)
-        .child(text("ENABLE MOD PROFILES").font(KICKER).color(p.text_subtle))
         .child(
-            text("Moves your current addons folder into a \"Default\" profile without modifying any mods.")
+            text(i18n::profiles_enable_kicker())
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
+        .child(
+            text(i18n::profiles_enable_body())
                 .font(type_::BODY)
                 .color(p.text)
                 .w_full()
@@ -478,7 +483,7 @@ pub(crate) fn view<S: 'static>(
         .gap(14.0)
         .child(ui_kit::page_header(
             i18n::profiles_title(),
-            Some("Manage separate citadel/addons folders switched cleanly via symlinks."),
+            Some(i18n::profiles_subtitle()),
             p,
             el(),
         ));
@@ -487,8 +492,8 @@ pub(crate) fn view<S: 'static>(
         return page.child(ui_kit::banner::<S>(
             "profiles-unsupported",
             Tone::Info,
-            "Profiles are not available on this platform yet.",
-            Some("Switching separate addons folders relies on directory symlinks.".into()),
+            i18n::profiles_unsupported_title(),
+            Some(i18n::profiles_unsupported_body().into()),
             None,
             None,
             p,
@@ -500,7 +505,7 @@ pub(crate) fn view<S: 'static>(
         page = page.child(ui_kit::banner::<S>(
             "profiles-running",
             Tone::Warn,
-            "Deadlock is running \u{2014} profile changes are locked until it closes.",
+            i18n::profiles_game_running_locked(),
             None,
             None,
             None,
@@ -529,13 +534,13 @@ pub(crate) fn view<S: 'static>(
     let create_input = ui_kit::InputSpec::new(
         "profiles-create-input",
         &state.create_input,
-        "New profile name...",
+        i18n::profiles_new_placeholder(),
         move |s: &mut S| &mut write(s).create_input,
     )
     .on_submit(move |s: &mut S, _| create_profile(s, hooks))
     .build(p, kit);
 
-    let mut create_btn = Button::new("Create")
+    let mut create_btn = Button::new(i18n::profiles_create())
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| create_profile(s, hooks));
@@ -594,13 +599,13 @@ fn profile_normal_row<S: 'static>(
                         .color(p.text),
                 )
                 .child(if is_active {
-                    ui_kit::pill("Active", p.ok_soft, p.ok.alpha(0.45), p.ok)
+                    ui_kit::pill(i18n::active_label(), p.ok_soft, p.ok.alpha(0.45), p.ok)
                 } else {
                     el()
                 }),
         )
         .child(
-            text(format!("{} mod(s)", item.mod_count))
+            text(i18n::profiles_mod_count(item.mod_count))
                 .font(MICRO_MONO)
                 .color(p.text_muted),
         );
@@ -613,7 +618,7 @@ fn profile_normal_row<S: 'static>(
 
     let mut btns = row().gap(6.0).center_y();
     if !is_active {
-        let mut sw_btn = Button::new("Switch")
+        let mut sw_btn = Button::new(i18n::profiles_switch())
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| switch_profile(s, switch_id.clone(), hooks));
@@ -625,7 +630,7 @@ fn profile_normal_row<S: 'static>(
     btns = btns
         .child(
             el().key(format!("prof-ren-{id}")).child(
-                Button::new("Rename")
+                Button::new(i18n::profiles_rename())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| {
@@ -639,7 +644,7 @@ fn profile_normal_row<S: 'static>(
         )
         .child(
             el().key(format!("prof-dup-{id}")).child(
-                Button::new("Duplicate")
+                Button::new(i18n::profiles_duplicate())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| duplicate_profile(s, &dup_item, hooks))
@@ -649,7 +654,7 @@ fn profile_normal_row<S: 'static>(
     if !is_active {
         btns = btns.child(
             el().key(format!("prof-del-{id}")).child(
-                Button::new("Delete")
+                Button::new(i18n::delete_label())
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| {
@@ -690,7 +695,7 @@ fn profile_card<S: 'static>(
                     ui_kit::InputSpec::new(
                         "profiles-rename-input",
                         &state.rename_input,
-                        "Profile name",
+                        i18n::profiles_name_placeholder(),
                         move |s: &mut S| &mut write(s).rename_input,
                     )
                     .on_submit(move |s: &mut S, _| save_rename(s, save_id_submit.clone(), hooks))
@@ -699,7 +704,7 @@ fn profile_card<S: 'static>(
             )
             .child(
                 el().key("prof-rename-save").child(
-                    Button::new("Save")
+                    Button::new(i18n::save_label())
                         .variant(ButtonVariant::Submit)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| save_rename(s, save_id.clone(), hooks))
@@ -708,7 +713,7 @@ fn profile_card<S: 'static>(
             )
             .child(
                 el().key("prof-rename-cancel").child(
-                    Button::new("Cancel")
+                    Button::new(i18n::cancel())
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| write(s).renaming_id = None)
@@ -722,17 +727,14 @@ fn profile_card<S: 'static>(
             .gap(10.0)
             .center_y()
             .child(
-                text(format!(
-                    "Delete \"{}\" and all of its mods?",
-                    item.profile.name
-                ))
-                .font(type_::LABEL)
-                .color(p.danger)
-                .grow(1.0),
+                text(i18n::profiles_delete_confirm(&item.profile.name))
+                    .font(type_::LABEL)
+                    .color(p.danger)
+                    .grow(1.0),
             )
             .child(
                 el().key("prof-del-keep").child(
-                    Button::new("Keep")
+                    Button::new(i18n::keep_label())
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| write(s).deleting_id = None)
@@ -741,7 +743,7 @@ fn profile_card<S: 'static>(
             )
             .child(
                 el().key("prof-del-yes").child(
-                    Button::new("Delete")
+                    Button::new(i18n::delete_label())
                         .variant(ButtonVariant::Danger)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut S| confirm_delete(s, del_id.clone(), hooks))

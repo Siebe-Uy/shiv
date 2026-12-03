@@ -84,7 +84,7 @@ impl CrosshairState {
             themed_warning: false,
             hud_installed: false,
             steam_account_label: None,
-            origin_label: "Not loaded".to_owned(),
+            origin_label: i18n::crosshair_origin_not_loaded().to_owned(),
             result_banner: None,
             copied_feedback: false,
             loaded_once: false,
@@ -174,9 +174,9 @@ pub(crate) fn reload<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) {
                 .parent()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
-                .unwrap_or("unknown")
+                .unwrap_or_else(|| i18n::crosshair_unknown_account())
                 .to_owned();
-            Ok((loaded, hud_on, format!("Steam account {acc_id}")))
+            Ok((loaded, hud_on, i18n::crosshair_steam_account(&acc_id)))
         },
         move |res| {
             handle.update(move |app, _| {
@@ -191,17 +191,17 @@ pub(crate) fn reload<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) {
                         if let Some(cfg) = loaded.config {
                             c.config = cfg;
                             c.saved = Some(cfg);
-                            c.origin_label = "Loaded from Steam hero settings".into();
+                            c.origin_label = i18n::crosshair_origin_loaded_steam().into();
                         } else {
                             c.config = CrosshairConfig::default();
                             c.saved = None;
-                            c.origin_label = "Using Deadlock default preset".into();
+                            c.origin_label = i18n::crosshair_origin_default_preset().into();
                         }
                         c.dirty = false;
                         c.commands_cache = to_commands(&c.config);
                     }
                     Ok(Err(err)) | Err(err) => {
-                        c.origin_label = "Could not load Steam crosshair".into();
+                        c.origin_label = i18n::crosshair_origin_load_failed().into();
                         c.result_banner = Some((Tone::Warn, err, None));
                     }
                 }
@@ -245,19 +245,22 @@ pub(crate) fn apply_crosshair<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         c.saved = Some(cfg);
                         c.dirty = false;
                         c.themed_warning = false;
-                        c.origin_label = "Applied to game & Steam userdata".into();
+                        c.origin_label = i18n::crosshair_origin_applied().into();
                         let sub = if running {
-                            Some("Deadlock is running; restart or re-apply in console.".into())
+                            Some(i18n::crosshair_applied_running_hint().into())
                         } else {
                             None
                         };
                         c.result_banner =
-                            Some((Tone::Ok, "Crosshair settings applied.".into(), sub));
+                            Some((Tone::Ok, i18n::crosshair_applied_ok().into(), sub));
                         on_applied(app);
                     }
                     Ok(Err(err)) | Err(err) => {
-                        c.result_banner =
-                            Some((Tone::Danger, "Failed to apply crosshair".into(), Some(err)));
+                        c.result_banner = Some((
+                            Tone::Danger,
+                            i18n::crosshair_apply_failed().into(),
+                            Some(err),
+                        ));
                     }
                 }
             });
@@ -274,12 +277,12 @@ pub(crate) fn view<S: 'static>(
 ) -> El {
     let write = hooks.write;
     let sub = if state.dirty {
-        format!("{}  \u{b7}  Unsaved changes", state.origin_label)
+        i18n::crosshair_unsaved(&state.origin_label)
     } else {
         state.origin_label.clone()
     };
 
-    let mut apply_btn = Button::new("Apply crosshair")
+    let mut apply_btn = Button::new(i18n::crosshair_apply())
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| apply_crosshair(s, hooks));
@@ -292,7 +295,7 @@ pub(crate) fn view<S: 'static>(
         .center_y()
         .child(
             el().key("xh-reset").child(
-                Button::new("Reset to default")
+                Button::new(i18n::crosshair_reset())
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
                     .on_press(move |s: &mut S| write(s).reset_default())
@@ -342,8 +345,8 @@ fn render_banners<S: 'static>(
         page = page.child(ui_kit::banner::<S>(
             "xh-running-banner",
             Tone::Warn,
-            "Deadlock is currently running.",
-            Some("Edits here apply to hero settings on disk; restart the game or paste commands in console.".into()),
+            i18n::crosshair_banner_running_title(),
+            Some(i18n::crosshair_banner_running_body().into()),
             None,
             None,
             p,
@@ -354,8 +357,8 @@ fn render_banners<S: 'static>(
         page = page.child(ui_kit::banner::<S>(
             "xh-themed-banner",
             Tone::Warn,
-            "Hero-specific themed crosshairs are enabled in Deadlock.",
-            Some("Applying updates hero settings and turns off `crosshair_themed` so custom crosshairs appear.".into()),
+            i18n::crosshair_banner_themed_title(),
+            Some(i18n::crosshair_banner_themed_body().into()),
             None,
             None,
             p,
@@ -366,8 +369,8 @@ fn render_banners<S: 'static>(
         page = page.child(ui_kit::banner::<S>(
             "xh-hud-banner",
             Tone::Info,
-            "CompLock HUD++ is installed.",
-            Some("Disable HUD++'s own custom crosshair in-game if you want to see Deadlock's native crosshair instead.".into()),
+            i18n::crosshair_banner_hud_title(),
+            Some(i18n::crosshair_banner_hud_body().into()),
             None,
             None,
             p,
@@ -436,7 +439,7 @@ fn preview_column<S: 'static>(
                         state
                             .steam_account_label
                             .clone()
-                            .unwrap_or_else(|| "Steam account not resolved".into()),
+                            .unwrap_or_else(|| i18n::crosshair_steam_unresolved().into()),
                     )
                     .font(MICRO_MONO)
                     .color(p.text_muted),
@@ -445,9 +448,9 @@ fn preview_column<S: 'static>(
                 .child(
                     el().key("xh-backdrop-toggle").child(
                         Button::new(if state.light_backdrop {
-                            "Dark backdrop"
+                            i18n::crosshair_dark_backdrop()
                         } else {
-                            "Light backdrop"
+                            i18n::crosshair_light_backdrop()
                         })
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
@@ -481,14 +484,18 @@ fn preview_commands_card<S: 'static>(
             row()
                 .w_full()
                 .center_y()
-                .child(text("CONSOLE COMMANDS").font(KICKER).color(p.text_subtle))
+                .child(
+                    text(i18n::crosshair_console_commands())
+                        .font(KICKER)
+                        .color(p.text_subtle),
+                )
                 .child(spacer())
                 .child(
                     el().key("xh-copy-btn").child(
                         Button::new(if state.copied_feedback {
-                            "Copied"
+                            i18n::crosshair_copied()
                         } else {
-                            "Copy commands"
+                            i18n::crosshair_copy_commands()
                         })
                         .icon(&icons::COPY)
                         .variant(if state.copied_feedback {
@@ -597,7 +604,7 @@ fn draw_reticle_preview(
             .fill(p.sunken.alpha(0.75))
             .border(1.0, p.border)
             .child(
-                text(format!("{zoom:.0}x zoom"))
+                text(i18n::crosshair_zoom(&format!("{zoom:.0}")))
                     .font(MICRO_MONO)
                     .color(p.text_muted),
             ),
@@ -672,7 +679,7 @@ fn crosshair_color_card<S: 'static>(
     }
 
     section_box(
-        "COLOUR",
+        i18n::crosshair_section_colour(),
         p,
         col()
             .w_full()
@@ -692,15 +699,39 @@ fn crosshair_color_card<S: 'static>(
                     .child(spacer())
                     .child(swatches),
             )
-            .child(rgb_slider("Red", cfg.color.r, p, kit, write, |c, v| {
-                c.color.r = v;
-            }))
-            .child(rgb_slider("Green", cfg.color.g, p, kit, write, |c, v| {
-                c.color.g = v;
-            }))
-            .child(rgb_slider("Blue", cfg.color.b, p, kit, write, |c, v| {
-                c.color.b = v;
-            })),
+            .child(rgb_slider(
+                "Red",
+                i18n::crosshair_red(),
+                cfg.color.r,
+                p,
+                kit,
+                write,
+                |c, v| {
+                    c.color.r = v;
+                },
+            ))
+            .child(rgb_slider(
+                "Green",
+                i18n::crosshair_green(),
+                cfg.color.g,
+                p,
+                kit,
+                write,
+                |c, v| {
+                    c.color.g = v;
+                },
+            ))
+            .child(rgb_slider(
+                "Blue",
+                i18n::crosshair_blue(),
+                cfg.color.b,
+                p,
+                kit,
+                write,
+                |c, v| {
+                    c.color.b = v;
+                },
+            )),
     )
 }
 
@@ -711,14 +742,14 @@ fn crosshair_pips_card<S: 'static>(
     write: fn(&mut S) -> &mut CrosshairState,
 ) -> El {
     section_box(
-        "PIPS",
+        i18n::crosshair_section_pips(),
         p,
         col()
             .w_full()
             .gap(10.0)
             .child(float_slider(
                 "xh-length",
-                "Length",
+                i18n::crosshair_length(),
                 cfg.height,
                 SIZE_RANGE.0..=SIZE_RANGE.1,
                 0.5,
@@ -730,7 +761,7 @@ fn crosshair_pips_card<S: 'static>(
             ))
             .child(float_slider(
                 "xh-width",
-                "Thickness",
+                i18n::crosshair_thickness(),
                 cfg.width,
                 SIZE_RANGE.0..=SIZE_RANGE.1,
                 0.5,
@@ -742,7 +773,7 @@ fn crosshair_pips_card<S: 'static>(
             ))
             .child(float_slider(
                 "xh-gap",
-                "Gap",
+                i18n::crosshair_gap(),
                 cfg.gap,
                 GAP_RANGE.0..=GAP_RANGE.1,
                 1.0,
@@ -754,7 +785,7 @@ fn crosshair_pips_card<S: 'static>(
             ))
             .child(float_slider(
                 "xh-pip-op",
-                "Opacity",
+                i18n::crosshair_opacity(),
                 cfg.pip_opacity,
                 OPACITY_RANGE.0..=OPACITY_RANGE.1,
                 0.05,
@@ -772,7 +803,7 @@ fn crosshair_pips_card<S: 'static>(
                     .child(
                         el().key("xh-outline-sw").child(
                             Switch::new(cfg.pip_border)
-                                .label("Pip outline")
+                                .label(i18n::crosshair_pip_outline())
                                 .on_toggle(move |s: &mut S| {
                                     let c = write(s);
                                     c.config.pip_border = !c.config.pip_border;
@@ -784,7 +815,7 @@ fn crosshair_pips_card<S: 'static>(
                     .child(
                         el().key("xh-static-sw").child(
                             Switch::new(cfg.pip_gap_static)
-                                .label("Static gap")
+                                .label(i18n::crosshair_static_gap())
                                 .on_toggle(move |s: &mut S| {
                                     let c = write(s);
                                     c.config.pip_gap_static = !c.config.pip_gap_static;
@@ -804,14 +835,14 @@ fn crosshair_dot_card<S: 'static>(
     write: fn(&mut S) -> &mut CrosshairState,
 ) -> El {
     section_box(
-        "CENTRE DOT",
+        i18n::crosshair_section_centre_dot(),
         p,
         col()
             .w_full()
             .gap(10.0)
             .child(float_slider(
                 "xh-dot-op",
-                "Dot opacity",
+                i18n::crosshair_dot_opacity(),
                 cfg.dot_opacity,
                 OPACITY_RANGE.0..=OPACITY_RANGE.1,
                 0.05,
@@ -823,7 +854,7 @@ fn crosshair_dot_card<S: 'static>(
             ))
             .child(float_slider(
                 "xh-dot-out-op",
-                "Outline opacity",
+                i18n::crosshair_outline_opacity(),
                 cfg.dot_outline_opacity,
                 OPACITY_RANGE.0..=OPACITY_RANGE.1,
                 0.05,
@@ -849,6 +880,7 @@ fn section_box(title: &str, p: &Palette, content: El) -> El {
 }
 
 fn rgb_slider<S: 'static>(
+    key: &'static str,
     label: &'static str,
     val: u8,
     p: &Palette,
@@ -863,7 +895,7 @@ fn rgb_slider<S: 'static>(
         .child(text(label).font(type_::LABEL).color(p.text_muted).w(52.0))
         .child(
             el().grow(1.0).child(
-                Slider::new(format!("xh-rgb-{label}"), f32::from(val))
+                Slider::new(format!("xh-rgb-{key}"), f32::from(val))
                     .range(0.0..=255.0)
                     .step(1.0)
                     .width(210.0)
