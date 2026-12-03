@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.15.2" date="2026-12-03">
+      <description>
+        <p>Workspace-wide RAM, CPU, GPU, and I/O performance refactor across shiv-api, shiv-app, shiv-core, shiv-repair, vpk-parser, vpkmanager, source2-model, and shiv-rune.</p>
+      </description>
+    </release>
     <release version="0.15.1" date="2026-12-03">
       <description>
         <p>Paste-only URL detection with strict .json registry matching, always-visible scrollbars across all scrollable views, and Nix fontconfig RUNPATH fix.</p>
