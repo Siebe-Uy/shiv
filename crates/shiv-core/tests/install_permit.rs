@@ -176,14 +176,65 @@ fn shared_target_dir(core: &Path) -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
-#[test]
-fn forgotten_pak_change_does_not_compile() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let manifest = root.path().join("Cargo.toml");
-    let src = root.path().join("src");
-    std::fs::create_dir_all(&src).expect("src");
-    let core = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let target_dir = shared_target_dir(core).unwrap_or_else(|| root.path().join("target"));
+fn find_built_shiv_core_rlib() -> Option<(PathBuf, PathBuf)> {
+    let exe = std::env::current_exe().ok()?;
+    let deps_dir = exe.parent()?.to_path_buf();
+    let best = std::fs::read_dir(&deps_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return false;
+            };
+            name.starts_with("libshiv_core-") && name.ends_with(".rlib")
+        })
+        .filter_map(|entry| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, entry.path()))
+        })
+        .max_by_key(|(modified, _)| *modified)?
+        .1;
+    Some((deps_dir, best))
+}
+
+fn check_forgotten_with_rustc(lib_rs: &Path, out_dir: &Path) -> Option<std::process::Output> {
+    let (deps_dir, rlib) = find_built_shiv_core_rlib()?;
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let out_meta = out_dir.join("libforgotten_lock.rmeta");
+    let output = Command::new(rustc)
+        .args([
+            "--crate-type",
+            "lib",
+            "--edition",
+            "2024",
+            "--emit=metadata",
+            "--crate-name",
+            "forgotten_lock",
+        ])
+        .arg(lib_rs)
+        .arg("-o")
+        .arg(out_meta)
+        .arg("--extern")
+        .arg(format!("shiv_core={}", rlib.display()))
+        .arg("-L")
+        .arg(format!("dependency={}", deps_dir.display()))
+        .output()
+        .ok()?;
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if combined.contains("error[E0464]") || combined.contains("can't find crate") {
+        return None;
+    }
+    Some(output)
+}
+
+fn check_forgotten_with_cargo(root: &Path, lib_rs: &Path, core: &Path) -> std::process::Output {
+    let manifest = root.join("Cargo.toml");
+    let target_dir = shared_target_dir(core).unwrap_or_else(|| root.join("target"));
     // Forward slashes: a Windows path in a TOML basic string is one
     // invalid escape after another, and cargo takes them either way.
     let core_path = core.display().to_string().replace('\\', "/");
@@ -201,15 +252,27 @@ fn forgotten_pak_change_does_not_compile() {
         .map(|ws| ws.join("Cargo.lock"))
         .filter(|p| p.is_file())
     {
-        let _ = std::fs::copy(lock, root.path().join("Cargo.lock"));
+        let _ = std::fs::copy(lock, root.join("Cargo.lock"));
     }
-    std::fs::write(src.join("lib.rs"), FORGOTTEN).expect("lib");
-    let output = Command::new("cargo")
+    let _ = lib_rs;
+    Command::new("cargo")
         .args(["check", "--offline", "--manifest-path"])
         .arg(&manifest)
         .env("CARGO_TARGET_DIR", target_dir)
         .output()
-        .expect("cargo check");
+        .expect("cargo check")
+}
+
+#[test]
+fn forgotten_pak_change_does_not_compile() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let src = root.path().join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    let lib_rs = src.join("lib.rs");
+    std::fs::write(&lib_rs, FORGOTTEN).expect("lib");
+    let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = check_forgotten_with_rustc(&lib_rs, root.path())
+        .unwrap_or_else(|| check_forgotten_with_cargo(root.path(), &lib_rs, core));
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

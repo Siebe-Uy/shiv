@@ -56,14 +56,14 @@ native binary that opens cleanly and stays responsive. Linux and Windows.
 
 ## Why it feels fast
 
-- **~158 MB PSS / ~233 MB RSS (`~64 MB` private heap)** warm idle on Linux
+- **~158 MB PSS / ~232 MB RSS (`~67 MB` private heap)** warm idle on Linux
   with the full catalog and GPU compositor active (`0 kB` 60 s leak growth;
-  `~90–108 MB` private heap during active full-list scroll) — not gigabytes of
+  `~92–93 MB` private heap during active full-list scroll) — not gigabytes of
   Chromium tabs.
 - **GPU-accelerated UI** powered by Rune (`wgpu`) with virtualized mod
-  rows (`0` frames over 16 ms across 60 s full-catalog scroll at 120 Hz; `1.33–1.35 ms`
-  p50 / `2.73–2.76 ms` p99 CPU) and scroll-settled preview streaming (`MAX_COMPLETED = 24`).
-- **Sub-millisecond search & sort** (`0.35–0.41 ms` median frame CPU per
+  rows (`0` frames over 16 ms across 60 s full-catalog scroll at 120 Hz; `1.31–1.32 ms`
+  p50 / `2.15–2.18 ms` p99 / `8.63–8.71 ms` max CPU) and scroll-settled preview streaming (`MAX_COMPLETED = 24`).
+- **Sub-millisecond search & sort** (`0.28–0.43 ms` median frame CPU per
   keystroke over the full catalog index with zero-copy borrowed filtering).
 - **Single compact native binary** (`~43.1 MiB` stripped Linux ELF; no bundled
   Electron or web engine).

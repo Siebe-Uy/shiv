@@ -15,8 +15,8 @@ use super::worker::{
     submit_pak_slot, toggle_mod,
 };
 use super::{
-    Hooks, InstalledState, LocalInstallModal, MAX_BLURB_CHARS, ModEditModal, RestoreModal, RowItem,
-    SourceKind, UpdateFileModal,
+    Hooks, InstalledState, LocalInstallModal, ModEditModal, RestoreModal, RowItem, SourceKind,
+    UpdateFileModal,
 };
 use crate::i18n;
 use crate::icons;
@@ -253,27 +253,6 @@ fn mod_card<S: 'static>(
     let slot_controls = build_slot_controls(state, item, idx, game_running, p, kit, hooks);
     let title_row = build_title_row(item, p);
 
-    let blurb = item
-        .notes
-        .clone()
-        .filter(|n| !n.trim().is_empty())
-        .or_else(|| item.description.clone())
-        .unwrap_or_else(|| {
-            let mut parts = Vec::new();
-            if let Some(a) = &item.author {
-                parts.push(a.clone());
-            }
-            if let Some(v) = &item.version {
-                parts.push(v.clone());
-            }
-            if item.partly_enabled {
-                parts.push("Partly enabled".into());
-            }
-            parts.push(item.pak_summary.clone());
-            parts.join("  \u{b7}  ")
-        });
-    let clipped_blurb: String = blurb.chars().take(MAX_BLURB_CHARS).collect();
-
     let open_id = item.id.clone();
     let open_name = item.name.clone();
     let open_vpks = item.vpks.clone();
@@ -290,7 +269,7 @@ fn mod_card<S: 'static>(
         .cursor(Cursor::Pointer)
         .child(title_row)
         .child(
-            text(clipped_blurb)
+            text(item.display_blurb.clone())
                 .font(type_::LABEL)
                 .color(p.text_muted)
                 .w_full()

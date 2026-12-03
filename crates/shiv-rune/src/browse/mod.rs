@@ -6,7 +6,7 @@ mod list_view;
 mod worker;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -16,8 +16,9 @@ use rune::tok::{TextStyle, radius};
 use rune::{AppHandle, Cursor, El, SurfaceFit, TextEdit, col, el, icon, row};
 use rune_kit::Kit;
 use shiv_api::{CatalogIndex, DownloadFile, ModDto, ModQueryRef, NativeListing, SortKey};
+use shiv_app::describe;
 use shiv_app::runtime::release_freed_memory;
-use shiv_app::source_filter::SourceKey;
+use shiv_app::source_filter::{self, SourceKey};
 use shiv_app::thumbs::{PixelBuffer, Shape, thumb_url};
 use shiv_core::link::is_web_link;
 use shiv_core::registry::AddedSource;
@@ -32,6 +33,7 @@ use crate::ui_kit::{self, Tone};
 
 pub(crate) const ROW_HEIGHT: f32 = 116.0;
 pub(super) const SCROLL_SETTLE_MS: u64 = 140;
+pub(super) const BROWSE_BLURB_MAX_CHARS: usize = 200;
 
 pub(super) const CARD_TITLE: TextStyle = TextStyle::new(14.0, 650.0);
 pub(super) const DETAIL_TITLE: TextStyle = TextStyle::new(20.0, 700.0);
@@ -145,13 +147,43 @@ pub(crate) struct SourceSpan {
     pub(crate) range: std::ops::Range<usize>,
 }
 
-/// Shared catalog + custom-source backing vector and prebuilt index, built on a worker thread.
+/// Precomputed per-mod display metadata so catalog scroll frames never parse markup or rewrite URLs.
 #[derive(Clone, Debug, Default)]
+pub(crate) struct RowMeta {
+    pub(crate) blurb: Option<Box<str>>,
+    pub(crate) thumb_url: Option<Box<str>>,
+}
+
+/// Cached quick-category pill descriptor rebuilt when active sources change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuickCategoryPill {
+    pub(crate) key: Box<str>,
+    pub(crate) label: Option<Box<str>>,
+    pub(crate) filter: CategoryFilter,
+}
+
+/// Shared catalog + custom-source backing vector and prebuilt index, built on a worker thread.
+#[derive(Clone, Debug)]
 pub(crate) struct CatalogBundle {
     pub(crate) mods: Arc<Vec<ModDto>>,
+    pub(crate) row_meta: Arc<[RowMeta]>,
+    pub(crate) id_to_index: Arc<HashMap<Box<str>, usize>>,
     pub(crate) catalog_len: usize,
     pub(crate) source_spans: Vec<SourceSpan>,
     pub(crate) index: CatalogIndex,
+}
+
+impl Default for CatalogBundle {
+    fn default() -> Self {
+        Self {
+            mods: Arc::new(Vec::new()),
+            row_meta: Arc::from([]),
+            id_to_index: Arc::new(HashMap::new()),
+            catalog_len: 0,
+            source_spans: Vec::new(),
+            index: CatalogIndex::default(),
+        }
+    }
 }
 
 impl CatalogBundle {
@@ -186,17 +218,102 @@ pub(crate) fn build_catalog_bundle(
             range: start..end,
         });
     }
-    for m in &mut catalog {
+    let mut row_meta = Vec::with_capacity(catalog.len());
+    let mut id_to_index: HashMap<Box<str>, usize> = HashMap::with_capacity(catalog.len());
+    for (idx, m) in catalog.iter_mut().enumerate() {
         m.shrink_to_fit();
+        row_meta.push(RowMeta {
+            blurb: m
+                .description
+                .as_deref()
+                .and_then(|d| describe::compact_blurb(d, BROWSE_BLURB_MAX_CHARS))
+                .map(String::into_boxed_str),
+            thumb_url: thumb_url(m).map(String::into_boxed_str),
+        });
+        id_to_index.entry(m.id.as_str().into()).or_insert(idx);
     }
     catalog.shrink_to_fit();
     let index = CatalogIndex::build(&catalog);
     CatalogBundle {
         mods: Arc::new(catalog),
+        row_meta: Arc::from(row_meta),
+        id_to_index: Arc::new(id_to_index),
         catalog_len,
         source_spans,
         index,
     }
+}
+
+pub(super) fn build_quick_category_pills(
+    categories: &[(String, usize)],
+    audio_count: usize,
+) -> Vec<QuickCategoryPill> {
+    let mut out = vec![QuickCategoryPill {
+        key: "cat-All".into(),
+        label: None,
+        filter: CategoryFilter::All,
+    }];
+    let find_cat = |target: &str| {
+        categories
+            .iter()
+            .find(|(c, _)| c.eq_ignore_ascii_case(target))
+            .map(|(c, _)| c.clone())
+    };
+    let mut quick_names: Vec<String> = Vec::new();
+    for target in PRIORITY_CATEGORIES {
+        if quick_names.len() >= 4 {
+            break;
+        }
+        if let Some(canon) = find_cat(target) {
+            quick_names.push(canon);
+        }
+    }
+    if quick_names.len() < 4 {
+        for (cat, _) in categories {
+            if quick_names.len() >= 4 {
+                break;
+            }
+            if audio_count > 0 && is_audio_category_name(cat) {
+                continue;
+            }
+            if !quick_names.iter().any(|q| q.eq_ignore_ascii_case(cat)) {
+                quick_names.push(cat.clone());
+            }
+        }
+    }
+
+    let mut sounds_inserted = false;
+    for cat in &quick_names {
+        if !cat.eq_ignore_ascii_case("Skins") && audio_count > 0 && !sounds_inserted {
+            out.push(QuickCategoryPill {
+                key: "cat-Sounds".into(),
+                label: Some("Sounds".into()),
+                filter: CategoryFilter::Sounds,
+            });
+            sounds_inserted = true;
+        }
+        out.push(QuickCategoryPill {
+            key: format!("cat-{cat}").into_boxed_str(),
+            label: Some(cat.as_str().into()),
+            filter: CategoryFilter::Category(cat.clone()),
+        });
+        if cat.eq_ignore_ascii_case("Skins") && audio_count > 0 && !sounds_inserted {
+            out.push(QuickCategoryPill {
+                key: "cat-Sounds".into(),
+                label: Some("Sounds".into()),
+                filter: CategoryFilter::Sounds,
+            });
+            sounds_inserted = true;
+        }
+    }
+    if audio_count > 0 && !sounds_inserted {
+        out.push(QuickCategoryPill {
+            key: "cat-Sounds".into(),
+            label: Some("Sounds".into()),
+            filter: CategoryFilter::Sounds,
+        });
+    }
+    out
 }
 
 /// Complete Browse & Mod Detail state.
@@ -207,6 +324,9 @@ pub(crate) struct BrowseState {
     pub(crate) unavailable_reasons: BTreeMap<String, String>,
     pub(crate) active_source: SourceKey,
     pub(crate) gamebanana_enabled: bool,
+    pub(crate) cached_source_options: source_filter::Options,
+    pub(crate) cached_source_total: usize,
+    pub(crate) cached_quick_categories: Vec<QuickCategoryPill>,
     pub(crate) filtered: Vec<usize>,
     pub(crate) list_version: u64,
     pub(crate) search: TextEdit,
@@ -247,6 +367,9 @@ impl BrowseState {
             unavailable_reasons: BTreeMap::new(),
             active_source: SourceKey::All,
             gamebanana_enabled: true,
+            cached_source_options: source_filter::Options::new(0, &[], &SourceKey::All, true),
+            cached_source_total: 0,
+            cached_quick_categories: build_quick_category_pills(&[], 0),
             filtered: Vec::new(),
             list_version: 0,
             search: TextEdit::new(""),
@@ -350,7 +473,32 @@ impl BrowseState {
             }
             CategoryFilter::All | CategoryFilter::Sounds | CategoryFilter::Category(_) => {}
         }
+        self.rebuild_cached_header_bars();
         self.apply_filter();
+    }
+
+    fn rebuild_cached_header_bars(&mut self) {
+        let counts: Vec<(AddedSource, usize)> = self
+            .bundle
+            .source_spans
+            .iter()
+            .filter(|span| span.source.enabled)
+            .map(|span| (span.source.clone(), span.range.len()))
+            .collect();
+        let shown_catalog = if self.gamebanana_enabled {
+            self.bundle.catalog_len
+        } else {
+            0
+        };
+        self.cached_source_total = shown_catalog + counts.iter().map(|(_, n)| n).sum::<usize>();
+        self.cached_source_options = source_filter::Options::new(
+            self.bundle.catalog_len,
+            &counts,
+            &self.active_source,
+            self.gamebanana_enabled,
+        );
+        self.cached_quick_categories =
+            build_quick_category_pills(&self.categories, self.audio_count);
     }
 
     pub(crate) fn apply_loaded_bundle(
@@ -470,9 +618,11 @@ impl BrowseState {
         self.show_nsfw = on;
         if !on {
             let mods = &self.bundle.mods;
+            let meta = &self.bundle.row_meta;
             self.thumb_pixels.ensure_obscured_matching(|url| {
                 mods.iter()
-                    .any(|m| m.is_nsfw && thumb_url(m).as_deref() == Some(url))
+                    .zip(meta.iter())
+                    .any(|(m, rm)| m.is_nsfw && rm.thumb_url.as_deref() == Some(url))
             });
             self.gallery_pixels.ensure_obscured_matching(|url| {
                 mods.iter()
@@ -517,7 +667,18 @@ impl BrowseState {
     }
 
     pub(crate) fn find_mod(&self, id: &str) -> Option<&ModDto> {
-        self.bundle.mods.iter().find(|m| m.id == id)
+        self.bundle
+            .id_to_index
+            .get(id)
+            .and_then(|&idx| self.bundle.mods.get(idx))
+    }
+
+    pub(crate) fn find_thumb_url(&self, id: &str) -> Option<&str> {
+        self.bundle
+            .id_to_index
+            .get(id)
+            .and_then(|&idx| self.bundle.row_meta.get(idx))
+            .and_then(|rm| rm.thumb_url.as_deref())
     }
 
     pub(crate) fn mods_arc(&self) -> Arc<Vec<ModDto>> {
@@ -526,6 +687,7 @@ impl BrowseState {
 
     pub(crate) fn open_catalog_detail(&mut self, id: &str) {
         self.selected_id = Some(id.to_owned());
+        let fallback_thumb = self.find_thumb_url(id).map(ToOwned::to_owned);
         let Some(m) = self.find_mod(id).cloned() else {
             return;
         };
@@ -539,7 +701,7 @@ impl BrowseState {
             }
         }
         if gallery.is_empty()
-            && let Some(tu) = thumb_url(&m)
+            && let Some(tu) = fallback_thumb
         {
             gallery.push(tu);
         }
@@ -558,8 +720,12 @@ impl BrowseState {
             }
         };
         let installed_id = self.installed_ids.contains(&m.id).then(|| m.id.clone());
-        self.detail_tabs
-            .open_mod(target, installed_id, DetailTab::Description);
+        self.detail_tabs.open_mod(
+            target,
+            installed_id,
+            m.description.as_deref(),
+            DetailTab::Description,
+        );
         self.detail = Some(DetailSession {
             name: m.name,
             gallery,
@@ -579,6 +745,7 @@ impl BrowseState {
         self.detail_tabs.open_mod(
             TabTarget::Local { vpks },
             Some(synthetic_id),
+            None,
             DetailTab::PakContents,
         );
         self.detail = Some(DetailSession {
@@ -636,13 +803,13 @@ impl BrowseState {
         game_running: bool,
         hooks: Hooks<S>,
     ) -> El {
-        let Some(mod_dto) = self
-            .filtered
-            .get(row_idx)
-            .and_then(|&idx| self.bundle.mods.get(idx))
-        else {
+        let Some(&idx) = self.filtered.get(row_idx) else {
             return el().h(ROW_HEIGHT);
         };
+        let Some(mod_dto) = self.bundle.mods.get(idx) else {
+            return el().h(ROW_HEIGHT);
+        };
+        let meta = self.bundle.row_meta.get(idx);
         let id = mod_dto.id.clone();
         let obscure = mod_dto.is_nsfw && !self.show_nsfw;
         let write = hooks.write;
@@ -653,11 +820,11 @@ impl BrowseState {
             .clip_rounded(radius::SM)
             .fill(p.sunken)
             .border(1.0, p.border);
-        if let Some(url) = thumb_url(mod_dto) {
-            if let Some(px) = self.thumb_pixels.get_display(&url, obscure) {
+        if let Some(url) = meta.and_then(|m| m.thumb_url.as_deref()) {
+            if let Some(px) = self.thumb_pixels.get_display(url, obscure) {
                 thumb = thumb.pixels_fit(px, SurfaceFit::Fill);
             } else if self.is_scroll_settled() {
-                self.thumbs.request_with_blur(&url, obscure);
+                self.thumbs.request_with_blur(url, obscure);
             } else {
                 self.deferred_thumb_fetch.store(true, Ordering::Relaxed);
             }
@@ -680,7 +847,11 @@ impl BrowseState {
             .hover_border(p.border_strong)
             .press_scale(0.996)
             .child(thumb)
-            .child(list_view::row_details(mod_dto, p))
+            .child(list_view::row_details(
+                mod_dto,
+                meta.and_then(|m| m.blurb.as_deref()),
+                p,
+            ))
             .child(list_view::row_stats(mod_dto, p))
             .child(install_ctrl)
             .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(p.text_subtle))
@@ -923,5 +1094,44 @@ mod tests {
 
         state.last_scroll_ms.store(u64::MAX, Ordering::Relaxed);
         assert!(state.is_scroll_settled());
+    }
+
+    #[test]
+    fn bundle_precomputes_row_meta_index_and_cached_headers() {
+        let bundle = build_catalog_bundle(
+            vec![
+                ModDto {
+                    id: "dup".into(),
+                    remote_id: "1".into(),
+                    name: "First".into(),
+                    description: Some("<p>First <b>blurb</b></p><script>x()</script>".into()),
+                    thumbnail_url: Some("https://cdn.example.invalid/thumb.png".into()),
+                    category: Some("Skins".into()),
+                    ..ModDto::default()
+                },
+                ModDto {
+                    id: "dup".into(),
+                    remote_id: "2".into(),
+                    name: "Second".into(),
+                    category: Some("HUD".into()),
+                    ..ModDto::default()
+                },
+            ],
+            Vec::new(),
+        );
+        let mut state = BrowseState::new();
+        state.apply_loaded_bundle(bundle, Vec::new());
+
+        assert_eq!(
+            state.find_mod("dup").map(|m| m.name.as_str()),
+            Some("First")
+        );
+        assert_eq!(
+            state.bundle.row_meta[0].blurb.as_deref(),
+            Some("First blurb")
+        );
+        assert!(state.bundle.row_meta[0].thumb_url.is_some());
+        assert_eq!(state.cached_source_total, 2);
+        assert!(!state.cached_quick_categories.is_empty());
     }
 }

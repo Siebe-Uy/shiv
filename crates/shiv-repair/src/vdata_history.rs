@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
+#[cfg(not(test))]
+use std::sync::{Mutex, PoisonError, Weak};
 use vpkmanager::source2::kv3::{Seg as Kv3Seg, Value as Kv3Value};
 
 const MAGIC: &[u8; 8] = b"DMMVDH03";
@@ -204,6 +206,17 @@ impl VdataHistoryIndex {
     /// The history shipped with Shiv. It is decoded on first use and freed
     /// once the last holder drops it, so it costs no memory between checks;
     /// hold one across a batch of checks to decode it once.
+    #[cfg(test)]
+    #[must_use]
+    pub fn embedded() -> Arc<Self> {
+        static INDEX: std::sync::OnceLock<Arc<VdataHistoryIndex>> = std::sync::OnceLock::new();
+        Arc::clone(INDEX.get_or_init(|| Arc::new(decode_embedded_vdata_history())))
+    }
+
+    /// The history shipped with Shiv. It is decoded on first use and freed
+    /// once the last holder drops it, so it costs no memory between checks;
+    /// hold one across a batch of checks to decode it once.
+    #[cfg(not(test))]
     #[must_use]
     pub fn embedded() -> Arc<Self> {
         static INDEX: Mutex<Weak<VdataHistoryIndex>> = Mutex::new(Weak::new());

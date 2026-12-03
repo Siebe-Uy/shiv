@@ -8,10 +8,10 @@ use rune::tok::{radius, type_};
 use rune::{AppHandle, Cursor, El, ScrollSpec, TextEdit, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use shiv_api::{
-    ChangelogEntry, Comment, Comments, GameBananaClient, ModDto, ModFile, NativeListing,
+    ChangelogEntry, Comment, Comments, GameBananaClient, ModFile, NativeListing,
     NativeSourceClient, Page,
 };
-use shiv_app::describe::to_plain_text;
+use shiv_app::describe::{to_plain_text, to_plain_text_limited};
 use shiv_app::format::{fmt_count, fmt_size};
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
@@ -69,6 +69,7 @@ pub(crate) struct DetailTabsState {
     pub(crate) active: DetailTab,
     pub(crate) target: Option<TabTarget>,
     pub(crate) installed_id: Option<String>,
+    pub(crate) description_plain: Option<String>,
     pub(crate) files_status: TabStatus,
     pub(crate) files: Vec<ModFile>,
     pub(crate) changes_status: TabStatus,
@@ -93,6 +94,7 @@ impl DetailTabsState {
             active: DetailTab::Description,
             target: None,
             installed_id: None,
+            description_plain: None,
             files_status: TabStatus::Idle,
             files: Vec::new(),
             changes_status: TabStatus::Idle,
@@ -115,12 +117,14 @@ impl DetailTabsState {
         &mut self,
         target: TabTarget,
         installed_id: Option<String>,
+        description: Option<&str>,
         initial_tab: DetailTab,
     ) {
         self.generation = self.generation.wrapping_add(1);
         self.active = initial_tab;
         self.target = Some(target);
         self.installed_id = installed_id;
+        self.description_plain = description.map(to_plain_text).filter(|s| !s.is_empty());
         self.files_status = TabStatus::Idle;
         self.files.clear();
         self.changes_status = TabStatus::Idle;
@@ -140,6 +144,7 @@ impl DetailTabsState {
     pub(crate) fn close(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.target = None;
+        self.description_plain = None;
         self.files.clear();
         self.changes.clear();
         self.comments.clear();
@@ -282,7 +287,15 @@ fn fetch_changelog_tab<S: 'static>(
     st.changes_status = TabStatus::Loading;
     spawn_worker(
         "shiv-rune-tab-changelog",
-        move || fetch_changelog_blocking(&client, target, page),
+        move || {
+            let mut pg = fetch_changelog_blocking(&client, target, page)?;
+            for ch in &mut pg.items {
+                if !ch.text.is_empty() {
+                    ch.text = to_plain_text_limited(&ch.text, MAX_BODY);
+                }
+            }
+            Ok::<Page<ChangelogEntry>, String>(pg)
+        },
         move |res| {
             handle.update(move |app, _| {
                 let t = lens(app);
@@ -324,9 +337,17 @@ fn fetch_comments_tab<S: 'static>(
     spawn_worker(
         "shiv-rune-tab-comments",
         move || {
-            client
+            let mut comments = client
                 .comments(&remote_id, audio, page)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            if let Comments::Page(pg) = &mut comments {
+                for c in &mut pg.items {
+                    if !c.text.is_empty() {
+                        c.text = to_plain_text_limited(&c.text, MAX_BODY);
+                    }
+                }
+            }
+            Ok::<Comments, String>(comments)
         },
         move |res| {
             handle.update(move |app, _| {
@@ -425,10 +446,8 @@ pub(crate) fn fetch_tab<S: 'static>(
 }
 
 /// Renders the tab strip and the active tab body inside Mod Detail.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn tabs_panel<S: 'static>(
     tabs: &DetailTabsState,
-    mod_dto: Option<&ModDto>,
     p: &Palette,
     kit: &Kit,
     read_tabs: fn(&S) -> &DetailTabsState,
@@ -467,7 +486,7 @@ pub(crate) fn tabs_panel<S: 'static>(
     }
 
     let body = match tabs.active {
-        DetailTab::Description => description_body(mod_dto, p),
+        DetailTab::Description => description_body(tabs, p),
         DetailTab::Files => files_body(tabs, p, kit, write_tabs, handle_of),
         DetailTab::Changelog => changelog_body(tabs, p, kit, write_tabs, handle_of),
         DetailTab::Comments => comments_body(tabs, p, kit, write_tabs, handle_of),
@@ -488,12 +507,11 @@ pub(crate) fn tabs_panel<S: 'static>(
         .child(body)
 }
 
-fn description_body(mod_dto: Option<&ModDto>, p: &Palette) -> El {
-    let body = mod_dto
-        .and_then(|m| m.description.as_deref())
-        .map(to_plain_text)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| i18n::no_description().to_owned());
+fn description_body(tabs: &DetailTabsState, p: &Palette) -> El {
+    let body = tabs
+        .description_plain
+        .as_deref()
+        .unwrap_or_else(|| i18n::no_description());
 
     col()
         .w_full()
@@ -517,9 +535,13 @@ fn description_body(mod_dto: Option<&ModDto>, p: &Palette) -> El {
                     stick_bottom: false,
                 })
                 .child(
-                    el().w_full()
-                        .pr(10.0)
-                        .child(text(body).font(type_::BODY).color(p.text).w_full().wrap()),
+                    el().w_full().pr(10.0).child(
+                        text(body.to_owned())
+                            .font(type_::BODY)
+                            .color(p.text)
+                            .w_full()
+                            .wrap(),
+                    ),
                 ),
         )
 }
@@ -616,16 +638,9 @@ fn changelog_body<S: 'static>(
                     .wrap(),
             );
         }
-        let plain = to_plain_text(&ch.text);
-        if !plain.is_empty() {
-            let clipped = if plain.chars().count() > MAX_BODY {
-                let s: String = plain.chars().take(MAX_BODY).collect();
-                format!("{s}...")
-            } else {
-                plain
-            };
+        if !ch.text.is_empty() {
             items = items.child(
-                text(clipped)
+                text(ch.text.clone())
                     .font(type_::LABEL)
                     .color(p.text)
                     .w_full()
@@ -706,13 +721,6 @@ fn comments_body<S: 'static>(
     }
     let mut list = col().w_full().gap(10.0).pr(8.0);
     for (idx, c) in tabs.comments.iter().enumerate() {
-        let plain = to_plain_text(&c.text);
-        let clipped = if plain.chars().count() > MAX_BODY {
-            let s: String = plain.chars().take(MAX_BODY).collect();
-            format!("{s}...")
-        } else {
-            plain
-        };
         list = list.child(
             col()
                 .key(format!("cmt-{idx}"))
@@ -740,7 +748,7 @@ fn comments_body<S: 'static>(
                         ),
                 )
                 .child(
-                    text(clipped)
+                    text(c.text.clone())
                         .font(type_::LABEL)
                         .color(p.text)
                         .w_full()

@@ -35,27 +35,74 @@ const BBCODE: [&str; 17] = [
     "right", "spoiler", "code", "font",
 ];
 
+/// `BBCode` tags that end the current line in multi-line output.
+const BBCODE_LINE_BREAK: [&str; 6] = ["list", "quote", "center", "left", "right", "code"];
+
+fn contains_ascii_ci(list: &[&str], needle: &str) -> bool {
+    list.iter().any(|entry| needle.eq_ignore_ascii_case(entry))
+}
+
+fn find_ascii_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    let first = *n.first()?;
+    if h.len() < n.len() {
+        return None;
+    }
+    let first_upper = first.to_ascii_uppercase();
+    let mut i = 0;
+    let limit = h.len() - n.len();
+    while i <= limit {
+        let b = h[i];
+        if (b == first || b == first_upper) && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Plain text for a description: never contains markup, at most
 /// [`MAX_CHARS`] characters (plus an ellipsis when cut).
 #[must_use]
 pub fn to_plain_text(raw: &str) -> String {
-    let lower = raw.to_ascii_lowercase();
+    parse_plain(raw, MAX_CHARS, false)
+}
+
+/// Plain text bounded to at most `max_chars` characters (plus an ellipsis when cut).
+#[must_use]
+pub fn to_plain_text_limited(raw: &str, max_chars: usize) -> String {
+    parse_plain(raw, max_chars, false)
+}
+
+/// Single-line whitespace-collapsed blurb capped at `max_chars` visible characters,
+/// returning `None` when the markup carries no visible text.
+#[must_use]
+pub fn compact_blurb(raw: &str, max_chars: usize) -> Option<String> {
+    let text = parse_plain(raw, max_chars, true);
+    (!text.is_empty()).then_some(text)
+}
+
+fn parse_plain(raw: &str, max_chars: usize, single_line: bool) -> String {
+    if raw.is_empty() || max_chars == 0 {
+        return String::new();
+    }
     let html = looks_like_html(raw);
-    let mut out = Out::default();
+    let mut out = Out::new(max_chars, single_line);
     let mut i = 0;
-    while i < raw.len() && out.chars <= MAX_CHARS {
+    while i < raw.len() && out.chars <= max_chars {
         let rest = &raw[i..];
         let Some(c) = rest.chars().next() else { break };
         match c {
             '<' => {
-                if let Some(next) = html_tag(raw, &lower, i, &mut out) {
+                if let Some(next) = html_tag(raw, i, &mut out) {
                     i = next;
                     continue;
                 }
                 out.push('<');
             }
             '[' => {
-                if let Some(next) = bbcode_tag(raw, &lower, i, &mut out) {
+                if let Some(next) = bbcode_tag(raw, i, &mut out) {
                     i = next;
                     continue;
                 }
@@ -88,14 +135,25 @@ fn looks_like_html(raw: &str) -> bool {
     })
 }
 
-#[derive(Default)]
 struct Out {
     s: String,
     chars: usize,
+    max_chars: usize,
     pending_space: bool,
+    single_line: bool,
 }
 
 impl Out {
+    fn new(max_chars: usize, single_line: bool) -> Self {
+        Self {
+            s: String::with_capacity(max_chars.min(256)),
+            chars: 0,
+            max_chars,
+            pending_space: false,
+            single_line,
+        }
+    }
+
     fn trailing_newlines(&self) -> usize {
         self.s.bytes().rev().take_while(|b| *b == b'\n').count()
     }
@@ -114,7 +172,7 @@ impl Out {
 
     fn text_char(&mut self, c: char, html: bool) {
         match c {
-            '\n' if !html => self.line_break(),
+            '\n' if !html && !self.single_line => self.line_break(),
             ' ' | '\t' | '\n' | '\r' | '\u{a0}' | '\u{2007}' | '\u{202f}' => {
                 self.pending_space = true;
             }
@@ -125,6 +183,10 @@ impl Out {
 
     /// `<br>`: one more newline, at most a blank line in a row.
     fn line_break(&mut self) {
+        if self.single_line {
+            self.pending_space = true;
+            return;
+        }
         self.pending_space = false;
         if !self.s.is_empty() && self.trailing_newlines() < 2 {
             self.s.push('\n');
@@ -134,6 +196,10 @@ impl Out {
 
     /// End the line unless it already ended.
     fn end_line(&mut self) {
+        if self.single_line {
+            self.pending_space = true;
+            return;
+        }
         if self.trailing_newlines() == 0 {
             self.line_break();
         }
@@ -142,6 +208,10 @@ impl Out {
 
     /// A blank line before what follows.
     fn paragraph(&mut self) {
+        if self.single_line {
+            self.pending_space = true;
+            return;
+        }
         while !self.s.is_empty() && self.trailing_newlines() < 2 {
             self.line_break();
         }
@@ -149,7 +219,11 @@ impl Out {
     }
 
     fn bullet(&mut self) {
-        self.end_line();
+        if self.single_line {
+            self.pending_space = true;
+        } else {
+            self.end_line();
+        }
         self.push('\u{2022}');
         self.pending_space = true;
     }
@@ -157,17 +231,22 @@ impl Out {
     fn finish(mut self) -> String {
         let end = self.s.trim_end().len();
         self.s.truncate(end);
-        if self.chars <= MAX_CHARS {
+        if self.chars <= self.max_chars {
             return self.s;
         }
         let cut = self
             .s
             .char_indices()
-            .nth(MAX_CHARS)
+            .nth(self.max_chars)
             .map_or(self.s.len(), |(i, _)| i);
         let head = &self.s[..cut];
+        let window = if self.single_line {
+            (self.max_chars / 3).clamp(16, 200)
+        } else {
+            200
+        };
         let head = match head.rfind(char::is_whitespace) {
-            Some(ws) if cut - ws < 200 => &head[..ws],
+            Some(ws) if ws > 0 && cut - ws < window => &head[..ws],
             _ => head,
         };
         format!("{}\u{2026}", head.trim_end())
@@ -176,8 +255,8 @@ impl Out {
 
 /// Handle an HTML tag, comment or declaration at `i` (a `<`). Returns the
 /// index after it, or `None` when the `<` is plain text (`a < b`).
-fn html_tag(raw: &str, lower: &str, i: usize, out: &mut Out) -> Option<usize> {
-    let rest = &lower[i..];
+fn html_tag(raw: &str, i: usize, out: &mut Out) -> Option<usize> {
+    let rest = &raw[i..];
     if rest.starts_with("<!--") {
         return Some(rest.find("-->").map_or(raw.len(), |e| i + e + 3));
     }
@@ -202,21 +281,34 @@ fn html_tag(raw: &str, lower: &str, i: usize, out: &mut Out) -> Option<usize> {
         .take_while(|c| c.is_ascii_alphanumeric())
         .count();
     let name = &rest[name_at..name_at + name_len];
-    if !closing && SKIP_CONTENT.contains(&name) {
-        let close = format!("</{name}");
-        return Some(match lower[end..].find(&close) {
-            Some(at) => tag_end(&lower[end + at..]).map_or(raw.len(), |e| end + at + e),
+    if !closing && contains_ascii_ci(&SKIP_CONTENT, name) {
+        let mut close_buf = [0u8; 16];
+        close_buf[0] = b'<';
+        close_buf[1] = b'/';
+        for (dst, src) in close_buf[2..].iter_mut().zip(name.bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let close_len = 2 + name.len().min(close_buf.len() - 2);
+        let close = std::str::from_utf8(&close_buf[..close_len]).unwrap_or("");
+        return Some(match find_ascii_ci(&raw[end..], close) {
+            Some(at) => tag_end(&raw[end + at..]).map_or(raw.len(), |e| end + at + e),
             None => raw.len(),
         });
     }
-    match name {
-        "br" => out.line_break(),
-        "li" if !closing => out.bullet(),
-        "li" => out.end_line(),
-        n if PARAGRAPH.contains(&n) => out.paragraph(),
-        n if LINE_BREAK.contains(&n) => out.end_line(),
-        "td" | "th" if closing => out.pending_space = true,
-        _ => {}
+    if name.eq_ignore_ascii_case("br") {
+        out.line_break();
+    } else if name.eq_ignore_ascii_case("li") {
+        if closing {
+            out.end_line();
+        } else {
+            out.bullet();
+        }
+    } else if contains_ascii_ci(&PARAGRAPH, name) {
+        out.paragraph();
+    } else if contains_ascii_ci(&LINE_BREAK, name) {
+        out.end_line();
+    } else if closing && (name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th")) {
+        out.pending_space = true;
     }
     Some(end)
 }
@@ -271,8 +363,8 @@ fn tag_end(tag: &str) -> Option<usize> {
 /// Handle a known `BBCode` tag at `i` (a `[`). `[img]...[/img]` drops its URL.
 /// Every search is bounded or consumes what it scanned, so the whole
 /// conversion stays linear however many `[` the text has.
-fn bbcode_tag(raw: &str, lower: &str, i: usize, out: &mut Out) -> Option<usize> {
-    let rest = &lower[i..];
+fn bbcode_tag(raw: &str, i: usize, out: &mut Out) -> Option<usize> {
+    let rest = &raw[i..];
     let b = rest.as_bytes();
     let window = &b[..b.len().min(BB_WINDOW)];
     let (name, closing, end) = if let Some(close) = window.iter().position(|c| *c == b']') {
@@ -283,7 +375,7 @@ fn bbcode_tag(raw: &str, lower: &str, i: usize, out: &mut Out) -> Option<usize> 
             None => (false, inner),
         };
         let name = inner.split('=').next().unwrap_or(inner);
-        if !BBCODE.contains(&name) || (closing && inner.contains('=')) {
+        if !contains_ascii_ci(&BBCODE, name) || (closing && inner.contains('=')) {
             return None;
         }
         (name, closing, i + close + 1)
@@ -296,7 +388,7 @@ fn bbcode_tag(raw: &str, lower: &str, i: usize, out: &mut Out) -> Option<usize> 
             .take_while(|c| c.is_ascii_alphabetic())
             .count();
         let name = &rest[1..=name_len];
-        if !BBCODE.contains(&name) || b.get(1 + name_len) != Some(&b'=') {
+        if !contains_ascii_ci(&BBCODE, name) || b.get(1 + name_len) != Some(&b'=') {
             return None;
         }
         let value = &b[2 + name_len..];
@@ -310,17 +402,13 @@ fn bbcode_tag(raw: &str, lower: &str, i: usize, out: &mut Out) -> Option<usize> 
         let closed = usize::from(value.get(stop) == Some(&b']'));
         (name, false, i + 2 + name_len + stop + closed)
     };
-    match name {
-        "img" if !closing => {
-            return Some(
-                lower[end..]
-                    .find("[/img]")
-                    .map_or(raw.len(), |at| end + at + 6),
-            );
-        }
-        "*" => out.bullet(),
-        "list" | "quote" | "center" | "left" | "right" | "code" => out.end_line(),
-        _ => {}
+    if name.eq_ignore_ascii_case("img") && !closing {
+        return Some(find_ascii_ci(&raw[end..], "[/img]").map_or(raw.len(), |at| end + at + 6));
+    }
+    if name == "*" {
+        out.bullet();
+    } else if contains_ascii_ci(&BBCODE_LINE_BREAK, name) {
+        out.end_line();
     }
     Some(end)
 }
@@ -605,5 +693,30 @@ mod tests {
         let raw = "<div><table><tr><td>a</td><td>b</td></tr></table></div><input type=checkbox><code>c</code><unclosed";
         let text = to_plain_text(raw);
         assert_eq!(text, "a b\nc");
+    }
+
+    #[test]
+    fn compact_blurb_collapses_whitespace_and_stops_early() {
+        assert_eq!(
+            compact_blurb(
+                "<h1>Title</h1><p>First line.</p><ul><li>One</li><li>Two</li></ul><SCRIPT>bad()</SCRIPT>",
+                200
+            )
+            .as_deref(),
+            Some("Title First line. \u{2022} One \u{2022} Two")
+        );
+        assert_eq!(compact_blurb("<img src=x.png>   <br> ", 200), None);
+        let huge = format!(
+            "<p>Hello world from Deadlock</p>{}",
+            "<p>tail </p>".repeat(50_000)
+        );
+        let clipped = compact_blurb(&huge, 24).expect("non-empty");
+        assert!(clipped.ends_with('\u{2026}'));
+        assert!(clipped.chars().count() <= 25);
+        assert!(clipped.starts_with("Hello world"));
+
+        let limited = to_plain_text_limited("Line one<br>Line two<br>Line three", 12);
+        assert_eq!(limited, "Line one\u{2026}");
+        assert_eq!(to_plain_text_limited("anything", 0), "");
     }
 }

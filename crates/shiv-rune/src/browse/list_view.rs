@@ -7,15 +7,12 @@ use rune::tok::{radius, type_};
 use rune::{Cursor, El, GrowthSpec, ScrollPos, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, SegmentedControl, Switch};
 use shiv_api::{ModDto, SortKey};
-use shiv_app::describe;
-use shiv_app::format::fmt_count;
-use shiv_app::source_filter::{self, SourceKey};
-use shiv_core::registry::AddedSource;
+use shiv_app::format::{fmt_count, fmt_count_with_suffix};
+use shiv_app::source_filter::SourceKey;
 
 use super::worker::start_install;
 use super::{
-    BrowseState, CARD_TITLE, CategoryFilter, Hooks, LoadStatus, METRIC, PRIORITY_CATEGORIES,
-    ROW_HEIGHT, SORTS, is_audio_category_name,
+    BrowseState, CARD_TITLE, CategoryFilter, Hooks, LoadStatus, METRIC, ROW_HEIGHT, SORTS,
 };
 use crate::i18n;
 use crate::icons;
@@ -88,18 +85,7 @@ pub(super) fn install_control<S: 'static>(
         .child(btn.build(kit))
 }
 
-fn compact_blurb(raw: Option<&str>) -> Option<String> {
-    let text = raw?;
-    let plain = describe::to_plain_text(text);
-    let collapsed: String = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        None
-    } else {
-        Some(collapsed)
-    }
-}
-
-pub(super) fn row_details(mod_dto: &ModDto, p: &Palette) -> El {
+pub(super) fn row_details(mod_dto: &ModDto, blurb: Option<&str>, p: &Palette) -> El {
     let author = mod_dto
         .author
         .as_deref()
@@ -144,9 +130,9 @@ pub(super) fn row_details(mod_dto: &ModDto, p: &Palette) -> El {
                 .w_full()
                 .truncate(),
         );
-    if let Some(blurb) = compact_blurb(mod_dto.description.as_deref()) {
+    if let Some(blurb) = blurb {
         stack = stack.child(
-            text(blurb)
+            text(blurb.to_owned())
                 .font(type_::LABEL)
                 .color(p.text_subtle)
                 .w_full()
@@ -167,10 +153,9 @@ pub(super) fn row_stats(mod_dto: &ModDto, p: &Palette) -> El {
                 .center_y()
                 .child(icon(&icons::DOWNLOAD, 13.0).color(p.accent))
                 .child(
-                    text(format!(
-                        "{} {}",
-                        fmt_count(mod_dto.download_count),
-                        i18n::downloads_label()
+                    text(fmt_count_with_suffix(
+                        mod_dto.download_count,
+                        i18n::downloads_label(),
                     ))
                     .font(METRIC)
                     .color(p.text)
@@ -185,15 +170,11 @@ pub(super) fn row_stats(mod_dto: &ModDto, p: &Palette) -> El {
                 .center_y()
                 .child(icon(&icons::HEART, 13.0).color(p.ok))
                 .child(
-                    text(format!(
-                        "{} {}",
-                        fmt_count(mod_dto.likes),
-                        i18n::likes_label()
-                    ))
-                    .font(MICRO_MONO)
-                    .color(p.text_subtle)
-                    .shrink()
-                    .truncate(),
+                    text(fmt_count_with_suffix(mod_dto.likes, i18n::likes_label()))
+                        .font(MICRO_MONO)
+                        .color(p.text_subtle)
+                        .shrink()
+                        .truncate(),
                 ),
         )
 }
@@ -416,25 +397,8 @@ fn source_row<S: 'static>(
     select_source: fn(&mut S, SourceKey),
     write: fn(&mut S) -> &mut BrowseState,
 ) -> El {
-    let counts: Vec<(AddedSource, usize)> = state
-        .bundle
-        .source_spans
-        .iter()
-        .filter(|span| span.source.enabled)
-        .map(|span| (span.source.clone(), span.range.len()))
-        .collect();
-    let opts = source_filter::Options::new(
-        state.bundle.catalog_len,
-        &counts,
-        &state.active_source,
-        state.gamebanana_enabled,
-    );
-    let shown_catalog = if state.gamebanana_enabled {
-        state.bundle.catalog_len
-    } else {
-        0
-    };
-    let total = shown_catalog + counts.iter().map(|(_, n)| n).sum::<usize>();
+    let total = state.cached_source_total;
+    let opts = &state.cached_source_options;
 
     let mut r = row()
         .key("source-row")
@@ -442,22 +406,23 @@ fn source_row<S: 'static>(
         .gap(6.0)
         .center_y()
         .child(icon(&icons::DATABASE, 13.0).color(p.text_subtle));
-    for (i, (key, fallback_label)) in opts.keys.into_iter().zip(opts.labels).enumerate() {
-        let active = state.active_source == key;
-        let label = match &key {
+    for (i, (key, fallback_label)) in opts.keys.iter().zip(opts.labels.iter()).enumerate() {
+        let active = state.active_source == *key;
+        let label = match key {
             SourceKey::All => format!("{} ({})", i18n::source_all(), fmt_count(total as u64)),
             SourceKey::Catalog => format!(
                 "{} ({})",
                 i18n::source_gamebanana(),
                 fmt_count(state.bundle.catalog_len as u64)
             ),
-            SourceKey::Added { .. } => fallback_label,
+            SourceKey::Added { .. } => fallback_label.clone(),
         };
-        let key_tag = match &key {
+        let key_tag = match key {
             SourceKey::All => "src-all".to_owned(),
             SourceKey::Catalog => "src-catalog".to_owned(),
             SourceKey::Added { source_id, .. } => format!("src-{i}-{source_id}"),
         };
+        let key_cl = key.clone();
         r = r.child(
             el().key(key_tag)
                 .h(26.0)
@@ -474,7 +439,7 @@ fn source_row<S: 'static>(
                     p.text_muted
                 }))
                 .on_press_tx(move |s: &mut S, tx| {
-                    select_source(s, key.clone());
+                    select_source(s, key_cl.clone());
                     tx.scroll_to_y("browse-scroll", 0.0);
                 }),
         );
@@ -491,76 +456,6 @@ fn source_row<S: 'static>(
                 .build(kit),
         ),
     )
-}
-
-fn quick_category_pills(state: &BrowseState) -> Vec<(String, String, CategoryFilter)> {
-    let mut out = vec![(
-        "All".to_owned(),
-        i18n::all_categories().to_owned(),
-        CategoryFilter::All,
-    )];
-    let find_cat = |target: &str| {
-        state
-            .categories
-            .iter()
-            .find(|(c, _)| c.eq_ignore_ascii_case(target))
-            .map(|(c, _)| c.clone())
-    };
-    let mut quick_names: Vec<String> = Vec::new();
-    for target in PRIORITY_CATEGORIES {
-        if quick_names.len() >= 4 {
-            break;
-        }
-        if let Some(canon) = find_cat(target) {
-            quick_names.push(canon);
-        }
-    }
-    if quick_names.len() < 4 {
-        for (cat, _) in &state.categories {
-            if quick_names.len() >= 4 {
-                break;
-            }
-            if state.audio_count > 0 && is_audio_category_name(cat) {
-                continue;
-            }
-            if !quick_names.iter().any(|q| q.eq_ignore_ascii_case(cat)) {
-                quick_names.push(cat.clone());
-            }
-        }
-    }
-
-    let mut sounds_inserted = false;
-    for cat in &quick_names {
-        if !cat.eq_ignore_ascii_case("Skins") && state.audio_count > 0 && !sounds_inserted {
-            out.push((
-                "Sounds".to_owned(),
-                "Sounds".to_owned(),
-                CategoryFilter::Sounds,
-            ));
-            sounds_inserted = true;
-        }
-        out.push((
-            cat.clone(),
-            cat.clone(),
-            CategoryFilter::Category(cat.clone()),
-        ));
-        if cat.eq_ignore_ascii_case("Skins") && state.audio_count > 0 && !sounds_inserted {
-            out.push((
-                "Sounds".to_owned(),
-                "Sounds".to_owned(),
-                CategoryFilter::Sounds,
-            ));
-            sounds_inserted = true;
-        }
-    }
-    if state.audio_count > 0 && !sounds_inserted {
-        out.push((
-            "Sounds".to_owned(),
-            "Sounds".to_owned(),
-            CategoryFilter::Sounds,
-        ));
-    }
-    out
 }
 
 fn category_pill_el<S: 'static>(
@@ -599,16 +494,20 @@ fn category_row<S: 'static>(
     kit: &Kit,
     write: fn(&mut S) -> &mut BrowseState,
 ) -> El {
-    let pills = quick_category_pills(state);
     let mut r = row().key("cat-row").gap(6.0).center_y();
     let mut active_in_quick = false;
-    for (suffix, label, filter) in pills {
-        let active = state.category == filter;
+    for pill in &state.cached_quick_categories {
+        let active = state.category == pill.filter;
         active_in_quick |= active;
+        let label = pill
+            .label
+            .as_deref()
+            .unwrap_or_else(|| i18n::all_categories())
+            .to_owned();
         r = r.child(category_pill_el(
-            format!("cat-{suffix}"),
+            pill.key.as_ref().to_owned(),
             label,
-            filter,
+            pill.filter.clone(),
             active,
             p,
             write,

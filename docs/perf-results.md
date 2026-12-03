@@ -2,20 +2,21 @@
 
 Current reference baselines on **lea** (NixOS, Linux 7.3.0-rc6-cachyos, 8 cores, 60 GiB RAM, Wayland on Hyprland). Older baselines (including `v0.13.0` pre-refactor Rune and the prior Slint `v0.12.0` software-renderer baseline), experiments, and hardware probes live in [docs/perf-history.md](perf-history.md).
 
-## Latest hardware baseline — lea, 2026-12-03 (`shiv-rune` post-refactor + Rune `dev` `763a7ba7`)
+## Latest hardware baseline — lea, 2026-12-03 (`shiv-rune` hot-path + build/CI pass, Rune `dev` `763a7ba7`)
 
-Binary: local release build `target/release/shiv` (`45,201,528` bytes / `~43.11 MiB` stripped Linux ELF with `lto = true`, `opt-level = 3`, `codegen-units = 1`, `strip = true`; `perf-diag` feature off by default; `AppImage` is built on release CI, last shipped at `20.70 MB` in `v0.9.1` under Slint). Probes ran under `nix develop` with isolated `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` / `XDG_DATA_HOME` on Hyprland `wayland-1`.
+Binary: local release build `target/release/shiv` (`45,205,240` bytes / `~43.11 MiB` stripped Linux ELF, `24,452,374` bytes gzipped with `lto = true`, `opt-level = 3`, `codegen-units = 1`, `strip = true`; `.text` = `29,289,474 B`, `.rodata` = `11,153,516 B`; `perf-diag` feature off by default; `AppImage` is built on release CI, last shipped at `20.70 MB` in `v0.9.1` under Slint). Probes ran under `nix develop` with isolated `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` / `XDG_DATA_HOME` on Hyprland `wayland-1`.
 
-| Dimension | Measured | Before (`v0.13.0`) → After Delta | Reference / Gate |
+| Dimension | Measured | Before (`main` `910e3de`) → After Delta | Reference / Gate |
 |---|---|---|---|
-| Warm idle (16 s) | **232.5 MB** `VmRSS` / **158.0 MB** `Pss` / **63.8 MB** `RssAnon` (`VmHWM 238.8 MB`) | `VmRSS` **-30.7 MB** (-11.7 %), `Pss` **-43.4 MB** (-21.5 %), `RssAnon` **-27.7 MB** (-30.3 %), `VmHWM` **-135.1 MB** (-36.1 %), startup CPU ticks **101 → 66** (-35 %) | Rune GPU tracks `Pss` + `RssAnon`; NVIDIA Vulkan pool shrink (`49e88231`) |
-| Cold idle (16 s) | **280.3 MB** `VmRSS` / **203.6 MB** `Pss` / **88.8 MB** `RssAnon` (`VmHWM 295.8 MB`) | `VmRSS` **-26.9 MB**, `Pss` **-39.7 MB** (-16.3 %), `RssAnon` **-24.3 MB** (-21.5 %), ticks **161 → 142** | Rune GPU tracks `Pss` + `RssAnon` |
-| Idle RSS after 60 s more | **232.5 MB** (`232,544 kB`) warm / **280.3 MB** (`280,280 kB`) cold (**0 kB growth**, `0.0 %`) | Stays **0 kB** growth | leak gate: ±10 % |
-| Idle threads & CPU over 60 s | `Threads` **14 → 13** warm & cold (`task_pool_keep_threads(0)` retires idle worker once after 10 s); **+1** retirement tick (`66 → 67` warm, `142 → 143` cold) | Pool idle threads retired cleanly | bounded idle thread exit |
-| Mid-scroll RSS (50 s in 60 s scroll) | Run 2: `VmRSS` **277.7 MB** / `VmHWM` **277.7 MB** / `Pss` **201.4 MB** / `RssAnon` **90.3 MB** (Run 1: `VmRSS 318.2 MB` / `Pss 239.8 MB` / `RssAnon 108.4 MB`) | `VmRSS` **-122.2 to -162.7 MB**, `VmHWM` **-124.7 to -165.2 MB**, `Pss` **-137.0 to -175.4 MB**, `RssAnon` **-146.3 to -164.4 MB** (-57 to -65 %) | Bounded scroll decode queue + deferred off-screen fetch + zero-clone `Arc<Vec<ModDto>>` + `Pixels::from_rgba` |
-| 60 s full-list scroll (120 Hz) | Run 1 (`7,181` frames): `cpu_total` p50 **1.33 ms**, p95 `2.16 ms`, p99 **2.73 ms**, max **13.91 ms**, **`over_16ms=0`** (`encode` p50 **110 µs**, `over_16ms=0`). Run 2 (`7,186` frames): `cpu_total` p50 **1.35 ms**, p95 `2.17 ms`, p99 **2.76 ms**, max **13.58 ms**, **`over_16ms=0`** (`encode` p50 **111 µs**, `over_16ms=0`) | Run 1 `over_16ms` **4 → 0**, max frame **61.72 ms → 13.58–13.91 ms** (-77 to -78 %), `encode` p50 **189 µs → 110–111 µs**, p99 **3.43 ms → 2.73–2.76 ms** | `< 16 ms` budget; 0 frames over budget |
-| Search keystroke → list rebuilt | **0.49–0.84 ms** per `SHIV_SEARCH_REFRESH` (`hazeskinmod`, 3 runs, 33 keystrokes; Run 1 `486–843 µs`, Run 2 `508–800 µs`, Run 3 `530–791 µs`); **`over_16ms=0`** (`cpu_total` p50 **345–412 µs**, p99/max **6.57–7.05 ms**) | Borrowed `CatalogIndex::query_ref` eliminates per-keystroke String clones; max frame steady at `6.57–7.05 ms` | `< 16 ms` per keystroke (>35× median margin) |
-| Stripped Linux ELF binary | **43.11 MiB** (`45,201,528` B) | `+1,370,240` B (`+3.1 %`) vs `43,831,288` B | `< 25 MB` AppImage CI |
+| Warm idle (16 s) | **232.4 MB** `VmRSS` (`232,384 kB`) / **157.9 MB** `Pss` (`157,924 kB`) / **67.0 MB** `RssAnon` (`VmHWM 235.5 MB`) | `VmHWM` **-3.3 MB**, startup CPU ticks **66 → 31** (**-53 %**), `bin_pss` `29,380 kB` | Precomputed blurbs/thumbs + $O(1)$ lookup + cached header filters |
+| Cold idle (16 s) | **272.4 MB** `VmRSS` (`272,436 kB`) / **195.9 MB** `Pss` (`195,886 kB`) / **84.6 MB** `RssAnon` (`VmHWM 279.3 MB`) | `VmRSS` **-7.9 MB**, `Pss` **-7.7 MB**, `RssAnon` **-4.2 MB**, `VmHWM` **-16.5 MB**, ticks **142 → 89** (**-37 %**) | Zero-alloc ASCII HTML/BBCode blurb parser |
+| Idle RSS after 60 s more | **232.4 MB** (`232,384 kB`) warm / **272.4 MB** (`272,436 kB`) cold (**0 kB growth**, `0.0 %`) | Stays **0 kB** growth | leak gate: ±10 % |
+| Idle threads & CPU over 60 s | `Threads` **14 → 13** warm & cold; **+1** retirement tick (`31 → 32` warm, `89 → 90` cold) | Pool idle threads retired cleanly | bounded idle thread exit |
+| Mid-scroll RSS (50 s in 60 s scroll) | Run 1: `VmRSS` **279.2 MB** / `VmHWM` **279.2 MB** / `Pss` **202.9 MB** / `RssAnon` **92.2 MB**; Run 2: `VmRSS` **280.2 MB** / `VmHWM` **280.2 MB** / `Pss` **203.9 MB** / `RssAnon` **93.3 MB** | Eliminated Run 1 `318.2 MB` spike (`-39.0 MB` `VmRSS`, `-36.9 MB` `Pss`) | Precomputed `RowMeta` (`Arc<[RowMeta]>`) eliminates per-frame HTML parse & URL clones |
+| 60 s full-list scroll (120 Hz) | Run 1 (`7,174` frames): `cpu_total` p50 **1.32 ms**, p95 **1.91 ms**, p99 **2.18 ms**, max **8.63 ms**, **`over_16ms=0`** (`encode` p50 **111 µs**). Run 2 (`7,182` frames): `cpu_total` p50 **1.31 ms**, p95 **1.90 ms**, p99 **2.15 ms**, max **8.71 ms**, **`over_16ms=0`** (`encode` p50 **109 µs**) | Max frame **13.58–13.91 ms → 8.63–8.71 ms** (**-37 %**), p99 **2.73–2.76 ms → 2.15–2.18 ms** (**-21 %**), p95 **2.16–2.17 ms → 1.90–1.91 ms** (**-12 %**) | `< 16 ms` budget; 0 frames over budget |
+| Search keystroke → list rebuilt | **0.37–1.00 ms** per `SHIV_SEARCH_REFRESH` (`hazeskinmod`, 3 runs, 33 keystrokes); **`over_16ms=0`** (`cpu_total` p50 **279–432 µs**, p99/max **5.95–6.56 ms**) | Max frame **6.57–7.05 ms → 5.95–6.56 ms** (`over_16ms=0`) | `< 16 ms` per keystroke (>35× median margin) |
+| Stripped Linux ELF binary | **43.11 MiB** (`45,205,240` B ELF; `24,452,374` B gzipped) | `+3,712 B` (`+0.01 %`) ELF; `-2,074 B` gzipped | `< 25 MB` AppImage CI |
+| Workspace tests & dev profile | `cargo test --locked --workspace` **8.07 s** warm; `shiv-repair` **29.61 s → 1.15 s** (`0.93 s` test exec); `install_permit` **0.09 s** (`0.02 s` test exec, no nested `target/install-permit-check` rebuild) | **~25.7× faster** `shiv-repair` tests; eliminates 393 MB/28.6 s cold `install_permit` rebuild on CI | Dev deps `debug = false`, first-party `line-tables-only`; direct `rustc` metadata proof |
 
 ### Notes on driver & GPU baseline observations
 
@@ -25,9 +26,9 @@ Binary: local release build `target/release/shiv` (`45,201,528` bytes / `~43.11 
 
 ## Criterion & allocation gates — lea, 2026-12-03
 
-- `alloc_ceilings`: 3/3 passed (`install_local_with`, `interchange`, `set_pak/25`); `interchange_import_peak`: 1/1 passed.
-- `reorder` Criterion: `move_mod/{25,50,99}` = `193.74 µs / 385.52 µs / 758.00 µs`; `set_pak/{25,50,99}` = `227.53 µs / 447.33 µs / 892.25 µs`; `group/{100,500,1000}` = `187.05 µs / 985.25 µs / 1.9255 ms`.
-- `catalog` Criterion: `catalog/list_mods/10000` = `22.052 ms` (`337.25 MiB/s`); `query/query_indices_search/10000` = `636.17 µs`; `query/query_indices_sort_name/10000` = `2.5264 ms`; `query/catalog_index_search_nonascii/10000` = `595.96 µs`; `query/catalog_index_sort_name/10000` = `10.242 µs` (all within Criterion noise threshold).
+- `alloc_ceilings`: 3/3 passed (`0.21 s`: `install_local_with`, `interchange`, `set_pak/25`); `interchange_import_peak`: 1/1 passed (`0.83 s`).
+- `reorder` Criterion (vs `before-final` on `main` `910e3de`): `move_mod/{25,50,99}` = `179.30 µs (-3.64 %) / 354.88 µs (-2.27 %) / 702.40 µs (-2.49 %)`; `set_pak/{25,50,99}` = `213.71 µs (-1.55 %) / 422.84 µs (-1.17 %) / 842.43 µs (-1.49 %)`; `group/{100,500,1000}` = `181.69 µs / 945.11 µs / 1.9108 ms` (within noise).
+- `catalog` Criterion: `catalog/list_mods/10000` = `22.189 ms` (`335.16 MiB/s`); `query/query_indices_search/10000` = `639.82 µs`; `query/query_indices_sort_name/10000` = `2.5107 ms`; `query/catalog_index_search_nonascii/10000` = `596.23 µs`; `query/catalog_index_sort_name/10000` = `10.274 µs` (all within ±2 % noise).
 
 ## CI regression policy
 

@@ -3,15 +3,30 @@
 /// Format `n` with ASCII comma thousands separators (`1234567` -> `1,234,567`).
 #[must_use]
 pub fn fmt_count(n: u64) -> String {
+    let mut out = String::new();
+    push_fmt_count(&mut out, n);
+    out
+}
+
+/// Format `n` followed by a single space and `suffix` in one allocation.
+#[must_use]
+pub fn fmt_count_with_suffix(n: u64, suffix: &str) -> String {
+    let mut out = String::with_capacity(12 + suffix.len());
+    push_fmt_count(&mut out, n);
+    out.push(' ');
+    out.push_str(suffix);
+    out
+}
+
+fn push_fmt_count(out: &mut String, n: u64) {
     let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    out.reserve(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
     }
-    out
 }
 
 /// Format `bytes` in decimal megabytes with one fractional digit.
@@ -43,6 +58,10 @@ mod tests {
         assert_eq!(fmt_count(0), "0");
         assert_eq!(fmt_count(999), "999");
         assert_eq!(fmt_count(1_234_567), "1,234,567");
+        assert_eq!(
+            fmt_count_with_suffix(1_234_567, "downloads"),
+            "1,234,567 downloads"
+        );
         assert_eq!(fmt_mb(1_500_000), "1.5 MB");
         assert_eq!(fmt_size(None), "Size unknown");
         assert_eq!(fmt_size(Some(0)), "Size unknown");

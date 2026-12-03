@@ -41,21 +41,18 @@ pub(crate) enum SourceKind {
 pub(crate) struct RowItem {
     pub(crate) id: String,
     pub(crate) name: String,
-    pub(crate) author: Option<String>,
     pub(crate) version: Option<String>,
     pub(crate) notes: Option<String>,
-    pub(crate) description: Option<String>,
+    pub(crate) display_blurb: String,
     pub(crate) thumb_url: Option<String>,
     pub(crate) nsfw: bool,
     pub(crate) enabled: bool,
-    pub(crate) partly_enabled: bool,
     pub(crate) source_kind: SourceKind,
     pub(crate) source_label: String,
     pub(crate) drift: Drift,
     pub(crate) unverified: bool,
     pub(crate) can_restore: bool,
     pub(crate) managed: bool,
-    pub(crate) pak_summary: String,
     pub(crate) vpks: Vec<(PathBuf, bool)>,
     pub(crate) has_update: bool,
     pub(crate) update_label: Option<String>,
@@ -217,21 +214,18 @@ impl InstalledState {
             RowItem {
                 id: "complock-hud".into(),
                 name: "HUD++".into(),
-                author: Some("HoppCX & jcStani".into()),
                 version: Some("6860".into()),
                 notes: Some("Cumulative damage variant".into()),
-                description: None,
+                display_blurb: "Cumulative damage variant".into(),
                 thumb_url: None,
                 nsfw: false,
                 enabled: true,
-                partly_enabled: false,
                 source_kind: SourceKind::CompLock,
                 source_label: "CompLock".into(),
                 drift: Drift::Pristine,
                 unverified: false,
                 can_restore: false,
                 managed: true,
-                pak_summary: "pak01".into(),
                 vpks: Vec::new(),
                 has_update: false,
                 update_label: None,
@@ -239,21 +233,18 @@ impl InstalledState {
             RowItem {
                 id: "mod-0".into(),
                 name: "Haze Crimson Coat".into(),
-                author: Some("creator_0".into()),
                 version: Some("2026-11-28".into()),
                 notes: None,
-                description: Some("High-contrast crimson trenchcoat texture overhaul for Haze calibrated for clarity.".into()),
+                display_blurb: "High-contrast crimson trenchcoat texture overhaul for Haze calibrated for clarity.".into(),
                 thumb_url: None,
                 nsfw: false,
                 enabled: true,
-                partly_enabled: false,
                 source_kind: SourceKind::GameBanana,
                 source_label: "GameBanana".into(),
                 drift: Drift::UpdateAvailable,
                 unverified: false,
                 can_restore: true,
                 managed: true,
-                pak_summary: "pak08".into(),
                 vpks: Vec::new(),
                 has_update: true,
                 update_label: Some("2026-12-01".into()),
@@ -261,21 +252,18 @@ impl InstalledState {
             RowItem {
                 id: "local-custom".into(),
                 name: "Custom Menu Music".into(),
-                author: None,
                 version: None,
                 notes: Some("Installed from local archive".into()),
-                description: None,
+                display_blurb: "Installed from local archive".into(),
                 thumb_url: None,
                 nsfw: false,
                 enabled: false,
-                partly_enabled: false,
                 source_kind: SourceKind::Manual,
                 source_label: "Manual".into(),
                 drift: Drift::Pristine,
                 unverified: false,
                 can_restore: false,
                 managed: true,
-                pak_summary: "pak09".into(),
                 vpks: Vec::new(),
                 has_update: false,
                 update_label: None,
@@ -318,6 +306,52 @@ impl<S: 'static> Copy for Hooks<S> {}
 
 pub(crate) use view::{overlay_view, view};
 pub(crate) use worker::{enqueue_dropped_files, reload};
+
+fn format_display_blurb(
+    m: &InstalledMod,
+    cat_match: Option<&ModDto>,
+    notes: Option<&str>,
+    version: Option<&str>,
+) -> String {
+    let raw = notes
+        .filter(|n| !n.trim().is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            cat_match
+                .and_then(|c| c.description.as_deref())
+                .and_then(|d| describe::compact_blurb(d, MAX_BLURB_CHARS))
+        })
+        .unwrap_or_else(|| {
+            let pak_nums: Vec<String> = m
+                .vpks
+                .iter()
+                .filter_map(|v| v.pak.map(|n| format!("pak{n:02}")))
+                .collect();
+            let pak_summary = if pak_nums.is_empty() {
+                format!("{} file(s)", m.vpks.len())
+            } else {
+                pak_nums.join(", ")
+            };
+            let enabled_cnt = m.vpks.iter().filter(|v| v.enabled).count();
+            let partly_enabled = enabled_cnt > 0 && enabled_cnt < m.vpks.len();
+            let mut parts: Vec<&str> = Vec::new();
+            if let Some(a) = cat_match.and_then(|c| c.author.as_deref()) {
+                parts.push(a);
+            }
+            if let Some(v) = version {
+                parts.push(v);
+            }
+            if partly_enabled {
+                parts.push("Partly enabled");
+            }
+            parts.push(&pak_summary);
+            parts.join("  \u{b7}  ")
+        });
+    match raw.char_indices().nth(MAX_BLURB_CHARS) {
+        Some((cut, _)) => raw[..cut].to_owned(),
+        None => raw,
+    }
+}
 
 pub(super) fn build_row_item(
     m: &InstalledMod,
@@ -374,33 +408,17 @@ pub(super) fn build_row_item(
     );
     let (has_update, update_label) =
         compute_update_info(sc, cat_match, Some(&published), drift_state);
-    let description = cat_match
-        .and_then(|c| c.description.as_deref())
-        .map(describe::to_plain_text)
-        .map(|plain| plain.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|s| !s.is_empty());
-    let pak_nums: Vec<String> = m
-        .vpks
-        .iter()
-        .filter_map(|v| v.pak.map(|n| format!("pak{n:02}")))
-        .collect();
-    let pak_summary = if pak_nums.is_empty() {
-        format!("{} file(s)", m.vpks.len())
-    } else {
-        pak_nums.join(", ")
-    };
-
-    let enabled_cnt = m.vpks.iter().filter(|v| v.enabled).count();
-    let partly_enabled = enabled_cnt > 0 && enabled_cnt < m.vpks.len();
     let can_restore = sc.is_some() && latest_backup(addons_dir, &id).is_some();
+    let version = sc.and_then(|s| s.version_label.clone().or_else(|| s.version.clone()));
+    let notes = sc.and_then(|s| s.notes.clone());
+    let display_blurb = format_display_blurb(m, cat_match, notes.as_deref(), version.as_deref());
 
     RowItem {
         id,
         name,
-        author: cat_match.and_then(|c| c.author.clone()),
-        version: sc.and_then(|s| s.version_label.clone().or_else(|| s.version.clone())),
-        notes: sc.and_then(|s| s.notes.clone()),
-        description,
+        version,
+        notes,
+        display_blurb,
         thumb_url: sc
             .and_then(|s| s.thumbnail_url.clone())
             .or_else(|| cat_match.and_then(|c| c.thumbnail_url.clone())),
@@ -409,14 +427,12 @@ pub(super) fn build_row_item(
             .or_else(|| cat_match.map(|c| c.is_nsfw))
             .unwrap_or(false),
         enabled: m.is_enabled(),
-        partly_enabled,
         source_kind,
         source_label,
         drift: drift_state,
         unverified: sc.is_some_and(|s| s.unverified == Some(true)),
         can_restore,
         managed: sc.is_some(),
-        pak_summary,
         vpks: m.vpks.iter().map(|v| (v.file.clone(), v.enabled)).collect(),
         has_update,
         update_label,

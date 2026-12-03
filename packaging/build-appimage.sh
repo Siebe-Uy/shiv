@@ -12,7 +12,7 @@ version="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/shiv-rune/Carg
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-cargo build --release -p shiv-rune --manifest-path "$root/Cargo.toml"
+cargo build --release --locked -p shiv-rune --manifest-path "$root/Cargo.toml"
 
 rsvg-convert -w 256 -h 256 "$root/style/svg/shiv-icon.svg" -o "$work/shiv.png"
 
