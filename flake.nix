@@ -85,7 +85,7 @@
           [
             wayland
             libxkbcommon
-            fontconfig
+            fontconfig.lib
             vulkan-loader
             zstd
             dbus.lib
@@ -158,13 +158,14 @@
               $out/share/icons/hicolor/128x128/apps/io.github.Siebe_Uy.shiv.png
           '';
 
-          # winit and rfd dlopen libwayland-client, libxkbcommon and libdbus-1
-          # at runtime, so nothing links them at build time and the automatic
-          # RPATH skips them. The binary cannot run without them, so the
-          # paths go in by hand.
+          # winit, rune-text, and rfd dlopen libwayland-client, libxkbcommon,
+          # libfontconfig, libvulkan, and libdbus-1 at runtime, so nothing links
+          # them via DT_NEEDED and automatic RPATH skips them. Use makeLibraryPath
+          # (which resolves .lib outputs such as fontconfig.lib) and fail closed
+          # if any directory is missing or libfontconfig.so.1 is absent.
           postFixup = ''
             rpaths="${
-              pkgs.lib.makeSearchPath "lib" [
+              pkgs.lib.makeLibraryPath [
                 pkgs.wayland
                 pkgs.libxkbcommon
                 pkgs.fontconfig
@@ -172,6 +173,15 @@
                 pkgs.dbus.lib
               ]
             }"
+            found_fontconfig=0
+            IFS=: read -ra dirs <<< "$rpaths"
+            for d in "''${dirs[@]}"; do
+              test -d "$d" || { echo "missing RUNPATH dir: $d" >&2; exit 1; }
+              if [ -e "$d/libfontconfig.so.1" ]; then
+                found_fontconfig=1
+              fi
+            done
+            test "$found_fontconfig" -eq 1 || { echo "libfontconfig.so.1 missing from RUNPATH: $rpaths" >&2; exit 1; }
             existing="$(patchelf --print-rpath $out/bin/shiv)"
             patchelf --set-rpath "$existing:$rpaths" $out/bin/shiv
           '';
