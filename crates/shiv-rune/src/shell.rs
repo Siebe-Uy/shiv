@@ -18,9 +18,9 @@ use crate::settings;
 use crate::theme::{Palette, SystemThemeCtx, resolve_cached};
 use crate::updater::{UpdateStatus, UpdaterState};
 use crate::{
-    Screen, State, activity, activity_hooks, browse_hooks, complock, conflict, conflict_hooks,
-    crosshair, crosshair_hooks, installed_hooks, launch, launch_hooks, perf_hooks, profiles,
-    profiles_hooks, repair, repair_hooks,
+    Screen, State, activity, activity_hooks, browse_hooks, complock, complock_hooks, conflict,
+    conflict_hooks, crosshair, crosshair_hooks, installed_hooks, launch, launch_hooks, perf_hooks,
+    profiles, profiles_hooks, repair, repair_hooks,
 };
 
 const BRAND_TITLE: TextStyle = TextStyle::new(19.0, 800.0).tracking(1.6);
@@ -61,7 +61,7 @@ fn active_screen_content(
             s.launch.running,
             p,
             kit,
-            |st| &mut st.complock,
+            complock_hooks(),
             perf_hooks(),
         ),
         Screen::Performance => performance::view(&s.perf, s.launch.running, p, kit, perf_hooks()),

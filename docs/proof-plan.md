@@ -103,14 +103,19 @@ in `docs/perf-results.md` before a release tag.
   `crates/shiv-api/tests/{client,native}.rs` and `crates/shiv-app/src/thumbs.rs` pin
   exact request counts and refuse cross-origin redirects and HTTPS->HTTP
   downgrades.
-- **CompLock artifacts are pinned, size-capped, SHA-256 verified, and model-gated.**
-  Proof: `release_asset_text` enforces `ASSET_ORIGINS` on every hop plus
-  `MAX_META_BYTES` (16 KiB) / `MAX_PACK_BYTES` (2 MiB) caps (`release_asset_text_and_pinned_text_enforce_origins_redirects_and_size_caps`
-  in `shiv-api`); `complock::load_pack` checks `meta.json` `schema`/`model`
-  before fetching `pack-data.json` (while `complock-watch` publishes
-  `SHA256SUMS`), verifies verbatim `source_sha256`, typed-parses options, checks
-  `app_min <= PACK_APP_VERSION`, and leaves the disk cache untouched when
-  refused or waiting (`live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy`,
+- **CompLock live fetch & artifacts are pinned, size-capped, SHA-256 verified, and model-gated.**
+  Proof: `complock_page_text` and `release_asset_text` enforce `COMPLOCK_SITE_ORIGIN`
+  (`https://deadlockconfig.com`) and `ASSET_ORIGINS` on every hop plus
+  `MAX_SITE_HTML_BYTES` (4 MiB), `MAX_META_BYTES` (16 KiB), and `MAX_PACK_BYTES`
+  (2 MiB) caps (`complock_page_text_and_pinned_text_enforce_origins_and_size_caps`
+  and `release_asset_text_and_pinned_text_enforce_origins_redirects_and_size_caps`
+  in `shiv-api`); `complock::load_pack` fetches directly from `deadlockconfig.com/`
+  first (event-driven 5-minute refresh on startup, screen entry, and focus with
+  a 30 s failure backoff via `PackStore`), falls back to `complock-data` (`meta.json`
+  `schema`/`model` gated with no-downgrade guard against newer cached site data
+  and `source_sha256` verification, while `complock-watch` publishes `SHA256SUMS`),
+  checks `app_min <= PACK_APP_VERSION` (`PACK_APP_VERSION = 3`), and leaves the
+  disk cache untouched when refused or waiting (`live_pack_data_prefers_site_then_artifact_then_cache_then_baked`,
   `app_min_above_the_pack_app_version_asks_for_an_update`,
   `newer_model_or_schema_refuses_without_clobbering_cache`,
   `malformed_or_oversized_artifacts_are_refused_without_touching_cache` in

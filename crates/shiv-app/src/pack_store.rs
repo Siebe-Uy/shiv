@@ -7,13 +7,15 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use shiv_core::complock;
 
 use crate::runtime::spawn_worker;
 
-/// Fetches an artifact text file (`meta.json` or `pack-data.json`) by URL.
+const FAILURE_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Fetches an artifact text file (`deadlockconfig.com/`, `meta.json`, or `pack-data.json`) by URL.
 pub type PackFetch = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 /// Shared CompLock pack and release state read by UI controllers.
@@ -23,7 +25,9 @@ pub struct PackStore {
     fetch: Option<PackFetch>,
     cache_dir: Option<PathBuf>,
     fetched_at: Mutex<Option<Instant>>,
+    attempted_at: Mutex<Option<Instant>>,
     busy: AtomicBool,
+    last_offline: AtomicBool,
 }
 
 impl PackStore {
@@ -56,7 +60,9 @@ impl PackStore {
             fetch: Some(fetch),
             cache_dir,
             fetched_at: Mutex::new(None),
+            attempted_at: Mutex::new(None),
             busy: AtomicBool::new(false),
+            last_offline: AtomicBool::new(false),
         }
     }
 
@@ -77,7 +83,9 @@ impl PackStore {
             fetch: None,
             cache_dir: None,
             fetched_at: Mutex::new(None),
+            attempted_at: Mutex::new(None),
             busy: AtomicBool::new(false),
+            last_offline: AtomicBool::new(false),
         }
     }
 
@@ -98,10 +106,16 @@ impl PackStore {
     }
 
     /// Whether a background artifact fetch is currently in flight.
-    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Acquire)
+    }
+
+    /// Whether the most recent live check could not reach `deadlockconfig.com`
+    /// or the fallback release artifact.
+    #[must_use]
+    pub fn is_offline(&self) -> bool {
+        self.last_offline.load(Ordering::Acquire)
     }
 
     /// Latest known published Shiv release tag (e.g. `v0.7.0`), if checked.
@@ -129,14 +143,22 @@ impl PackStore {
         pack_needs_update(pack, latest.as_deref())
     }
 
-    /// Refresh from the published artifact if [`complock::PACK_REFRESH`] has
-    /// elapsed since the last live check, invoking `on_updated` on completion.
+    /// Refresh from the live site / fallback artifact if [`complock::PACK_REFRESH`]
+    /// has elapsed since the last live check (and any recent failure backoff has
+    /// expired), invoking `on_updated` on completion.
     pub fn refresh_if_due(store: &Arc<Self>, on_updated: impl FnOnce() + Send + 'static) {
+        let now = Instant::now();
         let last = *store
             .fetched_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if complock::pack_refresh_due(last, Instant::now()) {
+        let attempted = *store
+            .attempted_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if complock::pack_refresh_due(last, now)
+            && attempted.is_none_or(|t| now.saturating_duration_since(t) >= FAILURE_BACKOFF)
+        {
             Self::refresh(store, on_updated);
         }
     }
@@ -156,15 +178,21 @@ impl PackStore {
             "shiv-complock-pack",
             move || complock::load_pack(|url| fetch(url), cache.as_deref()),
             move |result| {
+                let now = Instant::now();
+                *store_done
+                    .attempted_at
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(now);
                 if let Ok(load) = result {
-                    if load.origin() == complock::PackOrigin::Live
+                    let reached = load.origin() == complock::PackOrigin::Live
                         || load.waiting()
-                        || load.too_old()
-                    {
+                        || load.too_old();
+                    store_done.last_offline.store(!reached, Ordering::Release);
+                    if reached {
                         *store_done
                             .fetched_at
                             .lock()
-                            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+                            .unwrap_or_else(PoisonError::into_inner) = Some(now);
                     }
                     *store_done
                         .pack
@@ -173,6 +201,7 @@ impl PackStore {
                     store_done.busy.store(false, Ordering::Release);
                     on_updated();
                 } else {
+                    store_done.last_offline.store(true, Ordering::Release);
                     store_done.busy.store(false, Ordering::Release);
                 }
             },
@@ -189,10 +218,15 @@ pub fn pack_needs_update(pack: &complock::PackLoad, latest_release: Option<&str>
     pack.needs_update(|min| latest_release.is_some_and(|tag| shiv_api::tag_is_at_least(tag, min)))
 }
 
-/// Fetch a CompLock artifact file with a per-file size cap (invoked only
-/// from [`PackStore::refresh`] worker threads).
+/// Fetches CompLock's live site page or fallback release artifact with origin
+/// pinning and explicit byte caps (called only inside [`PackStore::refresh`]
+/// worker threads).
 #[cfg(not(any(test, feature = "test-support")))]
 fn fetch_artifact(url: &str, user_agent: &str) -> Result<String, String> {
+    if url == complock::SITE_URL {
+        let cap = u64::try_from(complock::MAX_SITE_HTML_BYTES).unwrap_or(u64::MAX);
+        return shiv_api::complock_page_text(url, user_agent, cap).map_err(|e| e.to_string());
+    }
     let limit = if url == complock::ARTIFACT_META_URL {
         complock::MAX_META_BYTES
     } else {
@@ -220,12 +254,43 @@ mod tests {
     }
 
     #[test]
-    fn live_refresh_updates_pack_and_notifies_callback() {
+    fn live_refresh_updates_pack_directly_from_site_and_notifies_callback() {
+        let (_, pack_json) = live_meta_and_pack();
+        let html = format!(
+            "<html><body><script id=\"pack-data\" type=\"application/json\">{pack_json}</script></body></html>"
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_in = calls.clone();
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(PackStore::new(
+            Arc::new(move |url| {
+                calls_in.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(url, complock::SITE_URL);
+                Ok(html.clone())
+            }),
+            Some(temp.path().to_path_buf()),
+        ));
+
+        let (tx, rx) = mpsc::channel();
+        PackStore::refresh(&store, move || {
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!store.is_busy());
+        assert!(!store.is_offline());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.current().origin(), complock::PackOrigin::Live);
+    }
+
+    #[test]
+    fn live_refresh_falls_back_to_artifact_when_site_fails() {
         let (meta_json, pack_json) = live_meta_and_pack();
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(PackStore::new(
             Arc::new(move |url| {
-                if url == complock::ARTIFACT_META_URL {
+                if url == complock::SITE_URL {
+                    Err("site down".into())
+                } else if url == complock::ARTIFACT_META_URL {
                     Ok(meta_json.clone())
                 } else if url == complock::ARTIFACT_PACK_URL {
                     Ok(pack_json.clone())
@@ -242,23 +307,45 @@ mod tests {
         });
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!store.is_busy());
+        assert!(!store.is_offline());
         assert_eq!(store.current().origin(), complock::PackOrigin::Live);
     }
 
     #[test]
-    fn failed_fetch_falls_back_to_cache_or_baked_without_hanging() {
+    fn failed_fetch_sets_offline_and_respects_backoff_while_manual_refresh_retries() {
         let temp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_in = calls.clone();
         let store = Arc::new(PackStore::new(
-            Arc::new(|_| Err("network down".into())),
+            Arc::new(move |_| {
+                calls_in.fetch_add(1, Ordering::SeqCst);
+                Err("network down".into())
+            }),
             Some(temp.path().to_path_buf()),
         ));
         let (tx, rx) = mpsc::channel();
-        PackStore::refresh(&store, move || {
+        PackStore::refresh_if_due(&store, move || {
             let _ = tx.send(());
         });
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!store.is_busy());
+        assert!(store.is_offline());
         assert_eq!(store.current().origin(), complock::PackOrigin::Baked);
+        let first_calls = calls.load(Ordering::SeqCst);
+        assert!(first_calls >= 1);
+
+        // Auto refresh_if_due within FAILURE_BACKOFF does not hit network again.
+        PackStore::refresh_if_due(&store, || {});
+        assert!(!store.is_busy());
+        assert_eq!(calls.load(Ordering::SeqCst), first_calls);
+
+        // Forced manual refresh bypasses FAILURE_BACKOFF.
+        let (tx2, rx2) = mpsc::channel();
+        PackStore::refresh(&store, move || {
+            let _ = tx2.send(());
+        });
+        rx2.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(calls.load(Ordering::SeqCst) > first_calls);
     }
 
     #[test]
@@ -273,9 +360,11 @@ mod tests {
         let store = Arc::new(PackStore::new(
             Arc::new(move |url| {
                 calls_in.fetch_add(1, Ordering::SeqCst);
-                if url == complock::ARTIFACT_META_URL {
+                if url == complock::SITE_URL {
                     let _ = entered_tx.send(());
                     let _ = release_rx.lock().unwrap().recv();
+                    Err("site down".into())
+                } else if url == complock::ARTIFACT_META_URL {
                     Ok(meta_json.clone())
                 } else {
                     Ok(pack_json.clone())
@@ -302,7 +391,7 @@ mod tests {
         done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!store.is_busy());
         assert!(!second_called.load(Ordering::SeqCst));
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
     #[test]
@@ -315,7 +404,9 @@ mod tests {
         );
         let load = complock::load_pack(
             |url| {
-                if url == complock::ARTIFACT_META_URL {
+                if url == complock::SITE_URL {
+                    Err("site down".into())
+                } else if url == complock::ARTIFACT_META_URL {
                     Ok(meta.clone())
                 } else {
                     Err("unexpected".into())

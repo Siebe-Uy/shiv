@@ -21,7 +21,10 @@ const CONVAR_ROW_PITCH: f32 = 60.0;
 /// Lightweight locator identifying a CompLock pack inside `Arc<PackLoad>` so cards don't clone `Pak` per frame.
 #[derive(Clone)]
 pub(crate) enum PackSource {
-    HudChoice(usize),
+    HudChoice {
+        choice: usize,
+        extra_flags: Vec<String>,
+    },
     Option {
         opt_id: String,
         choice_id: Option<String>,
@@ -31,7 +34,13 @@ pub(crate) enum PackSource {
 impl PackSource {
     fn resolve<'a>(&self, pack: &'a PackLoad) -> Option<&'a Pak> {
         match self {
-            Self::HudChoice(idx) => pack.hud().and_then(|h| h.pak_of_choice(*idx)),
+            Self::HudChoice {
+                choice,
+                extra_flags,
+            } => pack.hud().and_then(|h| {
+                let refs: Vec<&str> = extra_flags.iter().map(String::as_str).collect();
+                h.pak_for_flags(*choice, &refs)
+            }),
             Self::Option { opt_id, choice_id } => {
                 let opt = pack.options().iter().find(|o| &o.id == opt_id)?;
                 if let Some(cid) = choice_id.as_deref() {

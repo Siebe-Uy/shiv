@@ -221,8 +221,25 @@ pub fn resolve_manifest(
     let mut paks = Vec::new();
     let mut total_bytes = 0_u64;
 
+    let mut extra_flags: Vec<&str> = Vec::new();
+    for opt in pack.options() {
+        if !enabled.contains(&opt.id) {
+            continue;
+        }
+        if let Some(f) = opt.flag.as_deref() {
+            extra_flags.push(f);
+        }
+        if let Some(f) = option_choices
+            .get(&opt.id)
+            .and_then(|cid| opt.choices.iter().find(|c| &c.id == cid))
+            .and_then(|c| c.flag.as_deref())
+        {
+            extra_flags.push(f);
+        }
+    }
+
     if let Some(hud) = pack.hud()
-        && let Some(pak) = hud.pak_of_choice(hud_choice)
+        && let Some(pak) = hud.pak_for_flags(hud_choice, &extra_flags)
     {
         let bytes = pak.download_size();
         total_bytes += bytes;
@@ -234,12 +251,16 @@ pub fn resolve_manifest(
 
     let mut convar_count = pack.entry_count();
     for opt in pack.options() {
-        if !enabled.contains(&opt.id) {
-            continue;
-        }
         let picked = option_choices
             .get(&opt.id)
             .and_then(|cid| opt.choices.iter().find(|c| &c.id == cid));
+        if !enabled.contains(&opt.id) {
+            convar_count += opt.off_convars.len() + opt.off_comment_convars.len();
+            if let Some(c) = picked {
+                convar_count += c.off_convars.len();
+            }
+            continue;
+        }
         if let Some(pak) = opt
             .pak
             .as_ref()
@@ -303,5 +324,42 @@ mod tests {
 
         let manifest = resolve_manifest(&pack, 0, "2.25", &enabled, &BTreeMap::new());
         assert!(manifest.convar_count > pack.entries().len());
+    }
+
+    #[test]
+    fn resolve_manifest_applies_active_option_flags_to_hud_variant() {
+        let pack_json = r#"{
+          "game": "6865",
+          "gameinfo": "GameInfo { ConVars { \"r_a\" \"1\" } }",
+          "files": {
+            "hud_a.vpk": {"title": "HUD A", "parts": [{"name": "pak01_dir.vpk", "size": 100, "crc": 1, "csize": 50, "url": ["/dl/a.z"]}]},
+            "hud_ao.vpk": {"title": "HUD A+Opt", "parts": [{"name": "pak01_dir.vpk", "size": 250, "crc": 2, "csize": 120, "url": ["/dl/ao.z"]}]}
+          },
+          "base": [{
+            "id": "hudpp",
+            "title": "HUD++",
+            "variants": {"a": "hud_a.vpk", "a+opt": "hud_ao.vpk"},
+            "choice": [
+              {"id": "a", "title": "A", "flag": "a", "default": true},
+              {"id": "none", "title": "Off"}
+            ]
+          }],
+          "option": [
+            {"id": "opt1", "group": "g", "title": "Opt 1", "flag": "opt"}
+          ]
+        }"#;
+        let html = format!(
+            "<html><body><script id=\"pack-data\" type=\"application/json\">{pack_json}</script></body></html>"
+        );
+        let pack = complock::load_pack(|_| Ok(html.clone()), None);
+        assert_eq!(pack.origin(), complock::PackOrigin::Live);
+        let without_opt = resolve_manifest(&pack, 0, "0", &BTreeSet::new(), &BTreeMap::new());
+        assert_eq!(without_opt.paks[0].title, "HUD A");
+        assert_eq!(without_opt.total_bytes, 50);
+
+        let enabled = BTreeSet::from(["opt1".to_owned()]);
+        let with_opt = resolve_manifest(&pack, 0, "0", &enabled, &BTreeMap::new());
+        assert_eq!(with_opt.paks[0].title, "HUD A+Opt");
+        assert_eq!(with_opt.total_bytes, 120);
     }
 }

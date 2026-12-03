@@ -613,7 +613,9 @@ fn live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy() {
     let loaded = complock::load_pack(
         |url| {
             requested.push(url.to_owned());
-            if url == complock::ARTIFACT_META_URL {
+            if url == complock::SITE_URL {
+                Err("site offline".into())
+            } else if url == complock::ARTIFACT_META_URL {
                 Ok(live_meta.clone())
             } else if url == complock::ARTIFACT_PACK_URL {
                 Ok(live_pack.clone())
@@ -625,7 +627,11 @@ fn live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy() {
     );
     assert_eq!(
         requested,
-        [complock::ARTIFACT_META_URL, complock::ARTIFACT_PACK_URL]
+        [
+            complock::SITE_URL,
+            complock::ARTIFACT_META_URL,
+            complock::ARTIFACT_PACK_URL
+        ]
     );
     assert_eq!(loaded.origin(), complock::PackOrigin::Live);
     assert!(!loaded.too_old());
@@ -659,12 +665,16 @@ fn live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy() {
     let cached_hit = complock::load_pack(
         |url| {
             hit_urls.push(url.to_owned());
-            assert_eq!(url, complock::ARTIFACT_META_URL);
-            Ok(live_meta.clone())
+            if url == complock::SITE_URL {
+                Err("site offline".into())
+            } else {
+                assert_eq!(url, complock::ARTIFACT_META_URL);
+                Ok(live_meta.clone())
+            }
         },
         Some(dir.path()),
     );
-    assert_eq!(hit_urls, [complock::ARTIFACT_META_URL]);
+    assert_eq!(hit_urls, [complock::SITE_URL, complock::ARTIFACT_META_URL]);
     assert_eq!(cached_hit.origin(), complock::PackOrigin::Live);
     assert_eq!(cached_hit.fetched(), "2026-12-01");
 
@@ -705,8 +715,8 @@ fn live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy() {
     ));
 }
 
-/// `app_min` of 1 is this build. `app_min` of 2 refuses to adopt, does not
-/// clobber the cache, and asks for an update.
+/// `app_min` at [`complock::PACK_APP_VERSION`] is this build. One above
+/// refuses to adopt, does not clobber the cache, and asks for an update.
 #[test]
 fn app_min_above_the_pack_app_version_asks_for_an_update() {
     let pack = |app_min: serde_json::Value| {
@@ -719,7 +729,7 @@ fn app_min_above_the_pack_app_version_asks_for_an_update() {
         })
         .to_string()
     };
-    let current_pack = pack(serde_json::json!(1));
+    let current_pack = pack(serde_json::json!(complock::PACK_APP_VERSION));
     let current_meta = artifact_meta(
         complock::ARTIFACT_SCHEMA,
         complock::MODEL_LEVEL,
@@ -728,7 +738,7 @@ fn app_min_above_the_pack_app_version_asks_for_an_update() {
         "2026-12-01",
         &current_pack,
     );
-    let newer_pack = pack(serde_json::json!(2));
+    let newer_pack = pack(serde_json::json!(complock::PACK_APP_VERSION + 1));
     let newer_meta = artifact_meta(
         complock::ARTIFACT_SCHEMA,
         complock::MODEL_LEVEL,
@@ -802,6 +812,9 @@ fn newer_model_or_schema_refuses_without_clobbering_cache() {
     );
     let unreleased = complock::load_pack(
         |url| {
+            if url == complock::SITE_URL {
+                return Err("site offline".into());
+            }
             assert_eq!(
                 url,
                 complock::ARTIFACT_META_URL,
@@ -837,6 +850,9 @@ fn newer_model_or_schema_refuses_without_clobbering_cache() {
     );
     let waiting = complock::load_pack(
         |url| {
+            if url == complock::SITE_URL {
+                return Err("site offline".into());
+            }
             assert_eq!(url, complock::ARTIFACT_META_URL);
             Ok(released_meta.clone())
         },
@@ -867,6 +883,9 @@ fn newer_model_or_schema_refuses_without_clobbering_cache() {
     );
     let schema_wait = complock::load_pack(
         |url| {
+            if url == complock::SITE_URL {
+                return Err("site offline".into());
+            }
             assert_eq!(url, complock::ARTIFACT_META_URL);
             Ok(newer_schema_meta.clone())
         },
@@ -1182,6 +1201,7 @@ fn serve_artifact<'a>(
     pack: &'a str,
 ) -> impl FnMut(&str) -> Result<String, String> + 'a {
     move |url| match url {
+        u if u == complock::SITE_URL => Err("site offline".into()),
         u if u == complock::ARTIFACT_META_URL => Ok(meta.to_owned()),
         u if u == complock::ARTIFACT_PACK_URL => Ok(pack.to_owned()),
         other => Err(format!("unexpected url {other}")),
@@ -1278,4 +1298,241 @@ fn pack_load_exposes_card_updated_dates_and_releases() {
         shiv_core::drift::Published::Gone
     );
     assert_eq!(loaded.last_slot(), complock::last_slot());
+}
+
+fn site_html_with_pack(pack_json: &str) -> String {
+    format!(
+        "<!doctype html><html><head></head><body><script id=\"pack-data\" type=\"application/json\">{pack_json}</script></body></html>"
+    )
+}
+
+fn live_site_pack_json(game: &str, option_date: &str) -> String {
+    let mut doc = asset_value();
+    let gameinfo =
+        std::fs::read_to_string(manifest("assets/complock-gameinfo.gi")).expect("gameinfo");
+    doc["game"] = serde_json::json!(game);
+    doc["gameinfo"] = serde_json::Value::String(gameinfo);
+    doc["option"][0]["updated"]["date"] = serde_json::json!(option_date);
+    doc.to_string()
+}
+
+#[test]
+fn extract_pack_data_json_handles_attribute_order_quotes_and_rejects_bad_tags() {
+    let html_reversed =
+        "<html><SCRIPT type='application/json' id='pack-data'>\n  {\"ok\":1} \n</SCRIPT></html>";
+    assert_eq!(
+        complock::extract_pack_data_json(html_reversed),
+        Some("{\"ok\":1}")
+    );
+
+    let html_other = "<html><script data-id=\"pack-data\">{\"fake\":1}</script><script id=\"pack-data-old\">{\"old\":1}</script><script id=\"pack-data\">{\"real\":2}</script></html>";
+    assert_eq!(
+        complock::extract_pack_data_json(html_other),
+        Some("{\"real\":2}")
+    );
+
+    assert_eq!(complock::extract_pack_data_json("<html></html>"), None);
+    assert_eq!(
+        complock::extract_pack_data_json("<script id=\"pack-data\">   </script>"),
+        None
+    );
+}
+
+#[test]
+fn live_pack_data_loads_directly_from_site_caches_and_skips_rewrite_when_unchanged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pack_json = live_site_pack_json("6865", "2026-12-03");
+    let html = site_html_with_pack(&pack_json);
+    let expected_sha = sha256_hex(pack_json.as_bytes());
+
+    let mut urls = Vec::new();
+    let loaded = complock::load_pack(
+        |url| {
+            urls.push(url.to_owned());
+            assert_eq!(url, complock::SITE_URL);
+            Ok(html.clone())
+        },
+        Some(dir.path()),
+    );
+    assert_eq!(urls, [complock::SITE_URL]);
+    assert_eq!(loaded.origin(), complock::PackOrigin::Live);
+    assert_eq!(loaded.game(), "6865");
+    assert_eq!(loaded.fetched(), "2026-12-03");
+    assert_eq!(loaded.source_sha256(), expected_sha);
+    assert!(!loaded.too_old());
+    assert!(!loaded.waiting());
+
+    let cache_path = dir.path().join(complock::PACK_CACHE_FILE);
+    let meta_path = dir.path().join(complock::PACK_META_CACHE_FILE);
+    assert_eq!(std::fs::read_to_string(&cache_path).unwrap(), pack_json);
+    let meta_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+    assert_eq!(meta_val["source"], complock::SITE_URL);
+    assert_eq!(meta_val["source_sha256"], expected_sha);
+    assert_eq!(meta_val["game"], "6865");
+
+    // Re-loading the identical site payload does not rewrite the cache file.
+    let mtime_before = std::fs::metadata(&cache_path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let second = complock::load_pack(|_| Ok(html.clone()), Some(dir.path()));
+    assert_eq!(second.origin(), complock::PackOrigin::Live);
+    let mtime_after = std::fs::metadata(&cache_path).unwrap().modified().unwrap();
+    assert_eq!(mtime_before, mtime_after);
+}
+
+#[test]
+fn site_app_min_above_pack_app_version_refuses_without_clobbering_cache() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let valid_json = live_site_pack_json("6860", "2026-12-01");
+    let valid_html = site_html_with_pack(&valid_json);
+    let primed = complock::load_pack(|_| Ok(valid_html.clone()), Some(dir.path()));
+    assert_eq!(primed.origin(), complock::PackOrigin::Live);
+
+    let mut newer_doc: serde_json::Value = serde_json::from_str(&valid_json).unwrap();
+    newer_doc["game"] = serde_json::json!("6900");
+    newer_doc["app_min"] = serde_json::json!(complock::PACK_APP_VERSION + 1);
+    let newer_html = site_html_with_pack(&newer_doc.to_string());
+
+    let loaded = complock::load_pack(|_| Ok(newer_html.clone()), Some(dir.path()));
+    assert!(loaded.too_old());
+    assert!(loaded.needs_update(|_| false));
+    assert_eq!(loaded.origin(), complock::PackOrigin::Cache);
+    assert_eq!(loaded.game(), "6860");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(complock::PACK_CACHE_FILE)).unwrap(),
+        valid_json
+    );
+}
+
+#[test]
+fn artifact_fallback_does_not_downgrade_newer_site_cache() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let newer_site = live_site_pack_json("6865", "2026-12-03");
+    let primed = complock::load_pack(|_| Ok(site_html_with_pack(&newer_site)), Some(dir.path()));
+    assert_eq!(primed.origin(), complock::PackOrigin::Live);
+    assert_eq!(primed.game(), "6865");
+
+    let older_artifact = live_site_pack_json("6860", "2026-12-01");
+    let older_meta = artifact_meta(
+        complock::ARTIFACT_SCHEMA,
+        complock::MODEL_LEVEL,
+        None,
+        "6860",
+        "2026-12-01",
+        &older_artifact,
+    );
+    let fallback = complock::load_pack(
+        serve_artifact(&older_meta, &older_artifact),
+        Some(dir.path()),
+    );
+    assert_eq!(fallback.origin(), complock::PackOrigin::Cache);
+    assert_eq!(fallback.game(), "6865");
+    assert_eq!(fallback.fetched(), "2026-12-03");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(complock::PACK_CACHE_FILE)).unwrap(),
+        newer_site
+    );
+}
+
+#[test]
+fn malformed_site_html_falls_back_without_clobbering_cache() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let valid_json = live_site_pack_json("6860", "2026-12-01");
+    let primed = complock::load_pack(|_| Ok(site_html_with_pack(&valid_json)), Some(dir.path()));
+    assert_eq!(primed.origin(), complock::PackOrigin::Live);
+
+    let fallback = complock::load_pack(
+        |url| {
+            if url == complock::SITE_URL {
+                Ok("<html><body>502 Bad Gateway</body></html>".into())
+            } else {
+                Err("artifact offline".into())
+            }
+        },
+        Some(dir.path()),
+    );
+    assert_eq!(fallback.origin(), complock::PackOrigin::Cache);
+    assert_eq!(fallback.game(), "6860");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(complock::PACK_CACHE_FILE)).unwrap(),
+        valid_json
+    );
+}
+
+#[test]
+fn v3_pack_fields_paks_multi_flag_variants_and_included_parse_cleanly() {
+    let pack_json = serde_json::json!({
+        "game": "6865",
+        "gameinfo": "GameInfo { ConVars { \"fps_max\" \"1\" } }",
+        "files": {
+            "hud.vpk": {"title": "HUD++", "parts": [{"name": "pak01_dir.vpk", "size": 10, "crc": 1, "csize": 5, "url": ["/dl/hud.z"]}]},
+            "hud_a.vpk": {"title": "HUD++ A", "parts": [{"name": "pak01_dir.vpk", "size": 11, "crc": 2, "csize": 6, "url": ["/dl/hud_a.z"]}]},
+            "hud_ab.vpk": {"title": "HUD++ AB", "parts": [{"name": "pak01_dir.vpk", "size": 12, "crc": 3, "csize": 7, "url": ["/dl/hud_ab.z"]}]},
+            "extra1.vpk": {"title": "Extra 1", "parts": [{"name": "pak04_dir.vpk", "size": 20, "crc": 4, "csize": 8, "url": ["/dl/e1.z"]}]},
+            "extra2.vpk": {"title": "Extra 2", "parts": [{"name": "pak05_dir.vpk", "size": 30, "crc": 5, "csize": 9, "url": ["/dl/e2.z"]}]}
+        },
+        "base": [{
+            "id": "hud",
+            "title": "HUD++",
+            "pak": "hud.vpk",
+            "variants": {"a": "hud_a.vpk", "a+b": "hud_ab.vpk"},
+            "choice": [
+                {"id": "def", "title": "Default", "default": true},
+                {"id": "alt", "title": "Alt", "flag": "a"}
+            ]
+        }],
+        "option": [
+            {
+                "id": "opt_b",
+                "title": "Option B",
+                "flag": "b",
+                "paks": ["extra1.vpk", "extra2.vpk"],
+                "gameinfo_off": {"r_shadows": "0"}
+            },
+            {
+                "id": "opt_sub",
+                "title": "Sub Option",
+                "included": "opt_b",
+                "pak": "extra1.vpk"
+            }
+        ]
+    })
+    .to_string();
+    let loaded = complock::load_pack(|_| Ok(site_html_with_pack(&pack_json)), None);
+    assert_eq!(loaded.origin(), complock::PackOrigin::Live);
+    let hud = loaded.hud().expect("hud");
+    assert_eq!(hud.pak_for_flags(1, &[]).unwrap().title, "HUD++ A");
+    assert_eq!(hud.pak_for_flags(1, &["b"]).unwrap().title, "HUD++ AB");
+
+    let opt_b = loaded.options().iter().find(|o| o.id == "opt_b").unwrap();
+    assert_eq!(opt_b.flag.as_deref(), Some("b"));
+    assert_eq!(opt_b.off_comment_convars.len(), 1);
+    assert_eq!(opt_b.pak.as_ref().unwrap().parts.len(), 2);
+
+    let opt_sub = loaded.options().iter().find(|o| o.id == "opt_sub").unwrap();
+    assert_eq!(opt_sub.included.as_deref(), Some("opt_b"));
+}
+
+#[test]
+fn gameinfo_matches_pack_detects_reset_and_ignores_user_fov() {
+    let pack = complock::baked_pack();
+    let mut entries = pack.entries();
+    assert!(complock::gameinfo_matches_pack(&entries, &pack));
+
+    // User-customized FOV (r_aspectratio) still counts as matching the pack.
+    if let Some(fov) = entries
+        .iter_mut()
+        .find(|e| e.path.last().is_some_and(|n| n == "r_aspectratio"))
+    {
+        fov.value = Some("2.45".into());
+    }
+    assert!(complock::gameinfo_matches_pack(&entries, &pack));
+
+    // Resetting/removing another baseline ConVar marks gameinfo as outdated.
+    let target_idx = entries
+        .iter()
+        .position(|e| e.path.last().is_some_and(|n| n != "r_aspectratio"))
+        .expect("non-fov convar");
+    entries.remove(target_idx);
+    assert!(!complock::gameinfo_matches_pack(&entries, &pack));
 }

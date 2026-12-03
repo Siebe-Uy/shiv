@@ -19,14 +19,14 @@ pub(crate) use shiv_app::complock_calc::{
 };
 use shiv_app::pack_store::PackStore;
 use shiv_app::thumbs::{PixelBuffer, Shape};
-use shiv_core::complock::{PackLoad, PackOption};
+use shiv_core::complock::{MOD_PREFIX, PackLoad, PackOption, Pak};
 
 use crate::i18n;
 use crate::performance::{self, PerfState};
 use crate::samples;
 use crate::theme::Palette;
 use crate::thumbs_pool::{ThumbPixels, ThumbPool};
-use crate::ui_kit;
+use crate::ui_kit::{self, Tone};
 
 pub(super) const PREVIEW_W: f32 = 512.0;
 pub(super) const PREVIEW_H: f32 = 288.0;
@@ -39,6 +39,21 @@ pub(super) const CARD_TITLE: TextStyle = TextStyle::new(14.5, 650.0);
 pub(super) const BIG_METRIC: TextStyle = TextStyle::new(24.0, 700.0).mono();
 pub(super) const METRIC: TextStyle = TextStyle::new(12.5, 650.0).mono();
 pub(super) const MICRO_MONO: TextStyle = TextStyle::new(10.5, 600.0).mono();
+
+/// Host hooks wiring CompLock Studio to state, live refreshes, and Settings navigation.
+pub(crate) struct Hooks<S: 'static> {
+    pub(crate) write: fn(&mut S) -> &mut CompLockState,
+    pub(crate) refresh_pack: fn(&mut S),
+    pub(crate) open_settings: fn(&mut S),
+}
+
+impl<S: 'static> Clone for Hooks<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: 'static> Copy for Hooks<S> {}
 
 /// Quick section filter bar inside CompLock Studio.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -235,10 +250,62 @@ impl CompLockState {
         );
     }
 
-    pub(crate) fn sync_from_store(&mut self) {
-        self.pack = self.pack_store.current();
+    pub(crate) fn sync_from_store(&mut self) -> bool {
+        let next = self.pack_store.current();
+        let changed = self.pack.source_sha256() != next.source_sha256()
+            || self.pack.game() != next.game()
+            || self.pack.too_old() != next.too_old()
+            || self.pack.waiting() != next.waiting()
+            || self.pack.origin() != next.origin();
+        self.pack = next;
         self.recompute_fov_stops();
         self.recompute_derived();
+        changed
+    }
+
+    pub(crate) fn active_hud_flags(&self) -> Vec<String> {
+        let mut flags = Vec::new();
+        for opt in self.pack.options() {
+            if !self.enabled.contains(&opt.id) {
+                continue;
+            }
+            if let Some(f) = opt.flag.as_deref() {
+                flags.push(f.to_owned());
+            }
+            if let Some(f) = self
+                .option_choices
+                .get(&opt.id)
+                .and_then(|cid| opt.choices.iter().find(|c| &c.id == cid))
+                .and_then(|c| c.flag.as_deref())
+            {
+                flags.push(f.to_owned());
+            }
+        }
+        flags
+    }
+
+    pub(crate) fn selected_hud_pak(&self) -> Option<&Pak> {
+        let hud = self.pack.hud()?;
+        let flags = self.active_hud_flags();
+        let refs: Vec<&str> = flags.iter().map(String::as_str).collect();
+        hud.pak_for_flags(self.hud_choice, &refs)
+    }
+
+    pub(crate) fn selected_pak_for(&self, mod_id: &str) -> Option<(String, Pak)> {
+        if mod_id == "complock-hud" {
+            let hud = self.pack.hud()?;
+            let pak = self.selected_hud_pak()?;
+            return Some((hud.title.clone(), pak.clone()));
+        }
+        let opt_id = mod_id.strip_prefix(MOD_PREFIX)?;
+        let opt = self.pack.options().iter().find(|o| o.id == opt_id)?;
+        let pak = self
+            .option_choices
+            .get(opt_id)
+            .and_then(|cid| opt.choices.iter().find(|c| &c.id == cid))
+            .and_then(|c| c.pak.as_ref())
+            .or(opt.pak.as_ref())?;
+        Some((opt.title.clone(), pak.clone()))
     }
 
     pub(crate) fn drain_completed(&mut self) -> bool {
@@ -404,11 +471,39 @@ fn build_feed<S: 'static>(
     game_running: bool,
     p: &Palette,
     kit: &Kit,
-    lens: fn(&mut S) -> &mut CompLockState,
+    hooks: Hooks<S>,
     perf_hooks: performance::Hooks<S>,
 ) -> El {
+    let lens = hooks.write;
     let pack = &state.pack;
     let mut feed = col().w_full().gap(16.0);
+    if state.pack.too_old() || state.pack_store.needs_update(&state.pack) {
+        let open_settings = hooks.open_settings;
+        feed = feed.child(ui_kit::banner(
+            "complock-update-shiv",
+            Tone::Warn,
+            i18n::complock_update_shiv_title(),
+            Some(i18n::complock_update_shiv_body().to_owned()),
+            Some((
+                i18n::update_label(),
+                Box::new(move |s: &mut S| open_settings(s)),
+            )),
+            None,
+            p,
+            kit,
+        ));
+    } else if state.pack_store.is_offline() {
+        feed = feed.child(ui_kit::banner::<S>(
+            "complock-offline-banner",
+            Tone::Info,
+            i18n::complock_offline_notice(),
+            None,
+            None,
+            None,
+            p,
+            kit,
+        ));
+    }
     if let Some((tone, msg)) = &perf.pack_banner {
         let pw = perf_hooks.write;
         feed = feed.child(ui_kit::banner(
@@ -484,13 +579,13 @@ pub(crate) fn view<S: 'static>(
     game_running: bool,
     p: &Palette,
     kit: &Kit,
-    lens: fn(&mut S) -> &mut CompLockState,
+    hooks: Hooks<S>,
     perf_hooks: performance::Hooks<S>,
 ) -> El {
-    let pack = &state.pack;
-    let header = cards::complock_header::<S>(pack, p);
+    let lens = hooks.write;
+    let header = cards::complock_header::<S>(state, p, kit, hooks);
     let sections = cards::section_bar(state.section, kit, lens);
-    let feed = build_feed(state, perf, game_running, p, kit, lens, perf_hooks);
+    let feed = build_feed(state, perf, game_running, p, kit, hooks, perf_hooks);
 
     let scroll_pane = col()
         .key("complock-scroll")

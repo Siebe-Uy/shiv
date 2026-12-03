@@ -655,5 +655,8 @@
   "crosshair.unknown_account": "неизвестно",
   "installed.modal.current_fallback": "текущая",
   "installed.modal.backup_fallback": "резервная копия",
-  "performance.commented": "(закомментировано)"
+  "performance.commented": "(закомментировано)",
+  "complock.update_shiv_title": "Обновите Shiv для нового пакета CompLock",
+  "complock.update_shiv_body": "Для deadlockconfig.com требуется более новая версия Shiv. До обновления используется кэшированный пакет CompLock.",
+  "complock.offline_notice": "Не удалось подключиться к deadlockconfig.com — показаны кэшированные данные CompLock."
 }

@@ -601,5 +601,8 @@
   "crosshair.unknown_account": "inconnu",
   "installed.modal.current_fallback": "actuelle",
   "installed.modal.backup_fallback": "sauvegarde",
-  "performance.commented": "(commenté)"
+  "performance.commented": "(commenté)",
+  "complock.update_shiv_title": "Mettre à jour Shiv pour le dernier pack CompLock",
+  "complock.update_shiv_body": "deadlockconfig.com nécessite une version plus récente de Shiv. Le pack CompLock en cache est utilisé en attendant la mise à jour.",
+  "complock.offline_notice": "Impossible de joindre deadlockconfig.com — affichage des données CompLock en cache."
 }

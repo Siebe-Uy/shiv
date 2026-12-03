@@ -167,15 +167,19 @@ active `analyze` or `apply` call finishes.
 
 ## CompLock data never bumps the app
 
-Upstream CompLock settings, pak URLs, and dates publish to the rolling
-`complock-data` GitHub prerelease (`pack-data.json`, `meta.json`,
-`SHA256SUMS`) with `--prerelease --latest=false` instead of cutting a Shiv
-patch release. Schema/model changes bump `model` in `meta.json` and resolve
-`requires_shiv` dynamically by scanning `v*` release tags for
-`MODEL_LEVEL`; Shiv adopts only when `model <= MODEL_LEVEL` and `schema`
-matches, and commits compatible updates to `crates/shiv-core/assets/` as a
-`chore(complock)` seed without bumping `shiv-rune`'s version, tagging `v*`, or
-dispatching `release.yml`. Enforced by
+Shiv fetches live CompLock pack data directly from `https://deadlockconfig.com/`
+(pinned via `COMPLOCK_SITE_ORIGIN`, capped at `MAX_SITE_HTML_BYTES`) on a
+5-minute event-driven cadence (startup, screen entry, and window focus with a
+30 s failure backoff via `PackStore`), and falls back to the rolling
+`complock-data` GitHub prerelease (`pack-data.json`, `meta.json`, `SHA256SUMS`,
+published with `--prerelease --latest=false` with a no-downgrade guard against
+newer cached site data) when the site is unreachable, rather than cutting a
+Shiv patch release. Schema/model changes bump `model` (`app_min <= PACK_APP_VERSION = 3`)
+in `meta.json` and resolve `requires_shiv` dynamically by scanning `v*` release
+tags for `MODEL_LEVEL`; Shiv adopts only when `model <= MODEL_LEVEL` and
+`schema` matches, and commits compatible updates to `crates/shiv-core/assets/`
+as a `chore(complock)` seed without bumping `shiv-rune`'s version, tagging `v*`,
+or dispatching `release.yml`. Enforced by
 `the_watch_publishes_a_prerelease_artifact_without_releasing_shiv`
 (`crates/shiv-core/tests/data_release.rs`), `scripts/test_complock_artifact.py`,
 `scripts/test_data_release.py`, and the `.github/workflows/complock-watch.yml`

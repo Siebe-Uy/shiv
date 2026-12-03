@@ -577,5 +577,8 @@
   "crosshair.unknown_account": "未知",
   "installed.modal.current_fallback": "当前",
   "installed.modal.backup_fallback": "备份",
-  "performance.commented": "（已注释）"
+  "performance.commented": "（已注释）",
+  "complock.update_shiv_title": "更新 Shiv 以获取最新 CompLock 整合包",
+  "complock.update_shiv_body": "deadlockconfig.com 需要更新版本的 Shiv。在您更新之前将继续使用缓存的 CompLock 整合包。",
+  "complock.offline_notice": "无法连接到 deadlockconfig.com — 正在显示缓存的 CompLock 整合包数据。"
 }

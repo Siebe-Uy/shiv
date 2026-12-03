@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{AppHandle, TextEdit};
+use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::release_freed_memory;
 use shiv_core::complock::{self, BuilderPak, PackLoad};
 use shiv_core::perf::{Catalog, CatalogCache, ConfigEntry, Tier, values_equal};
@@ -74,6 +75,7 @@ pub(crate) struct PerfState {
     pub(crate) builder_hpbars: Option<BuilderPak>,
     pub(crate) builder_hitsound: bool,
     pub(crate) complock_active_on_disk: bool,
+    pub(crate) complock_gameinfo_outdated: bool,
     pub(crate) has_gameinfo_backup: bool,
     pub(crate) remove_complock_confirm: bool,
     pub(crate) switch_notice: Option<String>,
@@ -105,6 +107,7 @@ impl PerfState {
             builder_hpbars: None,
             builder_hitsound: false,
             complock_active_on_disk: false,
+            complock_gameinfo_outdated: false,
             has_gameinfo_backup: false,
             remove_complock_confirm: false,
             switch_notice: None,
@@ -425,6 +428,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) write_activity: fn(&mut S) -> &mut ActivityState,
     pub(crate) write_conflict: fn(&mut S) -> &mut ConflictState,
     pub(crate) handle_of: fn(&S) -> Option<AppHandle<S>>,
+    pub(crate) pack_store: fn(&S) -> Arc<PackStore>,
     pub(crate) on_installed_changed: fn(&mut S),
 }
 
@@ -437,7 +441,9 @@ impl<S: 'static> Clone for Hooks<S> {
 impl<S: 'static> Copy for Hooks<S> {}
 
 pub(crate) use view::{PackSource, pack_action_button, pending_footer, view};
-pub(crate) use worker::{refresh_disk_state, remove_all_complock, restore_gameinfo};
+pub(crate) use worker::{
+    PackInstallRequest, install_pack, refresh_disk_state, remove_all_complock, restore_gameinfo,
+};
 
 pub(super) fn is_complock_or_builder_mod(m: &sidecar::InstalledMod) -> bool {
     if let Some(sc) = m.sidecar.as_ref() {

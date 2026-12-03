@@ -272,15 +272,82 @@ impl State {
 
     fn refresh_screen_data(&mut self, screen: Screen) {
         match screen {
-            Screen::Installed => installed::reload(self, false, installed_hooks()),
+            Screen::Installed => {
+                self.refresh_complock_pack(false);
+                installed::reload(self, false, installed_hooks());
+            }
             Screen::Crosshair => crosshair::reload(self, false, crosshair_hooks()),
             Screen::CompLock | Screen::Performance => {
+                self.refresh_complock_pack(false);
                 performance::refresh_disk_state(self, screen == Screen::Performance, perf_hooks());
             }
             Screen::Repair => repair::scan_if_needed(self, false, repair_hooks()),
             Screen::Profiles => profiles::refresh(self, true, profiles_hooks()),
             Screen::Browse | Screen::Activity | Screen::Settings => {}
         }
+    }
+
+    fn refresh_complock_pack(&mut self, force: bool) {
+        if self.is_sample || !matches!(self.probe, ActiveProbe::None) {
+            return;
+        }
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        let store = Arc::clone(&self.pack_store);
+        let cb = move || {
+            handle.update(|s, _| {
+                s.on_pack_store_updated();
+            });
+        };
+        if force {
+            PackStore::refresh(&store, cb);
+        } else {
+            PackStore::refresh_if_due(&store, cb);
+        }
+    }
+
+    fn on_pack_store_updated(&mut self) {
+        let changed = self.complock.sync_from_store();
+        if changed || matches!(self.screen, Screen::CompLock | Screen::Performance) {
+            performance::refresh_disk_state(self, false, perf_hooks());
+        }
+        if self.screen == Screen::Installed || (changed && !self.installed.rows.is_empty()) {
+            installed::reload(self, false, installed_hooks());
+        }
+    }
+
+    fn update_installed_mod(&mut self, id: String) {
+        if id.starts_with(shiv_core::complock::MOD_PREFIX) {
+            let pack_snapshot = self.pack_store.current();
+            let resolved = self.complock.selected_pak_for(&id).or_else(|| {
+                pack_snapshot
+                    .all_mod_paks()
+                    .into_iter()
+                    .find(|(mid, _)| mid == &id)
+                    .map(|(_, pak)| (pak.title.clone(), pak.clone()))
+            });
+            if let Some((title, pak)) = resolved {
+                performance::install_pack(
+                    self,
+                    performance::PackInstallRequest {
+                        mod_id: id,
+                        title,
+                        pak,
+                        auto_stage_fov: self.complock.fov_value.clone(),
+                        is_update: true,
+                    },
+                    pack_snapshot,
+                    perf_hooks(),
+                );
+            } else if self.installed.batch_running {
+                installed::pump_batch_queue(self, installed_hooks());
+            } else {
+                self.set_screen(Screen::CompLock);
+            }
+            return;
+        }
+        browse::start_install(self, id, browse_hooks());
     }
 
     fn toggle_startup_dropdown(&mut self) {
@@ -1011,13 +1078,7 @@ impl State {
         }
 
         if matches!(self.probe, ActiveProbe::None) {
-            let store = Arc::clone(&self.pack_store);
-            let h2 = handle.clone();
-            PackStore::refresh_if_due(&store, move || {
-                h2.update(|s, _| {
-                    s.complock.sync_from_store();
-                });
-            });
+            self.refresh_complock_pack(false);
             browse::refresh_installed_ids(self, browse_hooks());
             launch::check_health(self, false, launch_hooks());
             self.refresh_screen_data(self.screen);
@@ -1051,6 +1112,9 @@ impl State {
         }
         if self.screen == Screen::Repair {
             repair::scan_if_needed(self, true, repair_hooks());
+        }
+        if self.installed.batch_running {
+            installed::pump_batch_queue(self, installed_hooks());
         }
     }
 
@@ -1229,8 +1293,17 @@ pub(crate) fn installed_hooks() -> installed::Hooks<State> {
             spawn_open_link("shiv-gb-link", url, Arc::new(open_system_link), |_| {});
         },
         open_repair: |s| s.set_screen(Screen::Repair),
-        update_browse_mod: |s, id| browse::start_install(s, id, browse_hooks()),
+        refresh_pack: State::refresh_complock_pack,
+        update_browse_mod: State::update_installed_mod,
         on_mods_changed: State::on_mods_changed,
+    }
+}
+
+pub(crate) fn complock_hooks() -> complock::Hooks<State> {
+    complock::Hooks {
+        write: |s| &mut s.complock,
+        refresh_pack: |s| s.refresh_complock_pack(true),
+        open_settings: |s| s.set_screen(Screen::Settings),
     }
 }
 
@@ -1241,6 +1314,7 @@ pub(crate) fn perf_hooks() -> performance::Hooks<State> {
         write_activity: |s| &mut s.activity,
         write_conflict: |s| &mut s.conflict,
         handle_of: |s| s.handle.clone(),
+        pack_store: |s| Arc::clone(&s.pack_store),
         on_installed_changed: State::on_mods_changed,
     }
 }
@@ -1496,9 +1570,17 @@ fn main() {
         .on_focus(|st: &mut State, focused, _| {
             if !st.is_sample {
                 st.complock.set_window_focused(focused);
-                #[cfg(target_os = "linux")]
                 if focused {
+                    #[cfg(target_os = "linux")]
                     st.refresh_omarchy_theme();
+                    if st.load_started && matches!(st.probe, ActiveProbe::None) {
+                        st.refresh_complock_pack(false);
+                        if matches!(st.screen, Screen::CompLock | Screen::Performance) {
+                            performance::refresh_disk_state(st, false, perf_hooks());
+                        } else if st.screen == Screen::Installed {
+                            installed::reload(st, false, installed_hooks());
+                        }
+                    }
                 }
             }
         })
@@ -2353,5 +2435,68 @@ pub(crate) mod tests {
                 .any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("inst-row-"))),
             "virtualized installed rows should still render after track scroll"
         );
+    }
+
+    #[test]
+    fn complock_selected_pak_for_resolves_multi_flag_hud_variants_and_update_routing() {
+        let pack_json = r#"{
+          "game": "6865",
+          "gameinfo": "GameInfo { ConVars { \"r_a\" \"1\" } }",
+          "files": {
+            "hud_a.vpk": {"title": "HUD A", "parts": [{"name": "pak01_dir.vpk", "size": 100, "crc": 1, "csize": 50, "url": ["/dl/a.z"]}]},
+            "hud_ao.vpk": {"title": "HUD A+Opt", "parts": [{"name": "pak01_dir.vpk", "size": 250, "crc": 2, "csize": 120, "url": ["/dl/ao.z"]}]},
+            "opt_a.vpk": {"title": "Opt A", "parts": [{"name": "pak02_dir.vpk", "size": 80, "crc": 3, "csize": 40, "url": ["/dl/oa.z"]}]}
+          },
+          "base": [{
+            "id": "hudpp",
+            "title": "HUD++",
+            "variants": {"a": "hud_a.vpk", "a+opt": "hud_ao.vpk"},
+            "choice": [
+              {"id": "a", "title": "A", "flag": "a", "default": true}
+            ]
+          }],
+          "option": [
+            {"id": "opta", "group": "g", "title": "Opt A", "flag": "opt", "pak": "opt_a.vpk"}
+          ]
+        }"#;
+        let html = format!(
+            "<html><body><script id=\"pack-data\" type=\"application/json\">{pack_json}</script></body></html>"
+        );
+        let store = Arc::new(PackStore::new(Arc::new(move |_| Ok(html.clone())), None));
+        let (tx, rx) = std::sync::mpsc::channel();
+        PackStore::refresh(&store, move || {
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap_or_else(|_| unreachable!());
+        let mut cl = complock::CompLockState::with_store(store);
+        cl.reset_defaults();
+
+        let (_, hud_base) = cl
+            .selected_pak_for("complock-hud")
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(hud_base.title, "HUD A");
+
+        cl.toggle_option("opta");
+        let (_, hud_combo) = cl
+            .selected_pak_for("complock-hud")
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(hud_combo.title, "HUD A+Opt");
+
+        let (opt_title, opt_pak) = cl
+            .selected_pak_for("complock-opta")
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(opt_title, "Opt A");
+        assert_eq!(opt_pak.title, "Opt A");
+
+        // Unresolvable complock-* update routes to CompLock screen or advances batch queue cleanly.
+        let mut s = State::new_for_test();
+        s.screen = Screen::Installed;
+        s.installed.batch_running = true;
+        s.update_installed_mod("complock-nonexistent".to_owned());
+        assert!(!s.installed.batch_running);
+
+        s.update_installed_mod("complock-nonexistent".to_owned());
+        assert_eq!(s.screen, Screen::CompLock);
     }
 }

@@ -601,5 +601,8 @@
   "crosshair.unknown_account": "onbekend",
   "installed.modal.current_fallback": "huidig",
   "installed.modal.backup_fallback": "back-up",
-  "performance.commented": "(uitgeschakeld)"
+  "performance.commented": "(uitgeschakeld)",
+  "complock.update_shiv_title": "Werk Shiv bij voor het nieuwste CompLock-pakket",
+  "complock.update_shiv_body": "deadlockconfig.com vereist een nieuwere Shiv-versie. Tot de update wordt je gecachte CompLock-pakket gebruikt.",
+  "complock.offline_notice": "Kan deadlockconfig.com niet bereiken — gecachte CompLock-pakketgegevens worden getoond."
 }

@@ -577,5 +577,8 @@
   "crosshair.unknown_account": "不明",
   "installed.modal.current_fallback": "現在",
   "installed.modal.backup_fallback": "バックアップ",
-  "performance.commented": "（コメントアウト済み）"
+  "performance.commented": "（コメントアウト済み）",
+  "complock.update_shiv_title": "最新の CompLock パックを使うために Shiv を更新してください",
+  "complock.update_shiv_body": "deadlockconfig.com を読み込むには新しいバージョンの Shiv が必要です。更新するまでキャッシュ済みの CompLock パックを使用します。",
+  "complock.offline_notice": "deadlockconfig.com に接続できませんでした — キャッシュ済みの CompLock パックデータを表示しています。"
 }

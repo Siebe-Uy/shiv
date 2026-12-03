@@ -24,6 +24,9 @@ pub const ASSET_ORIGINS: &[&str] = &[
     "https://release-assets.githubusercontent.com",
 ];
 
+/// The origin CompLock's live pack page is fetched from.
+pub const COMPLOCK_SITE_ORIGIN: &str = "https://deadlockconfig.com";
+
 /// A release answer with its asset list stays far under this.
 const RELEASE_JSON_LIMIT: u64 = 2 * 1024 * 1024;
 
@@ -151,6 +154,20 @@ pub fn asset_digest(url: &str) -> Result<String, ApiError> {
 /// UTF-8.
 pub fn release_asset_text(url: &str, user_agent: &str, limit: u64) -> Result<String, ApiError> {
     pinned_text(url, &asset_origins(), user_agent, limit)
+}
+
+/// Download CompLock's live site HTML page, pinned to
+/// [`COMPLOCK_SITE_ORIGIN`] on every hop and capped at `limit` bytes.
+///
+/// # Errors
+///
+/// [`ApiError::Http`] for a non-2xx answer; [`ApiError::Network`] for a
+/// transport failure or a body exceeding `limit`;
+/// [`ApiError::RedirectRefused`] when `url` or any redirect target sits
+/// outside [`COMPLOCK_SITE_ORIGIN`]; [`ApiError::Parse`] when the body is
+/// not valid UTF-8.
+pub fn complock_page_text(url: &str, user_agent: &str, limit: u64) -> Result<String, ApiError> {
+    pinned_text(url, &[COMPLOCK_SITE_ORIGIN.to_owned()], user_agent, limit)
 }
 
 /// The digest of [`asset_digest`]'s answer: the first token of a
@@ -320,6 +337,24 @@ mod tests {
         let err = release_asset_text("https://evil.example/meta.json", "shiv", 1024).unwrap_err();
         assert!(matches!(err, ApiError::RedirectRefused(_)), "{err:?}");
         assert!(!err.to_string().contains("could not parse"), "{err}");
+
+        let page_err = complock_page_text("https://evil.example/", "shiv", 1024).unwrap_err();
+        assert!(
+            matches!(page_err, ApiError::RedirectRefused(_)),
+            "{page_err:?}"
+        );
+        let http_err = complock_page_text("http://deadlockconfig.com/", "shiv", 1024).unwrap_err();
+        assert!(
+            matches!(http_err, ApiError::RedirectRefused(_)),
+            "{http_err:?}"
+        );
+        let userinfo_err =
+            complock_page_text("https://deadlockconfig.com@evil.example/", "shiv", 1024)
+                .unwrap_err();
+        assert!(
+            matches!(userinfo_err, ApiError::RedirectRefused(_)),
+            "{userinfo_err:?}"
+        );
 
         let server = tiny_http::Server::http("127.0.0.1:0").expect("stub");
         let origin = format!("http://{}", server.server_addr().to_ip().expect("ip"));

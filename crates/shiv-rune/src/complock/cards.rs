@@ -15,13 +15,14 @@ use shiv_core::complock::{
 
 use super::fov_receipt::fov_studio;
 use super::{
-    CARD_TITLE, CompLockSection, CompLockState, KICKER, METRIC, MICRO_MONO, PAGE_TITLE, PREVIEW_H,
-    PREVIEW_W,
+    CARD_TITLE, CompLockSection, CompLockState, Hooks, KICKER, METRIC, MICRO_MONO, PAGE_TITLE,
+    PREVIEW_H, PREVIEW_W,
 };
 use crate::i18n;
 use crate::icons;
 use crate::performance::{self, PerfState};
 use crate::theme::Palette;
+use crate::ui_kit;
 
 pub(super) fn section_bar<S: 'static>(
     active_section: CompLockSection,
@@ -100,7 +101,13 @@ pub(super) fn build_complock_intro() -> (String, Vec<(std::ops::Range<usize>, &'
     (sentence, links)
 }
 
-pub(super) fn complock_header<S: 'static>(pack: &PackLoad, p: &Palette) -> El {
+pub(super) fn complock_header<S: 'static>(
+    state: &CompLockState,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let pack = &state.pack;
     let mut top = row().w_full().gap(12.0).center_y().child(
         el().grow(1.0)
             .min_w(0.0)
@@ -121,6 +128,21 @@ pub(super) fn complock_header<S: 'static>(pack: &PackLoad, p: &Palette) -> El {
                 ),
         );
     }
+    let busy = state.pack_store.is_busy();
+    let refresh_fn = hooks.refresh_pack;
+    let mut refresh_btn = Button::new(if busy {
+        i18n::updates_checking()
+    } else {
+        i18n::installed_check_updates()
+    })
+    .icon(&icons::REFRESH)
+    .variant(ButtonVariant::Outline)
+    .control_size(ControlSize::Regular)
+    .on_press(move |s: &mut S| refresh_fn(s));
+    if busy {
+        refresh_btn = refresh_btn.state(rune_kit::State::Disabled);
+    }
+    top = top.child(el().key("complock-refresh").child(refresh_btn.build(kit)));
 
     let (intro_text, intro_links) = build_complock_intro();
     let spans: Vec<Span> = intro_links
@@ -274,6 +296,19 @@ pub(super) fn gameinfo_card<S: 'static>(
         undo_btn = undo_btn.state(rune_kit::State::Disabled);
     }
 
+    let mut actions = row().gap(6.0).center_y();
+    if perf.complock_gameinfo_outdated {
+        actions = actions.child(ui_kit::pill(
+            i18n::installed_badge_update_available(),
+            p.warn_soft,
+            p.warn.alpha(0.45),
+            p.warn,
+        ));
+    }
+    actions = actions
+        .child(stage_btn)
+        .child(el().key("cl-undo-gameinfo").child(undo_btn.build(kit)));
+
     let mut card = col()
         .key("card-gameinfo")
         .w_full()
@@ -295,13 +330,7 @@ pub(super) fn gameinfo_card<S: 'static>(
                     Some(i18n::always_included()),
                     p,
                 )))
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(stage_btn)
-                        .child(el().key("cl-undo-gameinfo").child(undo_btn.build(kit))),
-                ),
+                .child(actions),
         );
 
     if let Some(fov) = &gi.fov {
@@ -335,13 +364,17 @@ pub(super) fn hud_card<S: 'static>(
         ));
     }
 
-    let hud_pak_action = hud.pak_of_choice(state.hud_choice).map_or_else(el, |pak| {
+    let extra_flags = state.active_hud_flags();
+    let hud_pak_action = state.selected_hud_pak().map_or_else(el, |pak| {
         performance::pack_action_button(
             perf,
             "complock-hud",
             &hud.title,
             pak,
-            performance::PackSource::HudChoice(state.hud_choice),
+            performance::PackSource::HudChoice {
+                choice: state.hud_choice,
+                extra_flags,
+            },
             &state.fov_value,
             pack,
             game_running,

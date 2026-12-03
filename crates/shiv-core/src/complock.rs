@@ -12,13 +12,13 @@
 //! manages like any other, downloaded through [`part_url`] and installed
 //! through [`crate::install::install_files`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kv_parser::{ParseOptions, SourceDocument, SourceKind};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::perf::ConfigEntry;
 
@@ -83,7 +83,7 @@ pub fn site_url(path_or_url: &str) -> Option<String> {
 pub const UPDATE_NEEDED: &str = "shiv update needed";
 
 /// The pack-data app version CompLock compares `app_min` with (`Web.AppVersion`).
-pub const PACK_APP_VERSION: u64 = 1;
+pub const PACK_APP_VERSION: u64 = 3;
 
 /// Current CompLock data-model level supported by this build of Shiv.
 pub const MODEL_LEVEL: u64 = 1;
@@ -107,6 +107,9 @@ pub const MAX_META_BYTES: usize = 16 * 1024;
 
 /// Hard byte cap on `pack-data.json` before parsing.
 pub const MAX_PACK_BYTES: usize = 2 * 1024 * 1024;
+
+/// Hard byte cap on the live `deadlockconfig.com` HTML page before scanning.
+pub const MAX_SITE_HTML_BYTES: usize = 2 * 1024 * 1024;
 
 /// How long a successful look at the published artifact stays current while the screen is open.
 pub const PACK_REFRESH: Duration = Duration::from_mins(5);
@@ -311,6 +314,8 @@ struct RawEstScale {
 struct RawArtifact {
     #[serde(default)]
     app_min: Option<serde_json::Value>,
+    #[serde(default)]
+    game: String,
     gameinfo: String,
     #[serde(default)]
     est_scale: Option<RawEstScale>,
@@ -389,10 +394,18 @@ struct RawOption {
     updated: Option<String>,
     #[serde(default)]
     pak: Option<String>,
+    #[serde(default)]
+    paks: Vec<String>,
+    #[serde(default)]
+    flag: Option<String>,
+    #[serde(default)]
+    included: Option<String>,
     #[serde(default, deserialize_with = "convar_map")]
     gameinfo: Vec<ConfigEntry>,
     #[serde(default, deserialize_with = "convar_map")]
     gameinfo_else: Vec<ConfigEntry>,
+    #[serde(default, deserialize_with = "convar_map")]
+    gameinfo_off: Vec<ConfigEntry>,
     #[serde(default)]
     choice: Vec<RawChoice>,
 }
@@ -422,6 +435,8 @@ struct RawChoice {
     default: bool,
     #[serde(default)]
     pak: Option<String>,
+    #[serde(default)]
+    paks: Vec<String>,
     #[serde(default, deserialize_with = "convar_map")]
     gameinfo: Vec<ConfigEntry>,
     #[serde(default, deserialize_with = "convar_map")]
@@ -449,6 +464,8 @@ struct RawBase {
     updated: Option<String>,
     #[serde(default)]
     pak: Option<String>,
+    #[serde(default)]
+    paks: Vec<String>,
     #[serde(default)]
     variants: BTreeMap<String, String>,
     #[serde(default)]
@@ -607,9 +624,12 @@ pub struct PackOption {
     pub split: Option<u8>,
     pub pics: Vec<PreviewPic>,
     pub updated: Option<String>,
+    pub flag: Option<String>,
+    pub included: Option<String>,
     pub pak: Option<Pak>,
     pub convars: Vec<ConfigEntry>,
     pub off_convars: Vec<ConfigEntry>,
+    pub off_comment_convars: Vec<ConfigEntry>,
     pub choices: Vec<Choice>,
 }
 
@@ -638,10 +658,33 @@ impl Hud {
     /// exists, else the base pak.
     #[must_use]
     pub fn pak_of_choice(&self, index: usize) -> Option<&Pak> {
-        self.choices
-            .get(index)
-            .and_then(|c| c.flag.as_deref())
-            .and_then(|flag| self.variants.get(flag))
+        self.pak_for_flags(index, &[])
+    }
+
+    /// The pak for choice `index` combined with any active option `extra_flags`
+    /// (sorted and joined with `+` against `variants`), falling back to the
+    /// choice flag alone, then `default_pak`.
+    #[must_use]
+    pub fn pak_for_flags(&self, index: usize, extra_flags: &[&str]) -> Option<&Pak> {
+        let choice_flag = self.choices.get(index).and_then(|c| c.flag.as_deref());
+        let mut flags: Vec<&str> = Vec::with_capacity(extra_flags.len() + 1);
+        if let Some(f) = choice_flag.filter(|f| !f.is_empty()) {
+            flags.push(f);
+        }
+        for &f in extra_flags {
+            if !f.is_empty() && !flags.contains(&f) {
+                flags.push(f);
+            }
+        }
+        if !flags.is_empty() {
+            flags.sort_unstable();
+            let combined = flags.join("+");
+            if let Some(pak) = self.variants.get(&combined) {
+                return Some(pak);
+            }
+        }
+        choice_flag
+            .and_then(|f| self.variants.get(f))
             .or(self.default_pak.as_ref())
     }
 }
@@ -726,21 +769,39 @@ fn build_pack_data(
     raw_option: &[RawOption],
     raw_files: &BTreeMap<String, RawPak>,
 ) -> PackData {
-    let pak = |name: &Option<String>| {
-        name.as_deref().and_then(|n| raw_files.get(n)).map(|p| Pak {
-            title: p.title.clone(),
-            parts: p
-                .parts
-                .iter()
-                .map(|part| Part {
-                    name: part.name.clone(),
-                    size: part.size,
-                    crc: part.crc,
-                    csize: part.csize,
-                    urls: part.url.clone(),
-                })
-                .collect(),
-        })
+    let pak = |name: &Option<String>, extra: &[String]| {
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(n) = name.as_deref() {
+            names.push(n);
+        }
+        for e in extra {
+            if !names.contains(&e.as_str()) {
+                names.push(e.as_str());
+            }
+        }
+        let mut title: Option<String> = None;
+        let mut parts: Vec<Part> = Vec::new();
+        let mut seen_parts = BTreeSet::new();
+        for n in names {
+            let Some(p) = raw_files.get(n) else {
+                continue;
+            };
+            if title.is_none() {
+                title = Some(p.title.clone());
+            }
+            for part in &p.parts {
+                if seen_parts.insert(part.name.clone()) {
+                    parts.push(Part {
+                        name: part.name.clone(),
+                        size: part.size,
+                        crc: part.crc,
+                        csize: part.csize,
+                        urls: part.url.clone(),
+                    });
+                }
+            }
+        }
+        title.map(|t| Pak { title: t, parts })
     };
     let choice = |c: &RawChoice| Choice {
         id: c.id.clone(),
@@ -756,7 +817,7 @@ fn build_pack_data(
         clip_mp4: c.clip.as_ref().and_then(|clip| clip.mp4.clone()),
         flag: c.flag.clone(),
         default: c.default,
-        pak: pak(&c.pak),
+        pak: pak(&c.pak, &c.paks),
         convars: c.gameinfo.clone(),
         off_convars: c.gameinfo_off.clone(),
     };
@@ -810,20 +871,21 @@ fn build_pack_data(
                     })
                     .collect(),
                 updated: o.updated.clone(),
-                pak: pak(&o.pak),
+                flag: o.flag.clone(),
+                included: o.included.clone(),
+                pak: pak(&o.pak, &o.paks),
                 convars: o.gameinfo.clone(),
                 off_convars: o.gameinfo_else.clone(),
+                off_comment_convars: o.gameinfo_off.clone(),
                 choices: o.choice.iter().map(&choice).collect(),
             })
             .collect(),
     }
 }
 
-fn parse_hud(
-    hud: &RawBase,
-    pak: &dyn Fn(&Option<String>) -> Option<Pak>,
-    choice: &dyn Fn(&RawChoice) -> Choice,
-) -> Hud {
+type PakLookup<'a> = dyn Fn(&Option<String>, &[String]) -> Option<Pak> + 'a;
+
+fn parse_hud(hud: &RawBase, pak: &PakLookup<'_>, choice: &dyn Fn(&RawChoice) -> Choice) -> Hud {
     Hud {
         id: hud.id.clone(),
         title: hud.title.clone(),
@@ -835,11 +897,11 @@ fn parse_hud(
         low: hud.low.clone(),
         updated: hud.updated.clone(),
         choice_label: hud.choice_label.clone(),
-        default_pak: pak(&hud.pak),
+        default_pak: pak(&hud.pak, &hud.paks),
         variants: hud
             .variants
             .iter()
-            .filter_map(|(flag, name)| pak(&Some(name.clone())).map(|p| (flag.clone(), p)))
+            .filter_map(|(flag, name)| pak(&Some(name.clone()), &[]).map(|p| (flag.clone(), p)))
             .collect(),
         choices: hud.choice.iter().map(choice).collect(),
         shots: hud
@@ -905,7 +967,7 @@ enum Compatibility {
     AppMinExceeded,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ArtifactMeta {
     schema: u64,
     model: u64,
@@ -926,6 +988,7 @@ pub struct PackLoad {
     compat: Compatibility,
     game: String,
     fetched: String,
+    source_sha256: String,
     gameinfo_text: String,
     data: PackData,
     entries: Arc<[ConfigEntry]>,
@@ -985,6 +1048,12 @@ impl PackLoad {
     #[must_use]
     pub fn fetched(&self) -> &str {
         &self.fetched
+    }
+
+    /// SHA-256 hex digest of the pack-data payload this copy came from.
+    #[must_use]
+    pub fn source_sha256(&self) -> &str {
+        &self.source_sha256
     }
 
     /// The site's options, in the order the pack data lists them.
@@ -1077,6 +1146,39 @@ impl PackLoad {
     pub fn last_slot(&self) -> u32 {
         last_slot_in(self.data.hud.as_ref(), &self.data.options)
     }
+
+    /// Every `(mod_id, pak)` pair this pack can place in `addons` (HUD base,
+    /// variants, choices, and every option's pak or choice paks).
+    #[must_use]
+    pub fn all_mod_paks(&self) -> Vec<(String, &Pak)> {
+        let mut out = Vec::new();
+        let hud_id = format!("{MOD_PREFIX}{HUD_ID}");
+        if let Some(hud) = self.hud() {
+            if let Some(pak) = &hud.default_pak {
+                out.push((hud_id.clone(), pak));
+            }
+            for pak in hud.variants.values() {
+                out.push((hud_id.clone(), pak));
+            }
+            for choice in &hud.choices {
+                if let Some(pak) = &choice.pak {
+                    out.push((hud_id.clone(), pak));
+                }
+            }
+        }
+        for opt in self.options() {
+            let mod_id = format!("{MOD_PREFIX}{}", opt.id);
+            if let Some(pak) = &opt.pak {
+                out.push((mod_id.clone(), pak));
+            }
+            for choice in &opt.choices {
+                if let Some(pak) = &choice.pak {
+                    out.push((mod_id.clone(), pak));
+                }
+            }
+        }
+        out
+    }
 }
 
 fn baked_pack_cell() -> &'static Arc<PackLoad> {
@@ -1084,11 +1186,13 @@ fn baked_pack_cell() -> &'static Arc<PackLoad> {
     BAKED.get_or_init(|| {
         let gameinfo_text = GAMEINFO.to_owned();
         let entries: Arc<[ConfigEntry]> = entries_of(&gameinfo_text).into();
+        let source_sha256 = sha256_hex_of(format!("{OPTIONS}\n{GAMEINFO}").as_bytes());
         Arc::new(PackLoad {
             origin: PackOrigin::Baked,
             compat: Compatibility::Adopted,
             game: game().to_owned(),
             fetched: fetched().to_owned(),
+            source_sha256,
             gameinfo_text,
             data: parse_pack(OPTIONS).unwrap_or_default(),
             entries,
@@ -1123,21 +1227,136 @@ pub fn pack_refresh_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|then| now.saturating_duration_since(then) >= PACK_REFRESH)
 }
 
-/// Fetch the published `complock-data` artifact (`meta.json` then
+/// Extract the JSON payload from CompLock's `<script id="pack-data" ...>`
+/// element in `html`, returning `None` when absent, empty, or above
+/// [`MAX_PACK_BYTES`].
+#[must_use]
+pub fn extract_pack_data_json(html: &str) -> Option<&str> {
+    let bytes = html.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let rel = find_ascii_ci(&bytes[pos..], b"<script")?;
+        let tag_start = pos + rel;
+        let after_kw = tag_start + b"<script".len();
+        let &next = bytes.get(after_kw)?;
+        if !next.is_ascii_whitespace() && next != b'>' {
+            pos = after_kw;
+            continue;
+        }
+        let open_end = find_tag_close(bytes, after_kw)?;
+        let attrs = &html[after_kw..open_end];
+        let body_start = open_end + 1;
+        let close_rel = find_ascii_ci(&bytes[body_start..], b"</script")?;
+        let close_start = body_start + close_rel;
+        if script_has_pack_data_id(attrs) {
+            let trimmed = html[body_start..close_start].trim();
+            if !trimmed.is_empty() && trimmed.len() <= MAX_PACK_BYTES {
+                return Some(trimmed);
+            }
+            return None;
+        }
+        pos = close_start + b"</script".len();
+    }
+    None
+}
+
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn find_tag_close(bytes: &[u8], mut i: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i),
+            Some(_) | None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn script_has_pack_data_id(attrs: &str) -> bool {
+    let bytes = attrs.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+        {
+            i += 1;
+        }
+        let name = &attrs[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'=') {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let val = if let Some(&q @ (b'"' | b'\'')) = bytes.get(i) {
+            i += 1;
+            let v_start = i;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            let slice = &attrs[v_start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            slice
+        } else {
+            let v_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            &attrs[v_start..i]
+        };
+        if name.eq_ignore_ascii_case("id") && val == "pack-data" {
+            return true;
+        }
+    }
+    false
+}
+
+/// Fetch live CompLock pack data directly from [`SITE_URL`] (as `CompLock-Updater`
+/// does), falling back to the `complock-data` GitHub prerelease (`meta.json` then
 /// `pack-data.json`), then the cache in `cache_dir`, then [`baked_pack`].
 ///
-/// `meta.json` is fetched and validated first (`schema`, `model`,
-/// `source_sha256`). Artifacts with a newer `schema` or `model > MODEL_LEVEL`
-/// are never downloaded or cached; `load_pack` stays on the last compatible
-/// cached/baked data with [`PackLoad::waiting`] set and
-/// [`PackLoad::requires_shiv`] recording the resolved minimum version (if
-/// tagged). A numeric `app_min` greater than [`PACK_APP_VERSION`] likewise
-/// leaves the cache untouched and sets [`PackLoad::too_old`].
+/// Direct site payloads are validated for required shape (`files`, `base`,
+/// `option`, `gameinfo`), `app_min <= PACK_APP_VERSION`, and pak completeness
+/// before caching. Fallback release artifacts are additionally gated on
+/// `schema`, `model <= MODEL_LEVEL`, `source_sha256`, and a no-downgrade check
+/// against any newer cached site copy. Refused or waiting payloads never
+/// clobber the disk cache.
 #[must_use]
 pub fn load_pack(
     mut fetch: impl FnMut(&str) -> Result<String, String>,
     cache_dir: Option<&Path>,
 ) -> PackLoad {
+    match try_load_from_site(&mut fetch, cache_dir) {
+        SiteOutcome::Loaded(load) => return *load,
+        SiteOutcome::AppMinExceeded => {
+            let mut fallback = load_fallback(cache_dir);
+            fallback.compat = Compatibility::AppMinExceeded;
+            return fallback;
+        }
+        SiteOutcome::Unavailable => {}
+    }
+
     let Ok(meta_text) = fetch(ARTIFACT_META_URL) else {
         return load_fallback(cache_dir);
     };
@@ -1154,28 +1373,34 @@ pub fn load_pack(
     if meta.model < baked_model() {
         return load_fallback(cache_dir);
     }
-    if let Some(dir) = cache_dir
-        && let Some((cached_meta, mut cached_load)) = load_cached(dir)
-        && cached_meta.source_sha256 == meta.source_sha256
-    {
-        let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &meta_text);
-        cached_load.origin = PackOrigin::Live;
-        cached_load.game = meta.game;
-        cached_load.fetched = meta.fetched;
-        return cached_load;
+    let cached = cache_dir.and_then(load_cached);
+    if let Some((ref cached_meta, ref cached_load)) = cached {
+        if cached_meta.source_sha256 == meta.source_sha256 {
+            if let Some(dir) = cache_dir {
+                let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &meta_text);
+            }
+            let mut live_from_cache = cached_load.clone();
+            live_from_cache.origin = PackOrigin::Live;
+            live_from_cache.game = meta.game;
+            live_from_cache.fetched = meta.fetched;
+            return live_from_cache;
+        }
+        if cached_is_newer(cached_meta, &meta) {
+            return cached_load.clone();
+        }
     }
     let Ok(pack_text) = fetch(ARTIFACT_PACK_URL) else {
-        return load_fallback(cache_dir);
+        return cached.map_or_else(baked_pack, |(_, load)| load);
     };
     if pack_text.len() > MAX_PACK_BYTES || sha256_hex_of(pack_text.as_bytes()) != meta.source_sha256
     {
-        return load_fallback(cache_dir);
+        return cached.map_or_else(baked_pack, |(_, load)| load);
     }
     let Some(artifact) = parse_artifact(&pack_text) else {
-        return load_fallback(cache_dir);
+        return cached.map_or_else(baked_pack, |(_, load)| load);
     };
     if artifact.app_min.as_ref().is_some_and(app_min_is_newer) {
-        let mut fallback = load_fallback(cache_dir);
+        let mut fallback = cached.map_or_else(baked_pack, |(_, load)| load);
         fallback.compat = Compatibility::AppMinExceeded;
         return fallback;
     }
@@ -1186,6 +1411,174 @@ pub fn load_pack(
         let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &meta_text);
     }
     load
+}
+
+enum SiteOutcome {
+    Loaded(Box<PackLoad>),
+    AppMinExceeded,
+    Unavailable,
+}
+
+fn try_load_from_site(
+    fetch: &mut impl FnMut(&str) -> Result<String, String>,
+    cache_dir: Option<&Path>,
+) -> SiteOutcome {
+    let Ok(html) = fetch(SITE_URL) else {
+        return SiteOutcome::Unavailable;
+    };
+    if html.len() > MAX_SITE_HTML_BYTES {
+        return SiteOutcome::Unavailable;
+    }
+    let Some(pack_json) = extract_pack_data_json(&html) else {
+        return SiteOutcome::Unavailable;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(pack_json) else {
+        return SiteOutcome::Unavailable;
+    };
+    if !site_pack_shape(&val) {
+        return SiteOutcome::Unavailable;
+    }
+    if val.get("app_min").is_some_and(app_min_is_newer) {
+        return SiteOutcome::AppMinExceeded;
+    }
+    let Ok(artifact) = RawArtifact::deserialize(&val) else {
+        return SiteOutcome::Unavailable;
+    };
+    if artifact.option.is_empty()
+        || !all_named_paks_present(&artifact.files, &artifact.base, &artifact.option)
+    {
+        return SiteOutcome::Unavailable;
+    }
+
+    let source_sha256 = sha256_hex_of(pack_json.as_bytes());
+    let cached = cache_dir.and_then(load_cached);
+    let game = if !artifact.game.is_empty() && artifact.game.bytes().all(|b| b.is_ascii_digit()) {
+        artifact.game.clone()
+    } else {
+        String::new()
+    };
+    let fetched = latest_card_date(&artifact.base, &artifact.option)
+        .or_else(|| {
+            cached
+                .as_ref()
+                .filter(|(m, _)| m.source_sha256 == source_sha256 && is_iso_date(&m.fetched))
+                .map(|(m, _)| m.fetched.clone())
+        })
+        .unwrap_or_else(utc_today_iso_date);
+
+    let meta = ArtifactMeta {
+        schema: ARTIFACT_SCHEMA,
+        model: MODEL_LEVEL,
+        requires_shiv: None,
+        game,
+        fetched,
+        source: SITE_URL.to_owned(),
+        source_sha256: source_sha256.clone(),
+    };
+
+    if let Some(dir) = cache_dir
+        && !meta.game.is_empty()
+    {
+        let already_cached = cached
+            .as_ref()
+            .is_some_and(|(m, _)| m.source_sha256 == source_sha256 && m.game == meta.game);
+        if !already_cached
+            && write_cache_file(dir, PACK_CACHE_FILE, pack_json).is_ok()
+            && let Ok(meta_json) = serde_json::to_string_pretty(&meta)
+        {
+            let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &format!("{meta_json}\n"));
+        }
+    }
+
+    SiteOutcome::Loaded(Box::new(pack_from_artifact(
+        artifact,
+        meta,
+        PackOrigin::Live,
+        Compatibility::Adopted,
+    )))
+}
+
+fn site_pack_shape(val: &serde_json::Value) -> bool {
+    val.is_object()
+        && val.get("files").is_some_and(serde_json::Value::is_object)
+        && val.get("base").is_some_and(serde_json::Value::is_array)
+        && val.get("option").is_some_and(serde_json::Value::is_array)
+        && val
+            .get("gameinfo")
+            .is_some_and(serde_json::Value::is_string)
+}
+
+fn all_named_paks_present(
+    files: &BTreeMap<String, RawPak>,
+    base: &[RawBase],
+    option: &[RawOption],
+) -> bool {
+    named_paks_from(base, option)
+        .into_iter()
+        .all(|(_, pak)| files.contains_key(&pak))
+}
+
+fn latest_card_date(base: &[RawBase], option: &[RawOption]) -> Option<String> {
+    base.iter()
+        .filter_map(|b| b.updated.as_deref())
+        .chain(option.iter().filter_map(|o| o.updated.as_deref()))
+        .filter(|d| is_iso_date(d))
+        .max()
+        .map(str::to_owned)
+}
+
+fn cached_is_newer(cached: &ArtifactMeta, remote: &ArtifactMeta) -> bool {
+    let cached_game = cached.game.parse::<u64>().unwrap_or(0);
+    let remote_game = remote.game.parse::<u64>().unwrap_or(0);
+    (cached_game, cached.fetched.as_str()) > (remote_game, remote.fetched.as_str())
+}
+
+fn utc_today_iso_date() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let doe = u64::try_from(days - era * 146_097).unwrap_or(0);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = i64::try_from(yoe).unwrap_or(0) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+/// Whether `current` (`gameinfo.gi` `ConVar`s on disk) already matches every
+/// baseline `ConVar` published by `pack`, ignoring the user's FOV cvar (`r_aspectratio`).
+#[must_use]
+pub fn gameinfo_matches_pack(current: &[ConfigEntry], pack: &PackLoad) -> bool {
+    let baseline = pack.entries_slice();
+    if baseline.is_empty() {
+        return true;
+    }
+    let fov_cvar = pack.fov().map(|f| f.cvar.as_str());
+    baseline.iter().all(|want| {
+        let Some(name) = want.path.last() else {
+            return true;
+        };
+        if fov_cvar.is_some_and(|fov| name.eq_ignore_ascii_case(fov)) {
+            return true;
+        }
+        let Some(want_val) = want.value.as_deref() else {
+            return true;
+        };
+        current.iter().any(|cur| {
+            cur.path.len() == 2
+                && cur.path[0].eq_ignore_ascii_case("ConVars")
+                && cur.path[1].eq_ignore_ascii_case(name)
+                && cur
+                    .value
+                    .as_deref()
+                    .is_some_and(|v| crate::perf::values_equal(v, want_val))
+        })
+    })
 }
 
 /// `app_min` in `pack_json` is a number greater than [`PACK_APP_VERSION`].
@@ -1306,6 +1699,7 @@ fn pack_from_artifact(
         compat,
         game: meta.game,
         fetched: meta.fetched,
+        source_sha256: meta.source_sha256,
         gameinfo_text: raw.gameinfo,
         data,
         entries,
@@ -2605,25 +2999,32 @@ pub fn check_parts(fresh: &str, dir: &std::path::Path) -> Vec<PackProblem> {
 /// Every (card, pak name) pair the raw pack-data names: options, their
 /// choices, the bases, their choices and the HUD variants.
 fn named_paks(raw: &RawDoc) -> Vec<(String, String)> {
+    named_paks_from(&raw.base, &raw.option)
+}
+
+fn named_paks_from(base: &[RawBase], option: &[RawOption]) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut add = |card: &str, pak: &Option<String>| {
+    let mut add = |card: &str, pak: &Option<String>, extra: &[String]| {
         if let Some(pak) = pak {
             out.push((card.to_owned(), pak.clone()));
         }
+        for p in extra {
+            out.push((card.to_owned(), p.clone()));
+        }
     };
-    for o in &raw.option {
-        add(&o.id, &o.pak);
+    for o in option {
+        add(&o.id, &o.pak, &o.paks);
         for c in &o.choice {
-            add(&format!("{}/{}", o.id, c.id), &c.pak);
+            add(&format!("{}/{}", o.id, c.id), &c.pak, &c.paks);
         }
     }
-    for b in &raw.base {
-        add(&b.id, &b.pak);
+    for b in base {
+        add(&b.id, &b.pak, &b.paks);
         for c in &b.choice {
-            add(&format!("{}/{}", b.id, c.id), &c.pak);
+            add(&format!("{}/{}", b.id, c.id), &c.pak, &c.paks);
         }
         for (flag, pak) in &b.variants {
-            add(&format!("{}/{flag}", b.id), &Some(pak.clone()));
+            add(&format!("{}/{flag}", b.id), &Some(pak.clone()), &[]);
         }
     }
     out

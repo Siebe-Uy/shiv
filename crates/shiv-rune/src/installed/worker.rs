@@ -9,7 +9,6 @@ use rune::{AppHandle, TextEdit};
 use shiv_api::{Client, DeadlockerClient};
 use shiv_app::game_locator::locate_game;
 use shiv_app::link_target::{self, LinkTarget};
-use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::spawn_worker;
 use shiv_core::addons;
 use shiv_core::complock;
@@ -45,12 +44,7 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
     st.error = None;
 
     if refresh_pack {
-        let cb_handle = handle.clone();
-        PackStore::refresh_if_due(&pack_store, move || {
-            cb_handle.update(move |app, _| {
-                reload(app, false, hooks);
-            });
-        });
+        (hooks.refresh_pack)(s, true);
     }
 
     spawn_worker(

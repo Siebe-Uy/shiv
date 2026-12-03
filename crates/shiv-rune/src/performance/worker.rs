@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use shiv_core::complock::{
     self, BuilderPak, PackLoad, Pak, adopt_reused, claim_reusable, locate_reusable, part_url,
     revision, unpack_pak,
 };
+use shiv_core::drift;
 use shiv_core::game;
 use shiv_core::install::{
     InstallError, InstallGuard, ModMeta, SlotChoice, install_files_in_slots, uninstall_with,
@@ -33,53 +34,148 @@ type DiskOnlyPayload = (
     bool,
     bool,
     bool,
+    bool,
     Vec<ConfigEntry>,
 );
 
+fn find_matching_pak<'a>(
+    vpk_path: &Path,
+    all_paks: &[(String, &'a Pak)],
+    only_mod_id: Option<&str>,
+) -> Option<(String, &'a Pak)> {
+    let len = fs::metadata(vpk_path).ok()?.len();
+    let any_size_match = all_paks
+        .iter()
+        .filter(|(id, _)| only_mod_id.is_none_or(|target| id == target))
+        .any(|(_, pak)| pak.parts.iter().any(|pt| pt.size == len));
+    if !any_size_match {
+        return None;
+    }
+    let crc = complock::crc32_file(vpk_path).ok()?;
+    for (mod_id, pak) in all_paks {
+        if only_mod_id.is_some_and(|target| mod_id != target) {
+            continue;
+        }
+        if pak.parts.iter().any(|pt| pt.size == len && pt.crc == crc) {
+            return Some((mod_id.clone(), *pak));
+        }
+    }
+    None
+}
+
+/// Worker body: scans `addons` against `pack` parts using `(size, crc32)` and builder signatures.
+fn scan_addons_against_pack(
+    addons: &Path,
+    pack: &PackLoad,
+) -> (
+    BTreeMap<String, InstalledPackInfo>,
+    Option<BuilderPak>,
+    bool,
+) {
+    let grouped = sidecar::group(addons);
+    let all_paks = pack.all_mod_paks();
+    let mut installed = BTreeMap::new();
+    let mut hp_builder = None;
+    let mut hitsound_on = false;
+
+    for m in &grouped {
+        if let Some(ref sc) = m.sidecar
+            && sc.mod_id.starts_with(complock::MOD_PREFIX)
+        {
+            let untouched = drift::files_untouched(m);
+            let mut version = if untouched == Some(true) {
+                sc.version.clone()
+            } else {
+                None
+            };
+            if version.is_none() {
+                for vpk in &m.vpks {
+                    if !vpk.enabled {
+                        continue;
+                    }
+                    if let Some((_, pak)) =
+                        find_matching_pak(&vpk.file, &all_paks, Some(&sc.mod_id))
+                    {
+                        version = Some(revision(pak));
+                        break;
+                    }
+                }
+            }
+            if version.is_none() && untouched.is_none() {
+                version.clone_from(&sc.version);
+            }
+            installed.insert(
+                sc.mod_id.clone(),
+                InstalledPackInfo {
+                    version,
+                    enabled: m.is_enabled(),
+                },
+            );
+        } else if m
+            .sidecar
+            .as_ref()
+            .is_none_or(|sc| sidecar::is_local(&sc.mod_id))
+        {
+            for vpk in &m.vpks {
+                if let Some((mod_id, pak)) = find_matching_pak(&vpk.file, &all_paks, None) {
+                    installed.entry(mod_id).or_insert(InstalledPackInfo {
+                        version: Some(revision(pak)),
+                        enabled: m.is_enabled(),
+                    });
+                } else if let Some(ident) =
+                    complock::inspect_vpk(&vpk.file, m.sidecar.as_ref()).identity
+                    && let Some((mod_id, _)) = all_paks
+                        .iter()
+                        .find(|(_, pak)| pak.title.eq_ignore_ascii_case(&ident.title))
+                {
+                    installed
+                        .entry(mod_id.clone())
+                        .or_insert(InstalledPackInfo {
+                            version: None,
+                            enabled: m.is_enabled(),
+                        });
+                }
+            }
+        }
+        if m.is_enabled() {
+            for vpk in &m.vpks {
+                if !vpk.enabled {
+                    continue;
+                }
+                if let Some(kind) = complock::detect_builder_pak(&vpk.file, m.sidecar.as_ref()) {
+                    match kind {
+                        BuilderPak::HpBars { .. } => hp_builder = Some(kind),
+                        BuilderPak::Hitsound => hitsound_on = true,
+                    }
+                }
+            }
+        }
+    }
+
+    (installed, hp_builder, hitsound_on)
+}
+
 /// Worker body: scans installed CompLock packs and current `gameinfo.gi` ConVars.
-fn scan_disk_blocking() -> DiskOnlyPayload {
+fn scan_disk_blocking(pack: &PackLoad) -> DiskOnlyPayload {
     let paths = locate_game().ok();
     let mut installed = BTreeMap::new();
     let mut hp_builder = None;
     let mut hitsound_on = false;
     let mut current = Vec::new();
     let mut complock_disk = false;
+    let mut complock_gameinfo_outdated = false;
     let mut has_backup = false;
 
     if let Some(ref p) = paths {
-        let grouped = sidecar::group(&p.addons);
-        for m in &grouped {
-            if let Some(ref sc) = m.sidecar
-                && sc.mod_id.starts_with("complock-")
-            {
-                installed.insert(
-                    sc.mod_id.clone(),
-                    InstalledPackInfo {
-                        version: sc.version.clone(),
-                        enabled: m.is_enabled(),
-                    },
-                );
-            }
-            if m.is_enabled() {
-                for vpk in &m.vpks {
-                    if !vpk.enabled {
-                        continue;
-                    }
-                    if let Some(kind) = complock::detect_builder_pak(&vpk.file, m.sidecar.as_ref())
-                    {
-                        match kind {
-                            BuilderPak::HpBars { .. } => hp_builder = Some(kind),
-                            BuilderPak::Hitsound => hitsound_on = true,
-                        }
-                    }
-                }
-            }
-        }
+        (installed, hp_builder, hitsound_on) = scan_addons_against_pack(&p.addons, pack);
         has_backup = perf::original_backup_path(p).exists()
             || p.gameinfo.with_file_name("gameinfo.gi.bak").exists();
         if let Ok(cur) = perf::read_current(p) {
             current = cur;
             complock_disk = !current.is_empty() && !installed.is_empty();
+            complock_gameinfo_outdated = complock_disk
+                && !pack.entries().is_empty()
+                && !complock::gameinfo_matches_pack(&current, pack);
         }
     }
 
@@ -88,6 +184,7 @@ fn scan_disk_blocking() -> DiskOnlyPayload {
         hp_builder,
         hitsound_on,
         complock_disk,
+        complock_gameinfo_outdated,
         has_backup,
         current,
     )
@@ -98,6 +195,7 @@ pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hook
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
+    let pack = (hooks.pack_store)(s).current();
     let st = write(s);
     if load_catalog && !st.loading_catalog && st.catalog.is_none() {
         st.loading_catalog = true;
@@ -107,7 +205,7 @@ pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hook
     spawn_worker(
         "shiv-rune-perf-load",
         move || {
-            let disk = scan_disk_blocking();
+            let disk = scan_disk_blocking(&pack);
             if !load_catalog {
                 handle.update(move |app, _| apply_disk_payload(write(app), disk));
                 return;
@@ -171,11 +269,20 @@ pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hook
 }
 
 fn apply_disk_payload(p: &mut super::PerfState, payload: DiskOnlyPayload) {
-    let (installed, hp_builder, hitsound_on, complock_disk, has_backup, current) = payload;
+    let (
+        installed,
+        hp_builder,
+        hitsound_on,
+        complock_disk,
+        complock_gameinfo_outdated,
+        has_backup,
+        current,
+    ) = payload;
     p.installed_packs = installed;
     p.builder_hpbars = hp_builder;
     p.builder_hitsound = hitsound_on;
     p.complock_active_on_disk = complock_disk;
+    p.complock_gameinfo_outdated = complock_gameinfo_outdated;
     p.has_gameinfo_backup = has_backup;
     p.set_current_entries(current);
 }
@@ -245,6 +352,7 @@ fn download_pack_parts_blocking<S: 'static>(
             let ttl = req.title.clone();
             let mut last_pct: Option<u8> = None;
             let mut last_emit: Option<Instant> = None;
+            let allowed = shiv_api::origin_of(&full_url).map(|o| vec![o]);
             client
                 .fetch_cancellable(
                     &full_url,
@@ -288,7 +396,7 @@ fn download_pack_parts_blocking<S: 'static>(
                             );
                         });
                     },
-                    None,
+                    allowed.as_deref(),
                 )
                 .map_err(|e| e.to_string())?;
             base_done = base_done.saturating_add(fs::metadata(&piece_file).map_or(0, |m| m.len()));
@@ -731,4 +839,83 @@ pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shiv_core::sidecar::Sidecar;
+
+    fn pack_with_option(bytes: &[u8]) -> PackLoad {
+        let crc = complock::crc32(bytes);
+        let size = bytes.len();
+        let pack_json = format!(
+            r#"{{"game":"6865","gameinfo":"GameInfo {{ ConVars {{ \"r_a\" \"1\" }} }}","files":{{"opt_a.vpk":{{"title":"Opt A","parts":[{{"name":"pak01_dir.vpk","size":{size},"crc":{crc},"csize":{size},"url":["/dl/opt_a.z"]}}]}}}},"base":[],"option":[{{"id":"opta","group":"g","title":"Opt A","pak":"opt_a.vpk"}}]}}"#
+        );
+        let html = format!(
+            "<html><body><script id=\"pack-data\" type=\"application/json\">{pack_json}</script></body></html>"
+        );
+        complock::load_pack(|_| Ok(html.clone()), None)
+    }
+
+    #[test]
+    fn scan_addons_against_pack_verifies_sidecar_and_unmanaged_vpks() {
+        let payload = b"complock-vpk-bytes";
+        let pack = pack_with_option(payload);
+        let expected_rev = revision(
+            pack.options()
+                .iter()
+                .find(|o| o.id == "opta")
+                .and_then(|o| o.pak.as_ref())
+                .unwrap_or_else(|| unreachable!()),
+        );
+
+        let dir = tempfile::tempdir().unwrap_or_else(|_| unreachable!());
+        let vpk_path = dir.path().join("pak05_dir.vpk");
+        fs::write(&vpk_path, payload).unwrap_or_else(|_| unreachable!());
+
+        // 1. Unmanaged VPK matching (size, crc32) maps cleanly with its revision.
+        let (found, _, _) = scan_addons_against_pack(dir.path(), &pack);
+        let info = found.get("complock-opta").unwrap_or_else(|| unreachable!());
+        assert_eq!(info.version.as_deref(), Some(expected_rev.as_str()));
+        assert!(info.enabled);
+
+        // 2. Modified sidecar-managed file resets version to None unless disk matches current CRC.
+        let sc = Sidecar {
+            mod_id: "complock-opta".into(),
+            name: "Opt A".into(),
+            version: Some(expected_rev.clone()),
+            version_label: None,
+            thumbnail_url: None,
+            vpks: vec!["pak05_dir.vpk".into()],
+            nsfw: None,
+            hero: None,
+            category: None,
+            notes: None,
+            source: None,
+            stamps: sidecar::Stamp::of_files([vpk_path.as_path()])
+                .ok()
+                .map(|st| vec![st]),
+            unverified: None,
+        };
+        let _ = sidecar::write(dir.path(), &sc);
+        fs::write(&vpk_path, b"stale-other-bytes").unwrap_or_else(|_| unreachable!());
+        let (modified, _, _) = scan_addons_against_pack(dir.path(), &pack);
+        assert_eq!(
+            modified
+                .get("complock-opta")
+                .and_then(|i| i.version.as_deref()),
+            None
+        );
+
+        // 3. Restoring matching bytes heals the version check via CRC32 even if stamp differs.
+        fs::write(&vpk_path, payload).unwrap_or_else(|_| unreachable!());
+        let (healed, _, _) = scan_addons_against_pack(dir.path(), &pack);
+        assert_eq!(
+            healed
+                .get("complock-opta")
+                .and_then(|i| i.version.as_deref()),
+            Some(expected_rev.as_str())
+        );
+    }
 }

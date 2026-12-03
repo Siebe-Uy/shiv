@@ -333,6 +333,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) open_local_detail: OpenLocalDetailFn<S>,
     pub(crate) open_gb_link: fn(&mut S, bool, String),
     pub(crate) open_repair: fn(&mut S),
+    pub(crate) refresh_pack: fn(&mut S, bool),
     pub(crate) update_browse_mod: fn(&mut S, String),
     pub(crate) on_mods_changed: fn(&mut S),
 }
@@ -346,7 +347,7 @@ impl<S: 'static> Clone for Hooks<S> {
 impl<S: 'static> Copy for Hooks<S> {}
 
 pub(crate) use view::{overlay_view, view};
-pub(crate) use worker::{enqueue_dropped_files, reload};
+pub(crate) use worker::{enqueue_dropped_files, pump_batch_queue, reload};
 
 fn format_display_blurb(
     m: &InstalledMod,

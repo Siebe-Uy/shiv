@@ -300,6 +300,18 @@ pub(crate) fn complock_sponsor_link() -> &'static str {
     tr(k!("complock.sponsor_link"))
 }
 
+pub(crate) fn complock_update_shiv_title() -> &'static str {
+    tr(k!("complock.update_shiv_title"))
+}
+
+pub(crate) fn complock_update_shiv_body() -> &'static str {
+    tr(k!("complock.update_shiv_body"))
+}
+
+pub(crate) fn complock_offline_notice() -> &'static str {
+    tr(k!("complock.offline_notice"))
+}
+
 pub(crate) fn build_pill(build: &str, date: &str) -> String {
     fmt(
         k!("complock.build_pill"),
