@@ -263,6 +263,9 @@ impl State {
             self.installed.thumb_pixels.clear_and_trim();
         }
         self.screen = next;
+        if !self.is_sample && next == Screen::CompLock {
+            self.complock.enter_live();
+        }
         self.refresh_screen_data(next);
     }
 
@@ -398,6 +401,9 @@ impl State {
             }
         };
         if hide && fallback_screen == Some(self.screen) {
+            if self.screen == Screen::CompLock {
+                self.complock.trim_previews();
+            }
             self.screen = Screen::Browse;
         }
         self.save_app_settings();
@@ -817,8 +823,7 @@ impl State {
                 let activity_path = core_activity::default_path();
                 let activity_entries = activity_path
                     .as_deref()
-                    .map(core_activity::load_from)
-                    .unwrap_or_default();
+                    .map_or_default(core_activity::load_from);
                 let steam_accounts = discover_accounts();
                 let omarchy_theme = os_theme::load_omarchy_theme();
                 BootPayload {
@@ -865,6 +870,9 @@ impl State {
         self.settings_ui.steam_accounts = boot.steam_accounts;
         if matches!(self.probe, ActiveProbe::None) {
             self.screen = Screen::from_startup(boot.app_settings.effective_startup_screen());
+            if !self.is_sample && self.screen == Screen::CompLock {
+                self.complock.enter_live();
+            }
         }
         let nsfw = boot.app_settings.show_nsfw_by_default;
         self.app_settings = boot.app_settings;
@@ -1758,6 +1766,12 @@ mod tests {
         rt.pointer_up(cx, cy);
         rt.frame(0.2);
         assert_eq!(rt.state.screen, Screen::CompLock);
+        assert!(rt.find("complock-intro").is_some());
+        assert!(rt.find("cl-hoppcx").is_none());
+        assert!(rt.find("cl-jcstani").is_none());
+        assert!(rt.find("cl-kofi").is_none());
+        assert!(rt.find("complock-site-link").is_none());
+        assert!(rt.find(shiv_core::complock::DISCORD_URL).is_some());
         assert!(rt.find("dmg-card-vanilla").is_some());
         assert!(rt.find("dmg-card-cumulative").is_some());
         assert!(rt.find("dmg-card-hidden").is_some());
@@ -1900,6 +1914,46 @@ mod tests {
         let many = i18n::mod_count(5);
         assert_ne!(one, few);
         assert_ne!(few, many);
+    }
+
+    #[test]
+    fn complock_intro_sentence_has_all_five_links_across_all_locales() {
+        let _i18n_guard = lock_i18n();
+        let expected_urls = [
+            shiv_core::complock::HOPPCX_URL,
+            shiv_core::complock::JCSTANI_URL,
+            shiv_core::complock::SITE_URL,
+            shiv_core::complock::DISCORD_URL,
+            shiv_core::complock::KOFI_URL,
+        ];
+        for locale in i18n::locales() {
+            let id = locale.id();
+            i18n::apply_locale(LangPref::Fixed(id));
+            let (sentence, links) = complock::build_complock_intro();
+            assert!(!sentence.is_empty(), "empty sentence for locale {id}");
+            assert!(
+                !sentence.contains("{{") && !sentence.contains("}}"),
+                "unexpanded placeholder in locale {id}: {sentence}"
+            );
+            assert_eq!(links.len(), 5, "expected 5 links in locale {id}");
+            for url in expected_urls {
+                assert!(
+                    links.iter().any(|(_, u)| *u == url),
+                    "missing {url} in locale {id}"
+                );
+            }
+            for (range, url) in &links {
+                assert!(
+                    sentence.is_char_boundary(range.start),
+                    "start boundary {id}"
+                );
+                assert!(sentence.is_char_boundary(range.end), "end boundary {id}");
+                assert!(
+                    !sentence[range.clone()].is_empty(),
+                    "empty label for {url} in {id}"
+                );
+            }
+        }
     }
 
     #[test]

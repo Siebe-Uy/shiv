@@ -721,8 +721,7 @@ fn first_file_name(m: &sidecar::InstalledMod) -> String {
     m.vpks
         .first()
         .and_then(|v| v.file.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|n| n.to_string_lossy().into_owned())
 }
 
 /// `mod-313-dir-vpk` from `QOL Lock`: lowercase ASCII alphanumerics kept,

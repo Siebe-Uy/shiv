@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use rune::tok::{radius, type_};
-use rune::{El, SurfaceFit, col, el, icon, row, spacer, text};
+use rune::{El, Link, LinkPaint, Span, SurfaceFit, col, el, icon, rich, row, spacer, text};
 use rune_kit::{
     Button, ButtonVariant, Collapsible, ControlSize, Divider, Kit, SegmentedControl, Switch,
 };
 use shiv_app::runtime::{open_system_link, spawn_open_link};
 use shiv_core::complock::{
-    BuilderPak, Choice, GameinfoCard, HITSOUND_BUILDER_URL, HOPPCX_URL, HPBAR_BUILDER_URL, Hud,
-    JCSTANI_URL, KOFI_URL, PackLoad, PackOption, SITE_URL, site_url,
+    BuilderPak, Choice, DISCORD_URL, GameinfoCard, HITSOUND_BUILDER_URL, HOPPCX_URL,
+    HPBAR_BUILDER_URL, Hud, JCSTANI_URL, KOFI_URL, PackLoad, PackOption, SITE_URL, site_url,
 };
 
 use super::fov_receipt::fov_studio;
@@ -42,7 +42,9 @@ pub(super) fn section_bar<S: 'static>(
             .as_tabs()
             .on_pick(move |s: &mut S, i, _| {
                 if let Some(&sec) = CompLockSection::ALL.get(i) {
-                    lens(s).section = sec;
+                    let c = lens(s);
+                    c.section = sec;
+                    c.sync_damage_anim();
                 }
             })
             .build(kit),
@@ -71,32 +73,43 @@ pub(super) fn open_url_btn<S: 'static>(
     )
 }
 
-pub(super) fn complock_header<S: 'static>(pack: &PackLoad, p: &Palette, kit: &Kit) -> El {
-    let mut header = row().w_full().gap(8.0).center_y().child(
-        col()
-            .grow(1.0)
+pub(crate) fn build_complock_intro() -> (String, Vec<(std::ops::Range<usize>, &'static str)>) {
+    let sponsor = i18n::complock_sponsor_link();
+    let mut sentence = String::new();
+    let mut links = Vec::with_capacity(5);
+    for part in rune_i18n::parts(i18n::complock_intro_template()) {
+        match part {
+            rune_i18n::Part::Text(literal) => sentence.push_str(literal),
+            rune_i18n::Part::Arg(name) => {
+                let target = match name {
+                    "hoppcx" => Some(("HoppCX", HOPPCX_URL)),
+                    "jcstani" => Some(("jcStani", JCSTANI_URL)),
+                    "site" => Some(("deadlockconfig.com", SITE_URL)),
+                    "discord" => Some(("Discord", DISCORD_URL)),
+                    "sponsor" => Some((sponsor, KOFI_URL)),
+                    _ => None,
+                };
+                if let Some((label, url)) = target {
+                    let start = sentence.len();
+                    sentence.push_str(label);
+                    links.push((start..sentence.len(), url));
+                }
+            }
+        }
+    }
+    (sentence, links)
+}
+
+pub(super) fn complock_header<S: 'static>(pack: &PackLoad, p: &Palette) -> El {
+    let mut top = row().w_full().gap(12.0).center_y().child(
+        el().grow(1.0)
             .min_w(0.0)
-            .shrink()
-            .gap(3.0)
-            .child(text(i18n::complock_title()).font(PAGE_TITLE).color(p.text))
-            .child(
-                text(i18n::complock_subtitle())
-                    .font(type_::BODY)
-                    .color(p.text_muted)
-                    .w_full()
-                    .wrap(),
-            ),
+            .child(text(i18n::complock_title()).font(PAGE_TITLE).color(p.text)),
     );
-
-    header = header
-        .child(open_url_btn::<S>("cl-hoppcx", "HoppCX", HOPPCX_URL, kit))
-        .child(open_url_btn::<S>("cl-jcstani", "jcStani", JCSTANI_URL, kit))
-        .child(open_url_btn::<S>("cl-kofi", "Sponsoring", KOFI_URL, kit));
-
     if !pack.game().is_empty() {
-        header = header.child(
-            el().h(30.0)
-                .px(12.0)
+        top = top.child(
+            el().h(28.0)
+                .px(11.0)
                 .center()
                 .radius(radius::SM)
                 .fill(p.pill)
@@ -109,22 +122,35 @@ pub(super) fn complock_header<S: 'static>(pack: &PackLoad, p: &Palette, kit: &Ki
         );
     }
 
-    header.child(
-        el().key("complock-site-link").child(
-            Button::new(i18n::open_site())
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Regular)
-                .on_press(|_: &mut S| {
-                    spawn_open_link(
-                        "shiv-rune-link",
-                        SITE_URL.to_owned(),
-                        Arc::new(open_system_link),
-                        |_| {},
-                    );
-                })
-                .build(kit),
-        ),
-    )
+    let (intro_text, intro_links) = build_complock_intro();
+    let spans: Vec<Span> = intro_links
+        .iter()
+        .map(|(range, _)| {
+            Span::new(range.start, range.end)
+                .color(p.accent)
+                .weight(550.0)
+        })
+        .collect();
+    let hover = LinkPaint::new().color(p.accent).underline(p.accent);
+    let mut intro = rich(intro_text, spans)
+        .key("complock-intro")
+        .font(type_::BODY)
+        .color(p.text_muted)
+        .w_full()
+        .wrap()
+        .on_link(|_: &mut S, url, _| {
+            spawn_open_link(
+                "shiv-rune-link",
+                url.to_owned(),
+                Arc::new(open_system_link),
+                |_| {},
+            );
+        });
+    for (range, url) in intro_links {
+        intro = intro.link(Link::new(range, url).href(url).hover(hover));
+    }
+
+    col().w_full().gap(5.0).child(top).child(intro)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -396,7 +422,9 @@ fn damage_choice_card<S: 'static>(
         .fill(p.sunken)
         .border(1.0, if active { p.accent } else { p.border });
 
-    if let Some(poster) = choice.poster.as_deref()
+    if let Some(anim_px) = state.damage_anim.pixels_for(&choice.id) {
+        poster_box = poster_box.pixels_fit(anim_px, SurfaceFit::Fill);
+    } else if let Some(poster) = choice.poster.as_deref()
         && let Some(url) = site_url(poster)
     {
         if let Some(px) = state.preview_pixels.get(&url) {

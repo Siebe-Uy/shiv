@@ -1,11 +1,15 @@
 //! CompLock Pack Studio powered by `rune-kit` (`Slider`, `Switch`, `RollingText`, `SegmentedControl`, `Button`) and `rune-i18n`.
 
 mod cards;
+#[cfg(test)]
+pub(crate) use cards::build_complock_intro;
+mod damage_anim;
 mod fov_receipt;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use damage_anim::DamageAnimPlayer;
 use rune::tok::TextStyle;
 use rune::{El, ScrollSpec, col, row};
 use rune_kit::Kit;
@@ -96,6 +100,8 @@ pub(crate) struct CompLockState {
     pub(crate) compare_split: f32,
     pub(crate) preview_pool: ThumbPool,
     pub(crate) preview_pixels: ThumbPixels,
+    pub(crate) damage_anim: DamageAnimPlayer,
+    live: bool,
 }
 
 impl CompLockState {
@@ -117,6 +123,8 @@ impl CompLockState {
             compare_split: 0.50,
             preview_pool,
             preview_pixels: ThumbPixels::new(PREVIEW_CACHE_CAP),
+            damage_anim: DamageAnimPlayer::new(),
+            live: false,
         };
         state.reset_defaults();
         state
@@ -173,9 +181,21 @@ impl CompLockState {
         fov.clone_into(&mut self.fov_value);
         self.enabled.insert("lowdetailmap".to_owned());
         self.expanded_preview = expanded_option.map(ToOwned::to_owned);
+        self.live = false;
+        self.damage_anim.set_active(false);
         self.hud_gallery_open = hud_gallery;
         self.compare_split = split.clamp(0.0, 1.0);
         samples::seed_complock_previews(&mut self.preview_pixels, &self.pack);
+    }
+
+    pub(crate) fn enter_live(&mut self) {
+        self.live = true;
+        self.sync_damage_anim();
+    }
+
+    pub(crate) fn sync_damage_anim(&self) {
+        self.damage_anim
+            .set_active(self.live && self.section.shows_base());
     }
 
     pub(crate) fn sync_from_store(&mut self) {
@@ -195,6 +215,8 @@ impl CompLockState {
     }
 
     pub(crate) fn trim_previews(&mut self) {
+        self.live = false;
+        self.damage_anim.set_active(false);
         self.preview_pool.clear();
         self.preview_pixels.clear_and_trim();
     }
@@ -392,7 +414,7 @@ pub(crate) fn view<S: 'static>(
     perf_hooks: performance::Hooks<S>,
 ) -> El {
     let pack = &state.pack;
-    let header = cards::complock_header::<S>(pack, p, kit);
+    let header = cards::complock_header::<S>(pack, p);
     let sections = cards::section_bar(state.section, kit, lens);
     let feed = build_feed(state, perf, game_running, p, kit, lens, perf_hooks);
 

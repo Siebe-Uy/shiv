@@ -118,8 +118,7 @@ impl Client {
     /// [`ApiError::Network`] when the transport or body read fails.
     pub fn perf_catalog(&self, etag: Option<&str>) -> Result<Option<(String, Vec<u8>)>, ApiError> {
         let url = format!("{}/v2/perf-catalog", self.base);
-        let headers: Vec<(&str, &str)> =
-            etag.map(|e| vec![("If-None-Match", e)]).unwrap_or_default();
+        let headers: Vec<(&str, &str)> = etag.map_or_else(Vec::new, |e| vec![("If-None-Match", e)]);
         let mut resp = get_with_redirects(&self.api, &url, &headers, None)?;
         if resp.status().as_u16() == 304 {
             return Ok(None);
