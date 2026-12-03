@@ -3912,6 +3912,7 @@ name = "shiv-api"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "memchr",
  "serde",
  "serde_json",
  "tempfile",

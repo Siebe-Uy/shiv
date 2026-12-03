@@ -6,7 +6,7 @@
 //! [`API_ORIGIN`] and [`ASSET_ORIGINS`].
 
 use crate::error::ApiError;
-use crate::http::{get_with_redirects, shared_meta_agent};
+use crate::http::{get_with_redirects, shared_api_agent};
 
 /// The repository Shiv's releases are published to.
 pub const UPDATES_REPO: &str = "Siebe-Uy/shiv";
@@ -177,7 +177,7 @@ fn pinned_text(
     user_agent: &str,
     limit: u64,
 ) -> Result<String, ApiError> {
-    let agent = shared_meta_agent();
+    let agent = shared_api_agent();
     let mut resp = get_with_redirects(&agent, url, &[("user-agent", user_agent)], Some(origins))?;
     let bytes = resp
         .body_mut()

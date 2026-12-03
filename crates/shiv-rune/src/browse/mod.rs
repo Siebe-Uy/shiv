@@ -886,8 +886,6 @@ impl<S: 'static> Copy for Hooks<S> {}
 
 /// Converts a native `dmm-source` listing into a [`ModDto`] for Browse & Detail views.
 pub(crate) fn native_listing_to_mod_dto(source: &AddedSource, listing: &NativeListing) -> ModDto {
-    let mut tags = listing.tags.clone();
-    tags.insert(0, source.name.clone());
     ModDto {
         id: source.mod_id_of(&listing.id),
         remote_id: listing.id.clone(),
@@ -903,9 +901,7 @@ pub(crate) fn native_listing_to_mod_dto(source: &AddedSource, listing: &NativeLi
         author: listing.author.clone(),
         category: listing.content_type.clone(),
         hero: listing.hero.clone(),
-        tags,
         images: listing.images.clone(),
-        thumbnail_url: listing.images.first().cloned(),
         remote_url: listing.homepage_url.clone(),
         is_nsfw: listing.nsfw.unwrap_or(false),
         remote_updated_at: listing.updated_at.clone().or_else(|| {

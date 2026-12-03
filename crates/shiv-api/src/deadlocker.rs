@@ -7,7 +7,7 @@ use serde::Deserialize;
 use ureq::Agent;
 
 use crate::error::ApiError;
-use crate::http::{get_with_redirects, shared_short_agent};
+use crate::http::{get_with_redirects, shared_api_agent};
 
 const DEFAULT_BASE: &str = "https://deadlocker.net/api/v1";
 /// The answer is a few hundred bytes of JSON; images arrive as URLs.
@@ -45,7 +45,7 @@ impl DeadlockerClient {
     pub fn new(base_url: &str) -> Self {
         Self {
             base: base_url.trim_end_matches('/').to_owned(),
-            agent: shared_short_agent(),
+            agent: shared_api_agent(),
         }
     }
 

@@ -12,7 +12,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use ureq::Agent;
 
 use crate::error::ApiError;
-use crate::http::{deserialize_null_default, get_with_redirects, shared_short_agent};
+use crate::http::{deserialize_null_default, get_with_redirects, shared_api_agent};
 
 const DEFAULT_BASE: &str = "https://gamebanana.com/apiv11";
 const PER_PAGE: u32 = 15;
@@ -246,7 +246,7 @@ impl GameBananaClient {
     pub fn new(base_url: &str) -> Self {
         Self {
             base: base_url.trim_end_matches('/').to_owned(),
-            agent: shared_short_agent(),
+            agent: shared_api_agent(),
         }
     }
 

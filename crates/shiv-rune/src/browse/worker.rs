@@ -257,7 +257,7 @@ fn run_download_install_blocking<S: 'static>(
         name: mod_dto.name.clone(),
         version: mod_dto.version().map(ToOwned::to_owned),
         version_label: mod_dto.version().map(ToOwned::to_owned),
-        thumbnail_url: mod_dto.thumbnail_url.clone(),
+        thumbnail_url: mod_dto.effective_thumbnail_url().map(ToOwned::to_owned),
         nsfw: mod_dto.is_nsfw,
         hero: mod_dto.hero.clone(),
         category: mod_dto.category.clone(),

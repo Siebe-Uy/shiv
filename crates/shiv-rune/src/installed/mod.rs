@@ -419,9 +419,11 @@ pub(super) fn build_row_item(
         version,
         notes,
         display_blurb,
-        thumb_url: sc
-            .and_then(|s| s.thumbnail_url.clone())
-            .or_else(|| cat_match.and_then(|c| c.thumbnail_url.clone())),
+        thumb_url: sc.and_then(|s| s.thumbnail_url.clone()).or_else(|| {
+            cat_match
+                .and_then(shiv_api::ModDto::effective_thumbnail_url)
+                .map(ToOwned::to_owned)
+        }),
         nsfw: sc
             .and_then(|s| s.nsfw)
             .or_else(|| cat_match.map(|c| c.is_nsfw))
