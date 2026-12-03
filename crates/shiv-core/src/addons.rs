@@ -158,7 +158,7 @@ pub fn set_enabled(vpk: &InstalledVpk, enabled: bool) -> Result<(), AddonsError>
         .and_then(|n| n.to_str())
         .ok_or_else(|| AddonsError::NotAPak(vpk.file.clone()))?;
     let stem = name.strip_suffix(DISABLED_EXT).unwrap_or(name);
-    let dir = vpk.file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dir = vpk.file.parent().map_or_default(Path::to_path_buf);
 
     let mut stems = vec![stem.to_owned()];
     if let Some((number, PakKind::Dir)) = parse_pak(stem) {

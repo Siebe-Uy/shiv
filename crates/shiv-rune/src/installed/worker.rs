@@ -56,9 +56,7 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
         move || -> Result<(Vec<InstalledMod>, Vec<RowItem>, bool), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             let grouped = sidecar::group(&paths.addons);
-            let reg_sources = Registry::load(&paths)
-                .map(|r| r.sources().to_vec())
-                .unwrap_or_default();
+            let reg_sources = Registry::load(&paths).map_or_default(|r| r.sources().to_vec());
             let stale = overlay_state(&paths) == OverlayState::Stale;
 
             let mut rows = Vec::with_capacity(grouped.len());
@@ -219,8 +217,7 @@ pub(super) fn submit_pak_slot<S: 'static>(s: &mut S, mod_id: &str, hooks: Hooks<
     let raw = write(s)
         .pak_inputs
         .get(mod_id)
-        .map(|e| e.text.clone())
-        .unwrap_or_default();
+        .map_or_default(|e| e.text.clone());
     if let Ok(pos) = raw.trim().parse::<usize>()
         && pos > 0
     {

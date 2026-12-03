@@ -263,6 +263,9 @@ impl State {
             self.installed.thumb_pixels.clear_and_trim();
         }
         self.screen = next;
+        if !self.is_sample && next == Screen::CompLock {
+            self.complock.enter_live();
+        }
         self.refresh_screen_data(next);
     }
 
@@ -398,6 +401,9 @@ impl State {
             }
         };
         if hide && fallback_screen == Some(self.screen) {
+            if self.screen == Screen::CompLock {
+                self.complock.trim_previews();
+            }
             self.screen = Screen::Browse;
         }
         self.save_app_settings();
@@ -817,8 +823,7 @@ impl State {
                 let activity_path = core_activity::default_path();
                 let activity_entries = activity_path
                     .as_deref()
-                    .map(core_activity::load_from)
-                    .unwrap_or_default();
+                    .map_or_default(core_activity::load_from);
                 let steam_accounts = discover_accounts();
                 let omarchy_theme = os_theme::load_omarchy_theme();
                 BootPayload {
@@ -864,7 +869,14 @@ impl State {
         );
         self.settings_ui.steam_accounts = boot.steam_accounts;
         if matches!(self.probe, ActiveProbe::None) {
-            self.screen = Screen::from_startup(boot.app_settings.effective_startup_screen());
+            let next = Screen::from_startup(boot.app_settings.effective_startup_screen());
+            if !self.is_sample && self.screen == Screen::CompLock && next != Screen::CompLock {
+                self.complock.trim_previews();
+            }
+            self.screen = next;
+            if !self.is_sample && self.screen == Screen::CompLock {
+                self.complock.enter_live();
+            }
         }
         let nsfw = boot.app_settings.show_nsfw_by_default;
         self.app_settings = boot.app_settings;
@@ -1470,6 +1482,11 @@ fn main() {
                 );
             }
         })
+        .on_visibility(|st: &mut State, visible, _| {
+            if !st.is_sample {
+                st.complock.set_window_visible(visible);
+            }
+        })
         .on_key_capture(on_key_capture_event)
         .on_file_drag(|st: &mut State, over, _| {
             st.installed.drag_hovering = over;
@@ -1515,7 +1532,7 @@ fn main() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::browse::{CategoryFilter, is_audio_mod};
     use crate::complock::{
@@ -1529,7 +1546,7 @@ mod tests {
 
     static I18N_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn lock_i18n() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn lock_i18n() -> std::sync::MutexGuard<'static, ()> {
         I18N_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1758,6 +1775,12 @@ mod tests {
         rt.pointer_up(cx, cy);
         rt.frame(0.2);
         assert_eq!(rt.state.screen, Screen::CompLock);
+        assert!(rt.find("complock-intro").is_some());
+        assert!(rt.find("cl-hoppcx").is_none());
+        assert!(rt.find("cl-jcstani").is_none());
+        assert!(rt.find("cl-kofi").is_none());
+        assert!(rt.find("complock-site-link").is_none());
+        assert!(rt.find(shiv_core::complock::DISCORD_URL).is_some());
         assert!(rt.find("dmg-card-vanilla").is_some());
         assert!(rt.find("dmg-card-cumulative").is_some());
         assert!(rt.find("dmg-card-hidden").is_some());

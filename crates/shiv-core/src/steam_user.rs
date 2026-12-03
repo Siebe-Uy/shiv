@@ -256,9 +256,7 @@ pub(crate) fn read_loginusers_in(steam_dir: &Path) -> Vec<SteamAccount> {
     {
         return Vec::new();
     }
-    String::from_utf8(buf)
-        .map(|text| parse_loginusers_vdf(&text))
-        .unwrap_or_default()
+    String::from_utf8(buf).map_or_default(|text| parse_loginusers_vdf(&text))
 }
 
 /// Discover Steam accounts inside a single Steam installation directory.

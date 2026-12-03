@@ -1,11 +1,13 @@
 //! CompLock Pack Studio powered by `rune-kit` (`Slider`, `Switch`, `RollingText`, `SegmentedControl`, `Button`) and `rune-i18n`.
 
 mod cards;
+mod damage_anim;
 mod fov_receipt;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use damage_anim::DamageAnimPlayer;
 use rune::tok::TextStyle;
 use rune::{El, ScrollSpec, col, row};
 use rune_kit::Kit;
@@ -96,6 +98,9 @@ pub(crate) struct CompLockState {
     pub(crate) compare_split: f32,
     pub(crate) preview_pool: ThumbPool,
     pub(crate) preview_pixels: ThumbPixels,
+    pub(crate) damage_anim: DamageAnimPlayer,
+    live: bool,
+    window_visible: bool,
 }
 
 impl CompLockState {
@@ -117,6 +122,9 @@ impl CompLockState {
             compare_split: 0.50,
             preview_pool,
             preview_pixels: ThumbPixels::new(PREVIEW_CACHE_CAP),
+            damage_anim: DamageAnimPlayer::new(),
+            live: false,
+            window_visible: true,
         };
         state.reset_defaults();
         state
@@ -158,6 +166,7 @@ impl CompLockState {
         self.expanded_preview = None;
         self.hud_gallery_open = false;
         self.compare_split = 0.50;
+        self.sync_damage_anim();
     }
 
     pub(crate) fn seed_showcase(
@@ -173,9 +182,26 @@ impl CompLockState {
         fov.clone_into(&mut self.fov_value);
         self.enabled.insert("lowdetailmap".to_owned());
         self.expanded_preview = expanded_option.map(ToOwned::to_owned);
+        self.live = false;
+        self.damage_anim.set_active(false);
         self.hud_gallery_open = hud_gallery;
         self.compare_split = split.clamp(0.0, 1.0);
         samples::seed_complock_previews(&mut self.preview_pixels, &self.pack);
+    }
+
+    pub(crate) fn enter_live(&mut self) {
+        self.live = true;
+        self.sync_damage_anim();
+    }
+
+    pub(crate) fn set_window_visible(&mut self, visible: bool) {
+        self.window_visible = visible;
+        self.sync_damage_anim();
+    }
+
+    pub(crate) fn sync_damage_anim(&self) {
+        self.damage_anim
+            .set_active(self.live && self.window_visible && self.section.shows_base());
     }
 
     pub(crate) fn sync_from_store(&mut self) {
@@ -195,6 +221,8 @@ impl CompLockState {
     }
 
     pub(crate) fn trim_previews(&mut self) {
+        self.live = false;
+        self.damage_anim.set_active(false);
         self.preview_pool.clear();
         self.preview_pixels.clear_and_trim();
     }
@@ -392,7 +420,7 @@ pub(crate) fn view<S: 'static>(
     perf_hooks: performance::Hooks<S>,
 ) -> El {
     let pack = &state.pack;
-    let header = cards::complock_header::<S>(pack, p, kit);
+    let header = cards::complock_header::<S>(pack, p);
     let sections = cards::section_bar(state.section, kit, lens);
     let feed = build_feed(state, perf, game_running, p, kit, lens, perf_hooks);
 
@@ -440,4 +468,72 @@ pub(crate) fn view<S: 'static>(
         root = root.child(footer);
     }
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damage_anim_tracks_live_section_reset_and_window_visibility() {
+        let mut state = CompLockState::new();
+        assert!(state.damage_anim.pixels_for("vanilla").is_none());
+
+        state.enter_live();
+        assert!(state.damage_anim.pixels_for("vanilla").is_some());
+
+        state.section = CompLockSection::Effects;
+        state.sync_damage_anim();
+        assert!(state.damage_anim.pixels_for("vanilla").is_none());
+
+        state.reset_defaults();
+        assert_eq!(state.section, CompLockSection::All);
+        assert!(state.damage_anim.pixels_for("vanilla").is_some());
+
+        state.set_window_visible(false);
+        assert!(state.damage_anim.pixels_for("vanilla").is_none());
+
+        state.set_window_visible(true);
+        assert!(state.damage_anim.pixels_for("vanilla").is_some());
+    }
+
+    #[test]
+    fn complock_intro_sentence_has_all_five_links_across_all_locales() {
+        let _i18n_guard = crate::tests::lock_i18n();
+        let expected_urls = [
+            shiv_core::complock::HOPPCX_URL,
+            shiv_core::complock::JCSTANI_URL,
+            shiv_core::complock::SITE_URL,
+            shiv_core::complock::DISCORD_URL,
+            shiv_core::complock::KOFI_URL,
+        ];
+        for locale in i18n::locales() {
+            let id = locale.id();
+            i18n::apply_locale(crate::i18n::LangPref::Fixed(id));
+            let (sentence, links) = cards::build_complock_intro();
+            assert!(!sentence.is_empty(), "empty sentence for locale {id}");
+            assert!(
+                !sentence.contains("{{") && !sentence.contains("}}"),
+                "unexpanded placeholder in locale {id}: {sentence}"
+            );
+            assert_eq!(links.len(), 5, "expected 5 links in locale {id}");
+            for url in expected_urls {
+                assert!(
+                    links.iter().any(|(_, u)| *u == url),
+                    "missing {url} in locale {id}"
+                );
+            }
+            for (range, url) in &links {
+                assert!(
+                    sentence.is_char_boundary(range.start),
+                    "start boundary {id}"
+                );
+                assert!(sentence.is_char_boundary(range.end), "end boundary {id}");
+                assert!(
+                    !sentence[range.clone()].is_empty(),
+                    "empty label for {url} in {id}"
+                );
+            }
+        }
+    }
 }

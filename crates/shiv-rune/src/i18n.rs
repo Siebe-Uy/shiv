@@ -288,8 +288,12 @@ pub(crate) fn complock_title() -> &'static str {
     tr(k!("complock.title"))
 }
 
-pub(crate) fn complock_subtitle() -> &'static str {
-    tr(k!("complock.subtitle"))
+pub(crate) fn complock_intro_template() -> &'static str {
+    tr(k!("complock.intro"))
+}
+
+pub(crate) fn complock_sponsor_link() -> &'static str {
+    tr(k!("complock.sponsor_link"))
 }
 
 pub(crate) fn build_pill(build: &str, date: &str) -> String {
@@ -297,10 +301,6 @@ pub(crate) fn build_pill(build: &str, date: &str) -> String {
         k!("complock.build_pill"),
         &[("build", &build), ("date", &date)],
     )
-}
-
-pub(crate) fn open_site() -> &'static str {
-    tr(k!("complock.open_site"))
 }
 
 pub(crate) fn section_all() -> &'static str {

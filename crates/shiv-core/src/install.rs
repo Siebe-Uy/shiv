@@ -750,14 +750,11 @@ fn place_in_slots(
         Vec::new()
     };
     let replaced_slots: BTreeSet<u32> = look_alikes.iter().map(|o| o.slot).collect();
-    let mut above_slots: Vec<u32> = reserved
-        .checked_add(1)
-        .map(|start| {
-            (start..=addons::PAK_CAPACITY)
-                .filter(|n| !used.contains(n) && !claimed.contains(n))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut above_slots: Vec<u32> = reserved.checked_add(1).map_or_default(|start| {
+        (start..=addons::PAK_CAPACITY)
+            .filter(|n| !used.contains(n) && !claimed.contains(n))
+            .collect()
+    });
     let to_move_count = mods
         .iter()
         .flat_map(|m| &m.vpks)
@@ -777,14 +774,11 @@ fn place_in_slots(
         let names = remove_occupants(addons_dir, &mods, &look_alikes)?;
         mods = sidecar::group(addons_dir);
         used = crate::pak_slot::occupied(addons_dir)?;
-        above_slots = reserved
-            .checked_add(1)
-            .map(|start| {
-                (start..=addons::PAK_CAPACITY)
-                    .filter(|n| !used.contains(n) && !claimed.contains(n))
-                    .collect()
-            })
-            .unwrap_or_default();
+        above_slots = reserved.checked_add(1).map_or_default(|start| {
+            (start..=addons::PAK_CAPACITY)
+                .filter(|n| !used.contains(n) && !claimed.contains(n))
+                .collect()
+        });
         names
     };
     let foreign_slots: BTreeSet<u32> = occupants.iter().map(|o| o.slot).collect();
@@ -875,10 +869,7 @@ fn occupants_in(
             let Some(file) = vpk.file.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let remote = incoming
-                .get(&slot)
-                .map(|p| vpk_paths(p))
-                .unwrap_or_default();
+            let remote = incoming.get(&slot).map_or_default(|p| vpk_paths(p));
             occupants.push(SlotOccupant {
                 file: file.to_owned(),
                 slot,
@@ -1176,8 +1167,7 @@ pub fn install_local_with_cancel(
 ) -> Result<Sidecar, InstallError> {
     let fallback = file
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string_lossy().into_owned());
     let name = match name.trim() {
         "" => fallback,
         n => n.to_owned(),
@@ -1883,7 +1873,7 @@ fn collect_vpks(root: &Path) -> Result<Vec<StagedVpk>, InstallError> {
         let Some(name) = file.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
             continue;
         };
-        let parent = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        let parent = file.parent().map_or_default(Path::to_path_buf);
         match parse_pak(&name) {
             Some((num, PakKind::Chunk(digits))) => {
                 chunks
@@ -2519,8 +2509,7 @@ fn source_name(file: &Path) -> Option<String> {
 fn file_stem(file: &Path) -> String {
     let name = file
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|n| n.to_string_lossy().into_owned());
     let name = name.strip_suffix(DISABLED_EXT).unwrap_or(&name).to_owned();
     Path::new(&name)
         .file_stem()
@@ -2530,14 +2519,12 @@ fn file_stem(file: &Path) -> String {
 
 /// Inner file paths of one dir VPK; empty when it cannot be parsed.
 fn vpk_paths(file: &Path) -> BTreeSet<String> {
-    vpk_parser::VpkParser::parse_directory_from_file(file)
-        .map(|entries| {
-            entries
-                .into_iter()
-                .map(|e| e.full_path.to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default()
+    vpk_parser::VpkParser::parse_directory_from_file(file).map_or_default(|entries| {
+        entries
+            .into_iter()
+            .map(|e| e.full_path.to_ascii_lowercase())
+            .collect()
+    })
 }
 
 #[cfg(test)]

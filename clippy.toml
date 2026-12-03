@@ -1,1 +1,2 @@
+msrv = "1.98.1"
 doc-valid-idents = ["CompLock", "ConVars", "GameBanana", "OpenGL", "OpenVPN", "SoundStack", "SteamID", "Wayland", "Windows", ".."]
