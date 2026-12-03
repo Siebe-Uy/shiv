@@ -27,7 +27,7 @@ symphonia = { version = "0.5", default-features = false, optional = true, featur
   "vorbis",
   "wav",
 ] }
-crc = "3.0"
+crc32fast = "1"
 # Vendored Source 2 codecs (see src/source2). These are their dependencies.
 bitflags = "2"
 byteorder = "1"

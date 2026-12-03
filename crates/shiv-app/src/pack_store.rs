@@ -94,7 +94,7 @@ impl PackStore {
             return Arc::clone(pack);
         }
         let mut guard = self.pack.write().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(guard.get_or_insert_with(|| Arc::new(complock::baked_pack())))
+        Arc::clone(guard.get_or_insert_with(complock::baked_pack_arc))
     }
 
     /// Whether a background artifact fetch is currently in flight.

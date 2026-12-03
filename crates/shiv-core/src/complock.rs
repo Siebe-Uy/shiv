@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use kv_parser::{ParseOptions, SourceDocument, SourceKind};
@@ -305,6 +305,20 @@ struct RawEstScale {
     avg: f64,
     #[serde(default)]
     low: f64,
+}
+
+#[derive(Deserialize)]
+struct RawArtifact {
+    #[serde(default)]
+    app_min: Option<serde_json::Value>,
+    gameinfo: String,
+    #[serde(default)]
+    est_scale: Option<RawEstScale>,
+    base: Vec<RawBase>,
+    #[serde(default)]
+    group: Vec<RawGroup>,
+    option: Vec<RawOption>,
+    files: BTreeMap<String, RawPak>,
 }
 
 #[derive(Deserialize)]
@@ -682,15 +696,8 @@ struct PackData {
     options: Vec<PackOption>,
 }
 
-static PACK: OnceLock<PackData> = OnceLock::new();
-
 fn pack_data() -> &'static PackData {
-    PACK.get_or_init(|| parse_pack(OPTIONS).unwrap_or_default())
-}
-
-fn parse_pack_value(value: serde_json::Value) -> Option<PackData> {
-    let raw: RawDoc = serde_json::from_value(value).ok()?;
-    Some(pack_from_raw(&raw))
+    &baked_pack_cell().data
 }
 
 fn parse_pack(text: &str) -> Option<PackData> {
@@ -699,8 +706,28 @@ fn parse_pack(text: &str) -> Option<PackData> {
 }
 
 fn pack_from_raw(raw: &RawDoc) -> PackData {
+    build_pack_data(
+        raw.est_scale.as_ref(),
+        &raw.base,
+        &raw.group,
+        &raw.option,
+        &raw.files,
+    )
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "maps raw CompLock artifact tables to typed runtime structs in one pass"
+)]
+fn build_pack_data(
+    raw_est_scale: Option<&RawEstScale>,
+    raw_base: &[RawBase],
+    raw_group: &[RawGroup],
+    raw_option: &[RawOption],
+    raw_files: &BTreeMap<String, RawPak>,
+) -> PackData {
     let pak = |name: &Option<String>| {
-        name.as_deref().and_then(|n| raw.files.get(n)).map(|p| Pak {
+        name.as_deref().and_then(|n| raw_files.get(n)).map(|p| Pak {
             title: p.title.clone(),
             parts: p
                 .parts
@@ -733,18 +760,17 @@ fn pack_from_raw(raw: &RawDoc) -> PackData {
         convars: c.gameinfo.clone(),
         off_convars: c.gameinfo_off.clone(),
     };
-    let hud = raw.base.iter().find(|b| !b.choice.is_empty());
-    let gameinfo = raw.base.iter().find(|b| b.fov.is_some());
+    let hud = raw_base.iter().find(|b| !b.choice.is_empty());
+    let gameinfo = raw_base.iter().find(|b| b.fov.is_some());
     PackData {
-        est_scale: raw.est_scale.as_ref().map(|s| EstScale {
+        est_scale: raw_est_scale.map(|s| EstScale {
             n: s.n,
             avg: s.avg,
             low: s.low,
         }),
         hud: hud.map(|h| parse_hud(h, &pak, &choice)),
         gameinfo: gameinfo.map(parse_gameinfo),
-        groups: raw
-            .group
+        groups: raw_group
             .iter()
             .map(|g| Group {
                 id: g.id.clone(),
@@ -752,8 +778,7 @@ fn pack_from_raw(raw: &RawDoc) -> PackData {
                 text: g.text.clone(),
             })
             .collect(),
-        options: raw
-            .option
+        options: raw_option
             .iter()
             .map(|o| PackOption {
                 id: o.id.clone(),
@@ -903,6 +928,7 @@ pub struct PackLoad {
     fetched: String,
     gameinfo_text: String,
     data: PackData,
+    entries: Arc<[ConfigEntry]>,
 }
 
 impl PackLoad {
@@ -1000,7 +1026,19 @@ impl PackLoad {
     /// CompLock's ConVars as staged entries, from this pack's gameinfo text.
     #[must_use]
     pub fn entries(&self) -> Vec<ConfigEntry> {
-        entries_of(&self.gameinfo_text)
+        self.entries.to_vec()
+    }
+
+    /// Borrow precomputed CompLock ConVars without cloning into a `Vec`.
+    #[must_use]
+    pub fn entries_slice(&self) -> &[ConfigEntry] {
+        &self.entries
+    }
+
+    /// Number of staged CompLock `ConVar` entries.
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
     }
 
     /// When the site stamped `mod_id` (`complock-*`) as updated, falling back
@@ -1041,21 +1079,34 @@ impl PackLoad {
     }
 }
 
-/// The pack shipped in this build. The screen shows it until a live artifact
-/// or a cache loads, and again when both fail or wait on a newer model.
-#[must_use]
-pub fn baked_pack() -> PackLoad {
-    static BAKED: OnceLock<PackLoad> = OnceLock::new();
-    BAKED
-        .get_or_init(|| PackLoad {
+fn baked_pack_cell() -> &'static Arc<PackLoad> {
+    static BAKED: OnceLock<Arc<PackLoad>> = OnceLock::new();
+    BAKED.get_or_init(|| {
+        let gameinfo_text = GAMEINFO.to_owned();
+        let entries: Arc<[ConfigEntry]> = entries_of(&gameinfo_text).into();
+        Arc::new(PackLoad {
             origin: PackOrigin::Baked,
             compat: Compatibility::Adopted,
             game: game().to_owned(),
             fetched: fetched().to_owned(),
-            gameinfo_text: GAMEINFO.to_owned(),
-            data: pack_data().clone(),
+            gameinfo_text,
+            data: parse_pack(OPTIONS).unwrap_or_default(),
+            entries,
         })
-        .clone()
+    })
+}
+
+/// Shared handle to the pack shipped in this build.
+#[must_use]
+pub fn baked_pack_arc() -> Arc<PackLoad> {
+    Arc::clone(baked_pack_cell())
+}
+
+/// The pack shipped in this build. The screen shows it until a live artifact
+/// or a cache loads, and again when both fail or wait on a newer model.
+#[must_use]
+pub fn baked_pack() -> PackLoad {
+    (**baked_pack_cell()).clone()
 }
 
 /// `<user cache>/shiv`, the directory [`load_pack`] writes `pack-data.json`
@@ -1120,17 +1171,15 @@ pub fn load_pack(
     {
         return load_fallback(cache_dir);
     }
-    let Some(value) = parse_artifact_value(&pack_text) else {
+    let Some(artifact) = parse_artifact(&pack_text) else {
         return load_fallback(cache_dir);
     };
-    if app_requires_newer_shiv_value(&value) {
+    if artifact.app_min.as_ref().is_some_and(app_min_is_newer) {
         let mut fallback = load_fallback(cache_dir);
         fallback.compat = Compatibility::AppMinExceeded;
         return fallback;
     }
-    let Some(load) = pack_from_value(value, meta, PackOrigin::Live, Compatibility::Adopted) else {
-        return load_fallback(cache_dir);
-    };
+    let load = pack_from_artifact(artifact, meta, PackOrigin::Live, Compatibility::Adopted);
     if let Some(dir) = cache_dir
         && write_cache_file(dir, PACK_CACHE_FILE, &pack_text).is_ok()
     {
@@ -1143,14 +1192,10 @@ pub fn load_pack(
 /// Missing, zero, a non-number, and a pack that is not the site's shape are not.
 #[must_use]
 pub fn app_requires_newer_shiv(pack_json: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(pack_json) else {
+    let Some(artifact) = parse_artifact(pack_json) else {
         return false;
     };
-    app_requires_newer_shiv_value(&value)
-}
-
-fn app_requires_newer_shiv_value(value: &serde_json::Value) -> bool {
-    value.get("app_min").is_some_and(app_min_is_newer)
+    artifact.app_min.as_ref().is_some_and(app_min_is_newer)
 }
 
 fn load_fallback(cache_dir: Option<&Path>) -> PackLoad {
@@ -1161,12 +1206,8 @@ fn load_fallback(cache_dir: Option<&Path>) -> PackLoad {
 
 fn load_cached(cache_dir: &Path) -> Option<(ArtifactMeta, PackLoad)> {
     let meta_path = cache_dir.join(PACK_META_CACHE_FILE);
-    let pack_path = cache_dir.join(PACK_CACHE_FILE);
     let max_meta = u64::try_from(MAX_META_BYTES).unwrap_or(u64::MAX);
-    let max_pack = u64::try_from(MAX_PACK_BYTES).unwrap_or(u64::MAX);
-    if std::fs::metadata(&meta_path).ok()?.len() > max_meta
-        || std::fs::metadata(&pack_path).ok()?.len() > max_pack
-    {
+    if std::fs::metadata(&meta_path).ok()?.len() > max_meta {
         return None;
     }
     let meta_text = std::fs::read_to_string(&meta_path).ok()?;
@@ -1174,21 +1215,26 @@ fn load_cached(cache_dir: &Path) -> Option<(ArtifactMeta, PackLoad)> {
     if meta.schema != ARTIFACT_SCHEMA || meta.model > MODEL_LEVEL || meta.model < baked_model() {
         return None;
     }
+    let pack_path = cache_dir.join(PACK_CACHE_FILE);
+    let max_pack = u64::try_from(MAX_PACK_BYTES).unwrap_or(u64::MAX);
+    if std::fs::metadata(&pack_path).ok()?.len() > max_pack {
+        return None;
+    }
     let pack_text = std::fs::read_to_string(&pack_path).ok()?;
     if pack_text.len() > MAX_PACK_BYTES || sha256_hex_of(pack_text.as_bytes()) != meta.source_sha256
     {
         return None;
     }
-    let value = parse_artifact_value(&pack_text)?;
-    if app_requires_newer_shiv_value(&value) {
+    let artifact = parse_artifact(&pack_text)?;
+    if artifact.app_min.as_ref().is_some_and(app_min_is_newer) {
         return None;
     }
-    let load = pack_from_value(
-        value,
+    let load = pack_from_artifact(
+        artifact,
         meta.clone(),
         PackOrigin::Cache,
         Compatibility::Adopted,
-    )?;
+    );
     Some((meta, load))
 }
 
@@ -1237,33 +1283,33 @@ fn sha256_hex_of(bytes: &[u8]) -> String {
     sha_hex(&Sha256::digest(bytes))
 }
 
-fn parse_artifact_value(json: &str) -> Option<serde_json::Value> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let valid_shape = value.get("files").is_some_and(serde_json::Value::is_object)
-        && value.get("base").is_some_and(serde_json::Value::is_array)
-        && value.get("option").is_some_and(serde_json::Value::is_array)
-        && value
-            .get("gameinfo")
-            .is_some_and(serde_json::Value::is_string);
-    valid_shape.then_some(value)
+fn parse_artifact(json: &str) -> Option<RawArtifact> {
+    serde_json::from_str(json).ok()
 }
 
-fn pack_from_value(
-    value: serde_json::Value,
+fn pack_from_artifact(
+    raw: RawArtifact,
     meta: ArtifactMeta,
     origin: PackOrigin,
     compat: Compatibility,
-) -> Option<PackLoad> {
-    let gameinfo_text = value.get("gameinfo")?.as_str()?.to_owned();
-    let data = parse_pack_value(value)?;
-    Some(PackLoad {
+) -> PackLoad {
+    let data = build_pack_data(
+        raw.est_scale.as_ref(),
+        &raw.base,
+        &raw.group,
+        &raw.option,
+        &raw.files,
+    );
+    let entries: Arc<[ConfigEntry]> = entries_of(&raw.gameinfo).into();
+    PackLoad {
         origin,
         compat,
         game: meta.game,
         fetched: meta.fetched,
-        gameinfo_text,
+        gameinfo_text: raw.gameinfo,
         data,
-    })
+        entries,
+    }
 }
 
 fn app_min_is_newer(min: &serde_json::Value) -> bool {
@@ -1411,12 +1457,14 @@ pub fn unpack_pak(
             ));
         }
         let mut chain = Pieces::new(pieces)?;
-        let mut decoder = flate2::read::DeflateDecoder::new(&mut chain);
+        let buffered = std::io::BufReader::with_capacity(COPY, &mut chain);
+        let mut decoder = flate2::read::DeflateDecoder::new(buffered);
         let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
         let mut buf = vec![0u8; COPY];
         let mut written = 0u64;
         let mut crc_hasher = crc32fast::Hasher::new();
-        let mut sha = Sha256::new();
+        let want_prefix = url_sha_prefix(url);
+        let mut sha = want_prefix.map(|_| Sha256::new());
         let mut head = [0u8; 4];
         let mut head_len = 0usize;
         loop {
@@ -1439,7 +1487,9 @@ pub fn unpack_pak(
             }
             std::io::Write::write_all(&mut file, chunk).map_err(|e| e.to_string())?;
             crc_hasher.update(chunk);
-            sha.update(chunk);
+            if let Some(h) = &mut sha {
+                h.update(chunk);
+            }
             written = next;
         }
         drop(file);
@@ -1457,8 +1507,8 @@ pub fn unpack_pak(
                 "the part's CRC is {crc:#x}, the pack data declares {crc_wanted:#x}"
             ));
         }
-        if let Some(prefix) = url_sha_prefix(url) {
-            let hex = sha_hex(&sha.finalize());
+        if let (Some(prefix), Some(h)) = (want_prefix, sha) {
+            let hex = sha_hex(&h.finalize());
             if !hex.starts_with(prefix) {
                 return Err(format!(
                     "the part's SHA-256 does not start with {prefix}; nothing replaced"
@@ -1560,7 +1610,7 @@ pub fn crc32_file(path: &Path) -> std::io::Result<u32> {
     use std::io::Read as _;
     let mut file = std::fs::File::open(path)?;
     let mut hasher = crc32fast::Hasher::new();
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
@@ -1733,6 +1783,14 @@ pub fn claim_reusable(
 }
 
 fn find_reusable(addons: &Path, part: &Part) -> std::io::Result<Option<PathBuf>> {
+    let direct = addons.join(&part.name);
+    if let Ok(meta) = std::fs::metadata(&direct)
+        && meta.is_file()
+        && meta.len() == part.size
+        && crc32_file(&direct)? == part.crc
+    {
+        return Ok(Some(direct));
+    }
     let entries = match std::fs::read_dir(addons) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1744,7 +1802,7 @@ fn find_reusable(addons: &Path, part: &Part) -> std::io::Result<Option<PathBuf>>
         let Some(name) = entry.file_name().into_string().ok() else {
             continue;
         };
-        if crate::addons::parse_pak(&name).is_none() {
+        if name == part.name || crate::addons::parse_pak(&name).is_none() {
             continue;
         }
         let path = entry.path();
@@ -2090,19 +2148,34 @@ pub fn any_enabled(addons: &std::path::Path) -> bool {
 #[must_use]
 pub fn hud_installed(addons: &std::path::Path) -> bool {
     let hud_mod_id = format!("{MOD_PREFIX}{HUD_ID}");
-    crate::sidecar::group(addons).into_iter().any(|m| {
-        if !m.vpks.iter().any(|v| v.enabled) {
-            return false;
-        }
-        if m.sidecar.as_ref().is_some_and(|s| s.mod_id == hud_mod_id) {
-            return true;
-        }
-        m.vpks.iter().filter(|v| v.enabled).any(|v| {
-            inspect_vpk(&v.file, m.sidecar.as_ref())
-                .identity
-                .is_some_and(|id| id.title.to_ascii_lowercase().contains("hud++"))
-        })
+    let mods = crate::sidecar::group(addons);
+    if mods.iter().any(|m| {
+        m.vpks.iter().any(|v| v.enabled)
+            && m.sidecar.as_ref().is_some_and(|s| s.mod_id == hud_mod_id)
+    }) {
+        return true;
+    }
+    mods.iter().any(|m| {
+        m.sidecar.as_ref().is_none_or(|s| s.mod_id != hud_mod_id)
+            && m.vpks.iter().filter(|v| v.enabled).any(|v| {
+                inspect_vpk(&v.file, m.sidecar.as_ref())
+                    .identity
+                    .is_some_and(|id| id.title.to_ascii_lowercase().contains("hud++"))
+            })
     })
+}
+
+type OpenVpk = (
+    std::fs::File,
+    vpk_parser::VpkHeader,
+    Vec<(vpk_parser::VpkEntry, u64)>,
+);
+
+fn open_and_parse_vpk(vpk: &std::path::Path) -> Option<OpenVpk> {
+    let mut file = std::fs::File::open(vpk).ok()?;
+    let (header, entries) =
+        vpk_parser::VpkParser::parse_header_and_preload_offsets_from_open_file(&mut file).ok()?;
+    Some((file, header, entries))
 }
 
 /// Inspect a dir VPK once for both CompLock identity (`addoninfo.txt`) and
@@ -2113,23 +2186,17 @@ pub fn inspect_vpk(
     sidecar: Option<&crate::sidecar::Sidecar>,
 ) -> VpkInspection {
     let legacy_builder = legacy_builder_from_sidecar(sidecar);
-    let Ok(header) = vpk_parser::VpkParser::header_from_file(vpk) else {
+    let Some((mut file, header, entries)) = open_and_parse_vpk(vpk) else {
         return VpkInspection {
             identity: None,
             builder_pak: legacy_builder,
         };
     };
-    let Ok(entries) = vpk_parser::VpkParser::parse_directory_with_preload_from_file(vpk) else {
-        return VpkInspection {
-            identity: None,
-            builder_pak: legacy_builder,
-        };
-    };
-    let identity = addoninfo_from_entries(vpk, &header, &entries)
+    let identity = addoninfo_from_open_vpk(&mut file, &header, &entries)
         .as_deref()
         .and_then(parse_identity);
     let builder_pak = legacy_builder.or_else(|| {
-        detect_builder_from_entries(vpk, &header, &entries, sidecar, identity.as_ref())
+        detect_builder_from_open_vpk(&mut file, &header, &entries, sidecar, |_| identity.clone())
     });
     VpkInspection {
         identity,
@@ -2148,26 +2215,28 @@ fn legacy_builder_from_sidecar(sidecar: Option<&crate::sidecar::Sidecar>) -> Opt
     None
 }
 
-fn detect_builder_from_entries(
-    vpk: &std::path::Path,
+fn detect_builder_from_open_vpk(
+    file: &mut std::fs::File,
     header: &vpk_parser::VpkHeader,
-    entries: &[(vpk_parser::VpkEntry, Vec<u8>)],
+    entries: &[(vpk_parser::VpkEntry, u64)],
     sidecar: Option<&crate::sidecar::Sidecar>,
-    identity: Option<&Identity>,
+    mut lazy_identity: impl FnMut(&mut std::fs::File) -> Option<Identity>,
 ) -> Option<BuilderPak> {
-    if let Some((sheet_entry, sheet_preload)) = entries.iter().find(|(e, _)| {
+    if let Some((sheet_entry, sheet_preload_off)) = entries.iter().find(|(e, _)| {
         e.full_path
             .eq_ignore_ascii_case("panorama/styles/unit_status_v2.vcss_c")
     }) {
         const HPBAR_STYLE_MARK: &[u8] = b"/* ---- HP Bar Builder style ---- */";
         const MAX_CSS_BYTES: u32 = 4 * 1024 * 1024;
-        let has_custom = read_vpk_entry(
-            vpk,
+        let has_custom = vpk_parser::VpkParser::read_entry_from_open_file(
+            file,
             header,
             sheet_entry,
-            sheet_preload.clone(),
-            MAX_CSS_BYTES,
+            *sheet_preload_off,
+            Some(MAX_CSS_BYTES),
         )
+        .ok()
+        .flatten()
         .is_some_and(|bytes| {
             bytes
                 .windows(HPBAR_STYLE_MARK.len())
@@ -2177,7 +2246,8 @@ fn detect_builder_from_entries(
             return Some(BuilderPak::HpBars { custom: true });
         }
         let is_complock_hpbars = sidecar.is_some_and(|s| s.mod_id == "complock-hpbars")
-            || identity.is_some_and(|id| id.title.to_ascii_lowercase().contains("hp bars"));
+            || lazy_identity(file)
+                .is_some_and(|id| id.title.to_ascii_lowercase().contains("hp bars"));
         if is_complock_hpbars {
             return Some(BuilderPak::HpBars { custom: false });
         }
@@ -2203,11 +2273,30 @@ pub fn detect_builder_pak(
     if let Some(legacy) = legacy_builder_from_sidecar(sidecar) {
         return Some(legacy);
     }
-    let header = vpk_parser::VpkParser::header_from_file(vpk).ok()?;
-    let entries = vpk_parser::VpkParser::parse_directory_with_preload_from_file(vpk).ok()?;
-    let addoninfo = addoninfo_from_entries(vpk, &header, &entries);
-    let identity = addoninfo.as_deref().and_then(parse_identity);
-    detect_builder_from_entries(vpk, &header, &entries, sidecar, identity.as_ref())
+    let (mut file, header, entries) = open_and_parse_vpk(vpk)?;
+    detect_builder_from_open_vpk(&mut file, &header, &entries, sidecar, |f| {
+        addoninfo_from_open_vpk(f, &header, &entries)
+            .as_deref()
+            .and_then(parse_identity)
+    })
+}
+
+/// Inspect a dir VPK in a single open for both its lowercase inner paths and
+/// CompLock builder-pak signature (`HP Bars` / `Hitsound`).
+pub(crate) fn inspect_vpk_paths_and_builder(
+    vpk: &std::path::Path,
+) -> Option<(std::collections::BTreeSet<String>, Option<BuilderPak>)> {
+    let (mut file, header, entries) = open_and_parse_vpk(vpk)?;
+    let paths = entries
+        .iter()
+        .map(|(e, _)| e.full_path.to_ascii_lowercase())
+        .collect();
+    let builder = detect_builder_from_open_vpk(&mut file, &header, &entries, None, |f| {
+        addoninfo_from_open_vpk(f, &header, &entries)
+            .as_deref()
+            .and_then(parse_identity)
+    });
+    Some((paths, builder))
 }
 
 /// What the site publishes for a CompLock pak Shiv did not install, known
@@ -2259,47 +2348,28 @@ fn published_for_title_in(
 /// the entry lives in the dir file itself (archive index 0x7fff), the
 /// bytes after the tree.
 fn addoninfo_text(vpk: &std::path::Path) -> Option<String> {
-    let header = vpk_parser::VpkParser::header_from_file(vpk).ok()?;
-    let entries = vpk_parser::VpkParser::parse_directory_with_preload_from_file(vpk).ok()?;
-    addoninfo_from_entries(vpk, &header, &entries)
+    let (mut file, header, entries) = open_and_parse_vpk(vpk)?;
+    addoninfo_from_open_vpk(&mut file, &header, &entries)
 }
 
-fn addoninfo_from_entries(
-    vpk: &std::path::Path,
+fn addoninfo_from_open_vpk(
+    file: &mut std::fs::File,
     header: &vpk_parser::VpkHeader,
-    entries: &[(vpk_parser::VpkEntry, Vec<u8>)],
+    entries: &[(vpk_parser::VpkEntry, u64)],
 ) -> Option<String> {
     const MAX_ADDONINFO: u32 = 64 * 1024;
-    let (entry, preload) = entries
+    let (entry, preload_off) = entries
         .iter()
         .find(|(e, _)| e.filename.eq_ignore_ascii_case("addoninfo") && e.ext == "txt")?;
-    let bytes = read_vpk_entry(vpk, header, entry, preload.clone(), MAX_ADDONINFO)?;
+    let bytes = vpk_parser::VpkParser::read_entry_from_open_file(
+        file,
+        header,
+        entry,
+        *preload_off,
+        Some(MAX_ADDONINFO),
+    )
+    .ok()??;
     String::from_utf8(bytes).ok()
-}
-
-fn read_vpk_entry(
-    vpk: &std::path::Path,
-    header: &vpk_parser::VpkHeader,
-    entry: &vpk_parser::VpkEntry,
-    mut bytes: Vec<u8>,
-    max_len: u32,
-) -> Option<Vec<u8>> {
-    use std::io::{Read as _, Seek as _};
-    const IN_DIR_FILE: u16 = 0x7fff;
-    if entry.entry_length > 0 {
-        if entry.archive_index != IN_DIR_FILE || entry.entry_length > max_len {
-            return None;
-        }
-        let start = vpk_parser::VpkParser::header_size(header.version)
-            + u64::from(header.tree_length)
-            + u64::from(entry.entry_offset);
-        let mut file = std::fs::File::open(vpk).ok()?;
-        file.seek(std::io::SeekFrom::Start(start)).ok()?;
-        let mut rest = vec![0u8; entry.entry_length as usize];
-        file.read_exact(&mut rest).ok()?;
-        bytes.extend_from_slice(&rest);
-    }
-    Some(bytes)
 }
 
 /// What the daily watch found wrong with a fresh pack-data: each reason it

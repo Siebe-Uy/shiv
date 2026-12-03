@@ -208,8 +208,9 @@ impl Registry {
         self.sources.push(source);
         self.sources.sort_by(|a, b| {
             a.name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase())
+                .bytes()
+                .map(|b| b.to_ascii_lowercase())
+                .cmp(b.name.bytes().map(|b| b.to_ascii_lowercase()))
         });
         self.save()
     }
@@ -382,7 +383,7 @@ fn stream_digests(
     let mut file = fs::File::open(path).map_err(io_err)?;
     let mut sha = want_sha256.then(Sha256::new);
     let mut md5 = want_md5.then(Md5::new);
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = file.read(&mut buf).map_err(io_err)?;
         if n == 0 {

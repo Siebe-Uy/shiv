@@ -4747,7 +4747,7 @@ dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "byteorder",
- "crc",
+ "crc32fast",
  "half",
  "image",
  "intel_tex_2",

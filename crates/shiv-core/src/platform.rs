@@ -19,17 +19,47 @@ pub struct ProcessView {
 /// Names (process name and argv[0] basename) of every running process.
 #[cfg(target_os = "linux")]
 pub fn process_names() -> Vec<String> {
-    scan_proc_with(true, &mut |_, _| false)
+    scan_proc_with(true, true, &mut |_, _| false)
         .into_iter()
-        .flat_map(|view| view.names)
+        .flat_map(|(_, view)| view.names)
         .collect()
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn matching_process_views(
+pub(crate) fn first_matching_process_pid(
+    mut matches: impl FnMut(&ProcessView) -> bool,
     mut want_exe: impl FnMut(&[String], Option<&str>) -> bool,
-) -> Vec<ProcessView> {
-    scan_proc_with(false, &mut want_exe)
+) -> Option<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(pid_str) = file_name.to_str() else {
+            continue;
+        };
+        if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        let dir = entry.path();
+        if let Some(view) = inspect_proc_dir(&dir, false, &mut want_exe)
+            && matches(&view)
+        {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn first_matching_process_pid(
+    _matches: impl FnMut(&ProcessView) -> bool,
+    _want_exe: impl FnMut(&[String], Option<&str>) -> bool,
+) -> Option<u32> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -44,58 +74,87 @@ fn read_proc_comm(path: &std::path::Path) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn scan_proc_with(
+fn read_proc_argv0(path: &std::path::Path, names: &mut Vec<String>) -> Option<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 512];
+    let n = file.read(&mut buf).ok()?;
+    let slice = &buf[..n];
+    let nul = slice.iter().position(|b| *b == 0).unwrap_or(slice.len());
+    let argv0_bytes = &slice[..nul];
+    if argv0_bytes.is_empty() {
+        return None;
+    }
+    let argv0 = String::from_utf8_lossy(argv0_bytes);
+    if let Some(base) = argv0.rsplit(['/', '\\']).next()
+        && !base.is_empty()
+    {
+        names.push(base.to_owned());
+    }
+    Some(argv0.into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn inspect_proc_dir(
+    dir: &std::path::Path,
     keep_all: bool,
     want_exe: &mut impl FnMut(&[String], Option<&str>) -> bool,
-) -> Vec<ProcessView> {
+) -> Option<ProcessView> {
+    let mut names = Vec::new();
+    if let Some(comm) = read_proc_comm(&dir.join("comm")) {
+        names.push(comm);
+    }
+    let argv0 = read_proc_argv0(&dir.join("cmdline"), &mut names);
+    if want_exe(&names, argv0.as_deref()) {
+        let exe = std::fs::read_link(dir.join("exe"));
+        let cwd = std::fs::read_link(dir.join("cwd")).ok();
+        Some(ProcessView {
+            names,
+            exe: exe.as_ref().ok().cloned(),
+            exe_unreadable: exe.is_err(),
+            argv0,
+            cwd,
+        })
+    } else if keep_all {
+        Some(ProcessView {
+            names,
+            exe: None,
+            exe_unreadable: false,
+            argv0,
+            cwd: None,
+        })
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn scan_proc_with(
+    keep_all: bool,
+    collect_all: bool,
+    want_exe: &mut impl FnMut(&[String], Option<&str>) -> bool,
+) -> Vec<(u32, ProcessView)> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
     let mut views = Vec::new();
     for entry in entries.flatten() {
         let file_name = entry.file_name();
-        let is_pid = file_name
-            .to_str()
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        if !is_pid {
+        let Some(pid_str) = file_name.to_str() else {
+            continue;
+        };
+        if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
         let dir = entry.path();
-        let mut names = Vec::new();
-        if let Some(comm) = read_proc_comm(&dir.join("comm")) {
-            names.push(comm);
-        }
-        let argv0 = std::fs::read(dir.join("cmdline")).ok().and_then(|cmdline| {
-            let argv0 = cmdline.split(|b| *b == 0).next()?;
-            let argv0 = String::from_utf8_lossy(argv0);
-            if argv0.is_empty() {
-                return None;
+        if let Some(view) = inspect_proc_dir(&dir, keep_all, want_exe) {
+            views.push((pid, view));
+            if !collect_all {
+                break;
             }
-            if let Some(base) = argv0.rsplit(['/', '\\']).next()
-                && !base.is_empty()
-            {
-                names.push(base.to_string());
-            }
-            Some(argv0.into_owned())
-        });
-        if want_exe(&names, argv0.as_deref()) {
-            let exe = std::fs::read_link(dir.join("exe"));
-            let cwd = std::fs::read_link(dir.join("cwd")).ok();
-            views.push(ProcessView {
-                names,
-                exe: exe.as_ref().ok().cloned(),
-                exe_unreadable: exe.is_err(),
-                argv0,
-                cwd,
-            });
-        } else if keep_all {
-            views.push(ProcessView {
-                names,
-                exe: None,
-                exe_unreadable: false,
-                argv0,
-                cwd: None,
-            });
         }
     }
     views

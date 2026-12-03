@@ -706,6 +706,33 @@ enum ObservedMod {
     Standalone(ModId, StandaloneMod),
 }
 
+fn precheck_mod(
+    m: &Installed,
+) -> Result<Option<localization_overlay::LocalizationModInput>, RepairError> {
+    let input = m.input();
+    if localization_overlay::has_checkable_resources(&input)? {
+        Ok(Some(input))
+    } else {
+        Ok(None)
+    }
+}
+
+fn observe_prechecked_mod(
+    game: &Arc<GameIndex>,
+    prechecked: Result<Option<localization_overlay::LocalizationModInput>, RepairError>,
+    id: &ModId,
+    observed: &mut VdataHistoryIndex,
+    version: Option<u32>,
+    recorded: &mut BTreeSet<String>,
+) -> Result<ObservedMod, RepairError> {
+    let Some(input) = prechecked? else {
+        return Ok(ObservedMod::Uncovered);
+    };
+    let (standalone, _) = StandaloneMod::observe(game, input, observed, version, recorded)?;
+    Ok(ObservedMod::Standalone(id.clone(), standalone))
+}
+
+#[cfg(test)]
 fn observe_mod(
     game: &Arc<GameIndex>,
     m: &Installed,
@@ -713,12 +740,8 @@ fn observe_mod(
     version: Option<u32>,
     recorded: &mut BTreeSet<String>,
 ) -> Result<ObservedMod, RepairError> {
-    let input = m.input();
-    if !localization_overlay::has_checkable_resources(&input)? {
-        return Ok(ObservedMod::Uncovered);
-    }
-    let (standalone, _) = StandaloneMod::observe(game, input, observed, version, recorded)?;
-    Ok(ObservedMod::Standalone(m.id.clone(), standalone))
+    let prechecked = precheck_mod(m);
+    observe_prechecked_mod(game, prechecked, &m.id, observed, version, recorded)
 }
 
 type ModCheckOutcome = Result<(ModFindings, Vec<String>), RepairError>;
@@ -882,27 +905,42 @@ fn analyze_installed(
     if installed.is_empty() {
         return Vec::new();
     }
-    let game = match GameIndex::open(&citadel(paths)) {
-        Ok(game) => Arc::new(game),
-        Err(error) => {
-            let reason = format!("Could not read the game files: {error}");
-            return installed
-                .iter()
-                .map(|m| not_checked(m, reason.clone()))
-                .collect();
-        }
+    let prechecked: Vec<_> = installed.iter().map(precheck_mod).collect();
+    let outcomes: Vec<ModCheckOutcome> = if prechecked.iter().any(|res| matches!(res, Ok(Some(_))))
+    {
+        let game = match GameIndex::open(&citadel(paths)) {
+            Ok(game) => Arc::new(game),
+            Err(error) => {
+                let reason = format!("Could not read the game files: {error}");
+                return installed
+                    .iter()
+                    .map(|m| not_checked(m, reason.clone()))
+                    .collect();
+            }
+        };
+        // Learned only in memory here; `apply` saves what it learns.
+        let mut observed = load_history(&overlay_dir(paths));
+        // Decoded once for all mods here and freed when the check returns.
+        let _embedded = VdataHistoryIndex::embedded();
+        let mut recorded = BTreeSet::new();
+        // Learn every mod's game tables sequentially before parallel analyses borrow `observed`.
+        let observing: Vec<_> = installed
+            .iter()
+            .zip(prechecked)
+            .map(|(m, check)| {
+                observe_prechecked_mod(&game, check, &m.id, &mut observed, version, &mut recorded)
+            })
+            .collect();
+        analyse_mods(observing, &observed)
+    } else {
+        prechecked
+            .into_iter()
+            .map(|res| match res {
+                Ok(_) => Ok((ModFindings::uncovered(), Vec::new())),
+                Err(error) => Err(error),
+            })
+            .collect()
     };
-    // Learned only in memory here; `apply` saves what it learns.
-    let mut observed = load_history(&overlay_dir(paths));
-    // Decoded once for all mods here and freed when the check returns.
-    let _embedded = VdataHistoryIndex::embedded();
-    let mut recorded = BTreeSet::new();
-    // Learn every mod's game tables sequentially before parallel analyses borrow `observed`.
-    let observing: Vec<_> = installed
-        .iter()
-        .map(|m| observe_mod(&game, m, &mut observed, version, &mut recorded))
-        .collect();
-    let outcomes = analyse_mods(observing, &observed);
     let checked_at = rfc3339_utc_now();
     let mut out = Vec::with_capacity(installed.len());
     for (m, outcome) in installed.iter().zip(outcomes) {

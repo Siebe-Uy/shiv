@@ -147,6 +147,19 @@ pub fn is_running() -> bool {
     any_deadlock_process(names.iter().map(String::as_str))
 }
 
+/// Return the PID of a matching game process (`deadlock`, `project8`, `citadel`)
+/// belonging to `root`, short-circuiting the process scan on first match.
+#[must_use]
+pub fn running_pid_at(root: &Path) -> Option<u32> {
+    let canon_root = std::fs::canonicalize(root).ok();
+    platform::first_matching_process_pid(
+        |view| process_is_this_install(view, root, canon_root.as_deref()),
+        |names, argv0| {
+            names.iter().any(|n| is_game_process_name(n)) || argv0.is_some_and(is_game_process_name)
+        },
+    )
+}
+
 /// True while a game process (`deadlock`, `project8`, `citadel`) is this
 /// install. `root` is the Deadlock folder (`GamePaths::root`): the executable
 /// path, `argv[0]` under Proton, or working directory has to start with it (or
@@ -155,11 +168,7 @@ pub fn is_running() -> bool {
 /// read counts as this install.
 #[must_use]
 pub fn running_at(root: &Path) -> bool {
-    let views = platform::matching_process_views(|names, argv0| {
-        names.iter().any(|n| is_game_process_name(n)) || argv0.is_some_and(is_game_process_name)
-    });
-    let canon_root = std::fs::canonicalize(root).ok();
-    running_among_with_canonical(&views, root, canon_root.as_deref())
+    running_pid_at(root).is_some()
 }
 
 /// [`locate`] then [`running_at`]. A machine with no install falls back to
@@ -177,6 +186,7 @@ pub(crate) fn running_among(views: &[platform::ProcessView], root: &Path) -> boo
     running_among_with_canonical(views, root, None)
 }
 
+#[cfg(test)]
 fn running_among_with_canonical(
     views: &[platform::ProcessView],
     root: &Path,
