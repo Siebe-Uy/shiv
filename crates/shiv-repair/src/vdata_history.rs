@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
+#[cfg(not(test))]
+use std::sync::{Mutex, PoisonError, Weak};
 use vpkmanager::source2::kv3::{Seg as Kv3Seg, Value as Kv3Value};
 
 const MAGIC: &[u8; 8] = b"DMMVDH03";
