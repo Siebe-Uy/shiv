@@ -175,6 +175,7 @@ pub(crate) struct State {
     clipboard: ClipboardState,
     pending_clipboard: Option<ResolvedClipboard>,
     omarchy_theme: Option<OmarchyTheme>,
+    #[cfg(target_os = "linux")]
     omarchy_refreshing: bool,
     theme_cache: RefCell<Option<CachedTheme>>,
     is_sample: bool,
@@ -213,6 +214,7 @@ impl State {
             clipboard: ClipboardState::default(),
             pending_clipboard: None,
             omarchy_theme: None,
+            #[cfg(target_os = "linux")]
             omarchy_refreshing: false,
             theme_cache: RefCell::new(None),
             is_sample: false,
@@ -912,34 +914,32 @@ impl State {
         self.start_live_load();
     }
 
+    #[cfg(target_os = "linux")]
     fn refresh_omarchy_theme(&mut self) {
-        #[cfg(target_os = "linux")]
+        if self.is_sample
+            || self.omarchy_refreshing
+            || (self.prefs.theme != ThemeId::System && self.screen != Screen::Settings)
         {
-            if self.is_sample
-                || self.omarchy_refreshing
-                || (self.prefs.theme != ThemeId::System && self.screen != Screen::Settings)
-            {
-                return;
-            }
-            let Some(handle) = self.handle.clone() else {
-                return;
-            };
-            self.omarchy_refreshing = true;
-            spawn_worker(
-                "shiv-rune-omarchy",
-                os_theme::load_omarchy_theme,
-                move |res| {
-                    handle.update(move |s, _| {
-                        s.omarchy_refreshing = false;
-                        if let Ok(next) = res
-                            && s.omarchy_theme != next
-                        {
-                            s.omarchy_theme = next;
-                        }
-                    });
-                },
-            );
+            return;
         }
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        self.omarchy_refreshing = true;
+        spawn_worker(
+            "shiv-rune-omarchy",
+            os_theme::load_omarchy_theme,
+            move |res| {
+                handle.update(move |s, _| {
+                    s.omarchy_refreshing = false;
+                    if let Ok(next) = res
+                        && s.omarchy_theme != next
+                    {
+                        s.omarchy_theme = next;
+                    }
+                });
+            },
+        );
     }
 
     fn start_live_load(&mut self) {
@@ -1493,6 +1493,7 @@ fn main() {
         .on_focus(|st: &mut State, focused, _| {
             if !st.is_sample {
                 st.complock.set_window_focused(focused);
+                #[cfg(target_os = "linux")]
                 if focused {
                     st.refresh_omarchy_theme();
                 }

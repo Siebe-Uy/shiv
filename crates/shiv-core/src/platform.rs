@@ -169,13 +169,6 @@ pub fn process_names() -> Vec<String> {
     Vec::new()
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn matching_process_views(
-    mut _want_exe: impl FnMut(&[String], Option<&str>) -> bool,
-) -> Vec<ProcessView> {
-    Vec::new()
-}
-
 /// Steam installation roots to try when steamlocate finds none (Linux).
 #[cfg(target_os = "linux")]
 pub fn default_steam_dirs() -> Vec<PathBuf> {
