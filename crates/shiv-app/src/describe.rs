@@ -87,10 +87,26 @@ fn parse_plain(raw: &str, max_chars: usize, single_line: bool) -> String {
     if raw.is_empty() || max_chars == 0 {
         return String::new();
     }
-    let html = looks_like_html(raw);
-    let mut out = Out::new(max_chars, single_line);
+    let html = !single_line && looks_like_html(raw);
+    let mut out = Out::new(max_chars, raw.len(), single_line);
+    let bytes = raw.as_bytes();
     let mut i = 0;
-    while i < raw.len() && out.chars <= max_chars {
+    while i < bytes.len() && out.chars <= max_chars {
+        let b = bytes[i];
+        if b.is_ascii_graphic() && !matches!(b, b'<' | b'[' | b'&') {
+            let max_take = (max_chars + 1).saturating_sub(out.chars);
+            let mut run = 1usize;
+            while run < max_take
+                && i + run < bytes.len()
+                && bytes[i + run].is_ascii_graphic()
+                && !matches!(bytes[i + run], b'<' | b'[' | b'&')
+            {
+                run += 1;
+            }
+            out.push_str_run(&raw[i..i + run], run);
+            i += run;
+            continue;
+        }
         let rest = &raw[i..];
         let Some(c) = rest.chars().next() else { break };
         match c {
@@ -144,14 +160,28 @@ struct Out {
 }
 
 impl Out {
-    fn new(max_chars: usize, single_line: bool) -> Self {
+    fn new(max_chars: usize, raw_len: usize, single_line: bool) -> Self {
         Self {
-            s: String::with_capacity(max_chars.min(256)),
+            s: String::with_capacity(raw_len.min(max_chars).min(256)),
             chars: 0,
             max_chars,
             pending_space: false,
             single_line,
         }
+    }
+
+    fn flush_space(&mut self) {
+        if self.pending_space && !self.s.is_empty() && !self.s.ends_with('\n') {
+            self.s.push(' ');
+            self.chars += 1;
+        }
+        self.pending_space = false;
+    }
+
+    fn push_str_run(&mut self, run: &str, char_count: usize) {
+        self.flush_space();
+        self.s.push_str(run);
+        self.chars += char_count;
     }
 
     fn trailing_newlines(&self) -> usize {
@@ -161,11 +191,7 @@ impl Out {
     /// A visible character; a pending space is written first, except at the
     /// start of a line.
     fn push(&mut self, c: char) {
-        if self.pending_space && !self.s.is_empty() && !self.s.ends_with('\n') {
-            self.s.push(' ');
-            self.chars += 1;
-        }
-        self.pending_space = false;
+        self.flush_space();
         self.s.push(c);
         self.chars += 1;
     }
@@ -245,11 +271,13 @@ impl Out {
         } else {
             200
         };
-        let head = match head.rfind(char::is_whitespace) {
-            Some(ws) if ws > 0 && cut - ws < window => &head[..ws],
-            _ => head,
+        let new_end = match head.rfind(char::is_whitespace) {
+            Some(ws) if ws > 0 && cut - ws < window => head[..ws].trim_end().len(),
+            _ => head.trim_end().len(),
         };
-        format!("{}\u{2026}", head.trim_end())
+        self.s.truncate(new_end);
+        self.s.push('\u{2026}');
+        self.s
     }
 }
 
@@ -344,17 +372,30 @@ fn is_format_char(c: char) -> bool {
 /// allowed), so an apostrophe in `<a title=it's>` or in text after a stray
 /// `<b` does not swallow what follows. `None` when the tag never closes.
 fn tag_end(tag: &str) -> Option<usize> {
-    let mut quote = None;
+    let mut quote: Option<u8> = None;
     let mut after_eq = false;
-    for (at, c) in tag.char_indices() {
-        match (quote, c) {
-            (None, '"' | '\'') if after_eq => quote = Some(c),
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '>') => return Some(at + 1),
-            (None, '=') => after_eq = true,
-            (None, c) if c.is_whitespace() => {}
-            (None, _) => after_eq = false,
+    let bytes = tag.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            match (quote, b) {
+                (None, b'"' | b'\'') if after_eq => quote = Some(b),
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, b'>') => return Some(i + 1),
+                (None, b'=') => after_eq = true,
+                (None, c) if c.is_ascii_whitespace() => {}
+                (None, _) => after_eq = false,
+            }
+            i += 1;
+        } else if let Some(ch) = tag[i..].chars().next() {
+            if quote.is_none() && !ch.is_whitespace() {
+                after_eq = false;
+            }
+            i += ch.len_utf8();
+        } else {
+            break;
         }
     }
     None
