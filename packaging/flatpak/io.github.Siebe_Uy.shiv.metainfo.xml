@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.14.0" date="2026-12-03">
+      <description>
+        <p>Rune memory and 120 Hz scroll optimizations, opt-in rune-perf diagnostics, and faster tests and CI.</p>
+      </description>
+    </release>
     <release version="0.13.0" date="2026-12-02">
       <description>
         <p>add feature-complete Rune GPU desktop frontend (shiv-rune)</p>
