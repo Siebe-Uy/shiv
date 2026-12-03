@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use rune::tok::{TextStyle, type_};
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, ScrollBar};
 use shiv_api::SourceDescriptor;
 use shiv_core::registry::AddedSource;
 use shiv_core::settings::{AppSettings, NavLayout, StartupScreen};
@@ -19,6 +19,7 @@ use shiv_core::steam_user::{SteamAccount, TrackerSite};
 use crate::i18n::{self, LangPref};
 use crate::prefs::UiPrefs;
 use crate::theme::{ColorMode, Palette, SystemThemeCtx, ThemeId};
+use crate::ui_kit;
 use crate::updater::UpdaterState;
 
 pub(super) const KICKER: TextStyle = TextStyle::new(10.5, 700.0).mono().tracking(0.8);
@@ -238,6 +239,7 @@ pub(crate) fn view<S: 'static>(
             stick_bottom: false,
         })
         .child(content)
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, ctx.kit))
 }
 
 pub(crate) use sources::registries_manager_body;

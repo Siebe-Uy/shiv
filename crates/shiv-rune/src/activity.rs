@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use rune::tok::{radius, type_};
 use rune::{El, ScrollSpec, col, el, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar};
 use shiv_app::format::fmt_size;
 use shiv_app::runtime::{SerialWriter, open_system_folder, spawn_worker};
 use shiv_core::activity::{
@@ -389,7 +389,7 @@ pub(crate) fn view<S: 'static>(
         ));
     }
 
-    let mut body = col().w_full().gap(16.0).pr(6.0);
+    let mut body = col().w_full().gap(16.0).pr(14.0);
     if !state.active.is_empty() {
         body = body.child(active_section(state, p, kit, hooks));
     }
@@ -405,7 +405,8 @@ pub(crate) fn view<S: 'static>(
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .child(body),
+            .child(body)
+            .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
     )
 }
 

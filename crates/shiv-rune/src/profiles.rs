@@ -2,7 +2,7 @@
 
 use rune::tok::{radius, type_};
 use rune::{AppHandle, Cursor, El, ScrollSpec, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
 use shiv_core::profiles::{self, Profile};
@@ -550,7 +550,7 @@ pub(crate) fn view<S: 'static>(
         .child(el().grow(1.0).min_w(0.0).child(create_input))
         .child(el().key("profiles-create-btn").child(create_btn.build(kit)));
 
-    let mut list = col().w_full().gap(10.0).pr(6.0);
+    let mut list = col().w_full().gap(10.0).pr(14.0);
     for row_item in &state.rows {
         list = list.child(profile_card(state, row_item, locked, p, kit, hooks));
     }
@@ -565,7 +565,8 @@ pub(crate) fn view<S: 'static>(
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .child(list),
+            .child(list)
+            .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
     )
 }
 

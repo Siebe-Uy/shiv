@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rune::tok::{radius, type_};
 use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, col, el, icon, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, Switch};
 use shiv_api::ModDto;
 use shiv_app::format::{fmt_count, fmt_size};
 use shiv_app::runtime::{open_system_link, spawn_open_link};
@@ -520,7 +520,8 @@ pub(crate) fn download_picker_modal<S: 'static>(
             el().w_full()
                 .max_h(320.0)
                 .scroll(ScrollSpec::default())
-                .child(list),
+                .child(list.pr(12.0))
+                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
         )
         .child(ui_kit::modal_footer(vec![
             Button::new("Cancel")
@@ -600,7 +601,8 @@ pub(crate) fn registries_modal<S: 'static>(
             el().w_full()
                 .max_h(520.0)
                 .scroll(ScrollSpec::default())
-                .child(body),
+                .child(body.pr(12.0))
+                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
         );
 
     Some(ui_kit::modal_backdrop(

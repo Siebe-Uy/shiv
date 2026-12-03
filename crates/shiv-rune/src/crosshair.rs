@@ -2,7 +2,7 @@
 
 use rune::tok::{radius, type_};
 use rune::{AppHandle, Color, Cursor, El, ScrollSpec, Tx, col, el, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Slider, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch};
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
 use shiv_core::complock;
@@ -609,15 +609,19 @@ fn controls_column<S: 'static>(
     let pips_card = crosshair_pips_card(cfg, p, kit, write);
     let dot_card = crosshair_dot_card(cfg, p, kit, write);
 
-    el().w(380.0).h_full().scroll(ScrollSpec::default()).child(
-        col()
-            .w_full()
-            .gap(12.0)
-            .pr(8.0)
-            .child(color_card)
-            .child(pips_card)
-            .child(dot_card),
-    )
+    el().w(380.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .w_full()
+                .gap(12.0)
+                .pr(14.0)
+                .child(color_card)
+                .child(pips_card)
+                .child(dot_card),
+        )
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
 }
 
 fn crosshair_color_card<S: 'static>(

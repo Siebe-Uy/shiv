@@ -2,7 +2,7 @@
 
 use rune::tok::{TextStyle, radius, type_};
 use rune::{Color, Cursor, El, Icon, TextEdit, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBarStyle, TextInput};
 
 use crate::icons;
 use crate::theme::Palette;
@@ -313,4 +313,15 @@ pub(crate) fn modal_footer(actions: Vec<El>) -> El {
         r = r.child(act);
     }
     r
+}
+
+/// Shared vertical scroll bar style for Shiv viewports: always shown while
+/// content overflows so mouse-only users without a scroll wheel can drag or
+/// page every scrollable area, and hidden automatically when content fits.
+pub(crate) fn scrollbar_style(p: &Palette, kit: &Kit) -> ScrollBarStyle {
+    ScrollBarStyle::from_kit(kit)
+        .always_visible()
+        .thumb(p.border_strong)
+        .thumb_hover(p.text_muted)
+        .track_hover(p.sunken.alpha(0.6))
 }

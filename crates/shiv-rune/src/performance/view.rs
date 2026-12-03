@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rune::tok::{radius, type_};
 use rune::{Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Slider, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch};
 use shiv_app::format::fmt_size;
 use shiv_core::complock::{PackLoad, Pak, revision};
 use shiv_core::perf::{self, ConfigEntry, ConvarKind, ConvarMeta, Tier};
@@ -176,7 +176,8 @@ fn pending_review_list<S: 'static>(
     el().w_full()
         .max_h(190.0)
         .scroll(ScrollSpec::default())
-        .child(list)
+        .child(list.pr(12.0))
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
 }
 
 /// Renders the sticky bottom Pending Changes bar and optional Review drawer shared by `CompLock` & `Gameinfo.gi`.
@@ -378,7 +379,7 @@ pub(crate) fn view<S: 'static>(
                     .shrink()
                     .min_h(0.0)
                     .gap(16.0)
-                    .child(convar_list(state, p, write))
+                    .child(convar_list(state, p, kit, write))
                     .child(editor_panel(state, p, kit, write)),
             ),
     );
@@ -498,12 +499,13 @@ fn collect_convar_rows<'a>(state: &'a PerfState, q: &str) -> Vec<ConvarRowItem<'
 fn convar_list<S: 'static>(
     state: &PerfState,
     p: &Palette,
+    kit: &Kit,
     write: fn(&mut S) -> &mut PerfState,
 ) -> El {
     let q = state.search.text.trim().to_ascii_lowercase();
     let rows = collect_convar_rows(state, &q);
 
-    let mut list = col().w_full().gap(6.0).pr(6.0);
+    let mut list = col().w_full().gap(6.0).pr(14.0);
     for item in rows.into_iter().take(250) {
         let selected = state.selected_convar.as_deref() == Some(item.name);
         let name_owned = item.name.to_owned();
@@ -567,6 +569,7 @@ fn convar_list<S: 'static>(
             stick_bottom: false,
         })
         .child(list)
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
 }
 
 fn match_score(query: &str, name: &str, help: Option<&str>) -> Option<u8> {

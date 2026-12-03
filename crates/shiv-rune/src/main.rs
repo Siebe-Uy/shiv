@@ -2167,4 +2167,134 @@ pub(crate) mod tests {
         assert_eq!(s.screen, Screen::Browse);
     }
 
+    #[test]
+    fn scrollbars_are_always_visible_on_overflow_and_draggable_without_scroll_wheel() {
+        let _i18n_guard = lock_i18n();
+
+        // 1. Browse screen: overflowing virtual list shows an always-visible scrollbar at rest
+        //    and scrolls when dragging the thumb with pointer input (no wheel events).
+        let mut rt = test_runtime();
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+
+        let bar = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("scroll-bar"))
+            .expect("browse scroll-bar track");
+        let find_bar_thumb = |rt: &Runtime<State>, track: [f32; 4]| {
+            rt.elements()
+                .into_iter()
+                .find(|e| {
+                    e.key.as_deref() == Some("thumb")
+                        && e.rect[0] >= track[0] - 1.0
+                        && e.rect[0] + e.rect[2] <= track[0] + track[2] + 1.0
+                        && e.rect[1] >= track[1] - 1.0
+                        && e.rect[1] + e.rect[3] <= track[1] + track[3] + 1.0
+                })
+                .expect("browse scroll-bar thumb")
+        };
+        let thumb = find_bar_thumb(&rt, bar.rect);
+        assert!(
+            bar.opacity > 0.9,
+            "browse scrollbar should be visible at rest without scrolling: opacity={}",
+            bar.opacity
+        );
+        assert!(
+            thumb.rect[2] > 0.0 && thumb.rect[3] >= 24.0,
+            "browse scrollbar thumb should have visible dimensions: {:?}",
+            thumb.rect
+        );
+
+        let (_, first_row_y_before) = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("mod-")))
+            .map(|e| (e.rect[0], e.rect[1]))
+            .expect("initial browse row");
+
+        // Drag the thumb downward by 160 pt.
+        let tx_x = thumb.rect[0] + thumb.rect[2] / 2.0;
+        let ty_start = thumb.rect[1] + thumb.rect[3] / 2.0;
+        rt.pointer_move(tx_x, ty_start);
+        rt.pointer_down(tx_x, ty_start);
+        rt.pointer_move(tx_x, ty_start + 160.0);
+        rt.pointer_up(tx_x, ty_start + 160.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+
+        let thumb_after = find_bar_thumb(&rt, bar.rect);
+        assert!(
+            thumb_after.rect[1] > thumb.rect[1] + 20.0,
+            "dragging thumb should move thumb down: before={:?}, after={:?}",
+            thumb.rect,
+            thumb_after.rect
+        );
+        // Verify the first row moved up or scrolled out of the virtual viewport.
+        let first_row_y_after = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("mod-0"))
+            .map(|e| e.rect[1]);
+        assert!(
+            first_row_y_after.is_none_or(|y| y < first_row_y_before - 50.0),
+            "dragging browse scrollbar thumb should scroll rows: before={first_row_y_before}, after={first_row_y_after:?}"
+        );
+
+        // 2. Installed screen: populated list shows visible scrollbar and pages on track click.
+        let mut s = State::new_for_test();
+        s.screen = Screen::Installed;
+        s.installed.seed_showcase();
+        let template = s.installed.rows[1].clone();
+        for i in 0..24 {
+            let mut row = template.clone();
+            row.id = format!("sb-extra-{i}");
+            row.name = format!("Scrollbar Test Mod #{i}");
+            s.installed.rows.push(row);
+        }
+        let mut rt_inst = Runtime::new(
+            s,
+            shell::view,
+            (1320.0, 900.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt_inst.frame(0.0);
+        rt_inst.frame(1.0 / 60.0);
+        rt_inst.frame(1.0 / 60.0);
+
+        let inst_bar = rt_inst
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("scroll-bar"))
+            .expect("installed scroll-bar track");
+        assert!(
+            inst_bar.opacity > 0.9,
+            "installed scrollbar should be visible at rest: opacity={}",
+            inst_bar.opacity
+        );
+        let (_, y_before) = rt_inst
+            .find("inst-row-complock-hud")
+            .expect("first installed row");
+
+        // Click near the bottom of the scrollbar track to page down without a wheel.
+        let click_x = inst_bar.rect[0] + inst_bar.rect[2] / 2.0;
+        let click_y = inst_bar.rect[1] + inst_bar.rect[3] - 20.0;
+        rt_inst.pointer_move(click_x, click_y);
+        rt_inst.pointer_down(click_x, click_y);
+        rt_inst.pointer_up(click_x, click_y);
+        rt_inst.frame(1.0 / 60.0);
+        rt_inst.frame(1.0 / 60.0);
+
+        let (_, y_after) = rt_inst
+            .find("inst-row-complock-hud")
+            .expect("scrolled installed row");
+        assert!(
+            y_after < y_before - 100.0,
+            "clicking scrollbar track should scroll installed list without wheel: before={y_before}, after={y_after}"
+        );
+    }
 }

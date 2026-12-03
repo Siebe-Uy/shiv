@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use rune::tok::{radius, type_};
 use rune::{Cursor, El, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar, Switch};
 use shiv_app::runtime::release_freed_memory;
 use shiv_core::drift::Drift;
 use shiv_core::sidecar::Move;
@@ -155,7 +155,7 @@ pub(crate) fn view<S: 'static>(
                 .color(p.text_muted),
         )
     } else {
-        let mut col_list = col().w_full().gap(10.0).pr(6.0);
+        let mut col_list = col().w_full().gap(10.0).pr(14.0);
         for (idx, item) in state.rows.iter().enumerate() {
             col_list = col_list.child(mod_card(state, item, idx, game_running, p, kit, hooks));
         }
@@ -169,6 +169,7 @@ pub(crate) fn view<S: 'static>(
                 stick_bottom: false,
             })
             .child(col_list)
+            .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
     };
 
     let _ = release_freed_memory;

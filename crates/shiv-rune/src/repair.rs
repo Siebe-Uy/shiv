@@ -2,7 +2,7 @@
 
 use rune::tok::{radius, type_};
 use rune::{AppHandle, El, ScrollSpec, col, el, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 use shiv_app::game_locator::{game_running_here, locate_game};
 use shiv_app::runtime::{release_freed_memory, spawn_worker};
 use shiv_repair::{
@@ -377,7 +377,7 @@ pub(crate) fn view<S: 'static>(
         ));
     }
 
-    let mut list = col().w_full().gap(10.0).pr(6.0);
+    let mut list = col().w_full().gap(10.0).pr(14.0);
     if state.mods.is_empty() {
         list = list.child(
             el().w_full()
@@ -412,7 +412,8 @@ pub(crate) fn view<S: 'static>(
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .child(list),
+            .child(list)
+            .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
     )
 }
 

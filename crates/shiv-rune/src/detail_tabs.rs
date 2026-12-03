@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rune::tok::{radius, type_};
 use rune::{AppHandle, Cursor, El, ScrollSpec, TextEdit, col, el, icon, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
 use shiv_api::{
     ChangelogEntry, Comment, Comments, GameBananaClient, ModFile, NativeListing,
     NativeSourceClient, Page,
@@ -486,7 +486,7 @@ pub(crate) fn tabs_panel<S: 'static>(
     }
 
     let body = match tabs.active {
-        DetailTab::Description => description_body(tabs, p),
+        DetailTab::Description => description_body(tabs, p, kit),
         DetailTab::Files => files_body(tabs, p, kit, write_tabs, handle_of),
         DetailTab::Changelog => changelog_body(tabs, p, kit, write_tabs, handle_of),
         DetailTab::Comments => comments_body(tabs, p, kit, write_tabs, handle_of),
@@ -507,7 +507,7 @@ pub(crate) fn tabs_panel<S: 'static>(
         .child(body)
 }
 
-fn description_body(tabs: &DetailTabsState, p: &Palette) -> El {
+fn description_body(tabs: &DetailTabsState, p: &Palette, kit: &Kit) -> El {
     let body = tabs
         .description_plain
         .as_deref()
@@ -535,14 +535,15 @@ fn description_body(tabs: &DetailTabsState, p: &Palette) -> El {
                     stick_bottom: false,
                 })
                 .child(
-                    el().w_full().pr(10.0).child(
+                    el().w_full().pr(14.0).child(
                         text(body.to_owned())
                             .font(type_::BODY)
                             .color(p.text)
                             .w_full()
                             .wrap(),
                     ),
-                ),
+                )
+                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
         )
 }
 
@@ -560,7 +561,7 @@ fn files_body<S: 'static>(
             if tabs.files.is_empty() {
                 return empty_box("No uploaded files listed.", p);
             }
-            let mut list = col().w_full().gap(8.0).pr(8.0);
+            let mut list = col().w_full().gap(8.0).pr(14.0);
             for (idx, f) in tabs.files.iter().enumerate() {
                 list = list.child(
                     row()
@@ -602,6 +603,7 @@ fn files_body<S: 'static>(
                     stick_bottom: false,
                 })
                 .child(list)
+                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
         }
     }
 }
@@ -626,7 +628,7 @@ fn changelog_body<S: 'static>(
     if tabs.changes.is_empty() {
         return empty_box("No changelog entries.", p);
     }
-    let mut list = col().w_full().gap(10.0).pr(8.0);
+    let mut list = col().w_full().gap(10.0).pr(14.0);
     for (idx, ch) in tabs.changes.iter().enumerate() {
         let mut items = col().w_full().gap(4.0);
         for (cat, txt) in &ch.changes {
@@ -694,6 +696,7 @@ fn changelog_body<S: 'static>(
             stick_bottom: false,
         })
         .child(list)
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
 }
 
 fn comments_body<S: 'static>(
@@ -719,7 +722,7 @@ fn comments_body<S: 'static>(
     if tabs.comments.is_empty() {
         return empty_box("No comments yet.", p);
     }
-    let mut list = col().w_full().gap(10.0).pr(8.0);
+    let mut list = col().w_full().gap(10.0).pr(14.0);
     for (idx, c) in tabs.comments.iter().enumerate() {
         list = list.child(
             col()
@@ -778,6 +781,7 @@ fn comments_body<S: 'static>(
             stick_bottom: false,
         })
         .child(list)
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
 }
 
 fn pak_group_rows<S: 'static>(
@@ -922,7 +926,7 @@ fn pak_contents_body<S: 'static>(
     })
     .build(p, kit);
 
-    let mut list = col().w_full().gap(8.0).pr(8.0);
+    let mut list = col().w_full().gap(8.0).pr(14.0);
     for pak in &tabs.paks {
         list = list.children(pak_group_rows(pak, tabs, &query, p, write_tabs));
     }
@@ -958,7 +962,8 @@ fn pak_contents_body<S: 'static>(
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(list),
+                .child(list)
+                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
         )
 }
 

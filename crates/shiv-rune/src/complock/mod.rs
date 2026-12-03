@@ -10,7 +10,7 @@ use std::sync::Arc;
 use damage_anim::DamageAnimPlayer;
 use rune::tok::TextStyle;
 use rune::{El, ScrollSpec, col, row};
-use rune_kit::Kit;
+use rune_kit::{Kit, ScrollBar};
 use shiv_app::complock_calc::{
     estimate_fps_gain as calc_fps_gain, resolve_manifest as calc_manifest,
 };
@@ -433,7 +433,8 @@ pub(crate) fn view<S: 'static>(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(feed.pb(20.0));
+        .child(feed.pr(14.0).pb(20.0))
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit));
 
     let body = row()
         .w_full()

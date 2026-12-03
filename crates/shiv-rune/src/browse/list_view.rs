@@ -5,7 +5,9 @@ use std::sync::atomic::Ordering;
 
 use rune::tok::{radius, type_};
 use rune::{Cursor, El, GrowthSpec, ScrollPos, ScrollSpec, col, el, icon, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, SegmentedControl, Switch};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar, SegmentedControl, Switch,
+};
 use shiv_api::{ModDto, SortKey};
 use shiv_app::format::{fmt_count, fmt_count_with_suffix};
 use shiv_app::source_filter::SourceKey;
@@ -629,7 +631,8 @@ fn category_checklist_bar<S: 'static>(
             el().w_full()
                 .max_h(220.0)
                 .scroll(ScrollSpec::default())
-                .child(list),
+                .child(list.pr(12.0))
+                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
         )
 }
 
@@ -741,6 +744,7 @@ pub(super) fn catalog_body<S: 'static>(
                     col()
                         .key("browse-rows")
                         .w_full()
+                        .pr(14.0)
                         .growth(GrowthSpec::default())
                         .virtual_rows_version(state.list_version)
                         .virtual_rows(
@@ -752,6 +756,7 @@ pub(super) fn catalog_body<S: 'static>(
                             },
                         ),
                 )
+                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit).row_pitch(ROW_HEIGHT))
         }
     }
 }
