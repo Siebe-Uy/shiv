@@ -19,6 +19,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   # The perf gates run on release commits and manual dispatch only; the
@@ -53,6 +54,7 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: "linux-perf"
           cache-on-failure: true
       - name: Resolve the bench comparison base
         env:

@@ -23,6 +23,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   # Decides how much to run: everything on a release commit or a manual
@@ -45,10 +46,36 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 scripts/ci_scope.py --event "$EVENT_NAME" --base "$BASE" --head "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
-  check:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Script & dependency budget checks
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 scripts/check_dep_budget.py
+      - name: Rust toolchain
+        run: rustup show active-toolchain
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "linux-lint"
+          cache-on-failure: true
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  test:
     needs: scope
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    if: needs.scope.outputs.test_all == 'true' || needs.scope.outputs.test_args != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - name: Install build dependencies
@@ -60,20 +87,11 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: "linux-test"
           # A red run still caches its build; the next round of a fix
           # starts warm instead of compiling every dependency again.
           cache-on-failure: true
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: |
-          cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Script & dependency budget checks
-        run: |
-          python3 -m unittest discover -s scripts -p 'test_*.py'
-          python3 scripts/check_dep_budget.py
       - name: Test
-        if: needs.scope.outputs.test_all == 'true' || needs.scope.outputs.test_args != ''
         env:
           TEST_ALL: ${{ needs.scope.outputs.test_all }}
           TEST_ARGS: ${{ needs.scope.outputs.test_args }}
@@ -103,6 +121,7 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: "windows-check"
           cache-on-failure: true
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
