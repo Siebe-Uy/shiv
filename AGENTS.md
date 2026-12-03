@@ -22,6 +22,18 @@ project-specific rules and gates below.
 | `shiv-repair` | **First-Party wrapper + upstream-synced port** (`#![deny(clippy::unwrap_used, clippy::expect_used)]`, `CacheScope` idle-released caches) | Shiv-owned: `lib.rs`, `api.rs`, `gameinfo.rs`, `repair_backup.rs`; upstream-synced (`docs/upstream.json`): `mod_health.rs`, `vdata_history.rs`, `localization_overlay/` (minimize gratuitous diffs here) |
 | `kv-parser`, `vpk-parser`, `source2-model`, `vpkmanager` | **Ported support crates** | Workspace `clippy`/`test` green; upstream-tracked via `docs/upstream.json` |
 
+## Code navigation (`ripwire`)
+
+When `ripwire` is on `PATH`, prefer it over blind `rg`/whole-file reads to locate and navigate code (~0.3 s cold, ~0.1 s warm via `~/.cache/ripwire`; compact legend is the default):
+
+- **Locate code for a task:** `ripwire . --for="<task or symbol>"` — ranked signatures and file ranges; include exact symbol or file names verbatim.
+- **Read one symbol (not the whole file):** `ripwire . --expand=SYM` (body + callee signatures).
+- **Trace callers / blast radius:** `ripwire . --callers=SYM`, `ripwire . --impact=SYM` (transitive), `ripwire . --uses=SYM` (call/import/extends sites).
+- **Exact text or Rust type references:** `ripwire . --grep="<pattern>"` — groups matches by enclosing symbol. Use this for Rust type/struct references (`--uses` leaves Rust read/write/type roles unindexed; `counts_floor="1"` means counts are floors, so `0` means "none found", not "none exists").
+- **Stack trace / compiler error:** `ripwire . --from-trace=-` (pipe error on stdin).
+- **Search `docs/`:** `ripwire . --recall="<topic>"` (markdown bodies; do not pass `--legend`).
+- **Before writing a new helper:** `ripwire . --exemplar="<role>"` to match existing patterns.
+
 ## Where the work is
 
 Check live open issues instead of a static list (always pass `--repo Siebe-Uy/shiv`):
