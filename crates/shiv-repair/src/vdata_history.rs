@@ -204,6 +204,17 @@ impl VdataHistoryIndex {
     /// The history shipped with Shiv. It is decoded on first use and freed
     /// once the last holder drops it, so it costs no memory between checks;
     /// hold one across a batch of checks to decode it once.
+    #[cfg(test)]
+    #[must_use]
+    pub fn embedded() -> Arc<Self> {
+        static INDEX: std::sync::OnceLock<Arc<VdataHistoryIndex>> = std::sync::OnceLock::new();
+        Arc::clone(INDEX.get_or_init(|| Arc::new(decode_embedded_vdata_history())))
+    }
+
+    /// The history shipped with Shiv. It is decoded on first use and freed
+    /// once the last holder drops it, so it costs no memory between checks;
+    /// hold one across a batch of checks to decode it once.
+    #[cfg(not(test))]
     #[must_use]
     pub fn embedded() -> Arc<Self> {
         static INDEX: Mutex<Weak<VdataHistoryIndex>> = Mutex::new(Weak::new());
