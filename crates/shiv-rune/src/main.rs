@@ -1,5 +1,6 @@
 //! Shiv desktop client (Rune) powered by `rune-kit` and `rune-i18n`.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 #![cfg_attr(
     test,

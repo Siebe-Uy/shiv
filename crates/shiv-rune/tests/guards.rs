@@ -1335,3 +1335,13 @@ fn guards_catch_catalog_index_build_on_event_loop() {
         event_loop_blockers(lawful)
     );
 }
+
+#[test]
+fn main_sets_windows_gui_subsystem_in_release() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs"))
+        .expect("read src/main.rs");
+    assert!(
+        src.contains(r#"windows_subsystem = "windows""#),
+        "src/main.rs must set windows_subsystem = \"windows\" so Windows release builds do not spawn a console window (issue #8)"
+    );
+}
