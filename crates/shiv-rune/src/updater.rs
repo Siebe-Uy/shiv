@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use shiv_api::{
@@ -195,6 +196,8 @@ fn apply_self_update_blocking<S: 'static>(
     let staged = temp_dir.path().join(asset_name);
 
     let prog_handle = handle.clone();
+    let mut last_pct: Option<u8> = None;
+    let mut last_emit: Option<Instant> = None;
     client
         .fetch_cancellable(
             bin_url,
@@ -210,6 +213,14 @@ fn apply_self_update_blocking<S: 'static>(
                         clippy::cast_sign_loss
                     )]
                     let pct = ((done as f64 / tot as f64) * 100.0).round() as u8;
+                    if last_pct == Some(pct)
+                        && done < tot
+                        && last_emit.is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+                    {
+                        return;
+                    }
+                    last_pct = Some(pct);
+                    last_emit = Some(Instant::now());
                     prog_handle.update(move |app, _| {
                         if let UpdateStatus::Downloading { progress_pct, .. } =
                             &mut lens(app).status

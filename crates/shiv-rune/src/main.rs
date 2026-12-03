@@ -77,7 +77,7 @@ use crate::probe::{ActiveProbe, FrameProbeMode, FrameRecorder, ScrollProbe, Sear
 use crate::profiles::ProfilesState;
 use crate::repair::RepairState;
 use crate::settings::{HiddenSection, SettingsUiState};
-use crate::theme::{ColorMode, ThemeId};
+use crate::theme::{CachedTheme, ColorMode, ThemeId};
 use crate::updater::UpdaterState;
 
 const DEFAULT_API_URL: &str = "https://api.deadlockmods.app/api";
@@ -176,6 +176,7 @@ pub(crate) struct State {
     pending_clipboard: Option<ResolvedClipboard>,
     omarchy_theme: Option<OmarchyTheme>,
     omarchy_refreshing: bool,
+    theme_cache: RefCell<Option<CachedTheme>>,
     is_sample: bool,
     boot_started: bool,
     load_started: bool,
@@ -213,6 +214,7 @@ impl State {
             pending_clipboard: None,
             omarchy_theme: None,
             omarchy_refreshing: false,
+            theme_cache: RefCell::new(None),
             is_sample: false,
             boot_started: false,
             load_started: false,
@@ -257,10 +259,6 @@ impl State {
         }
         if !self.is_sample && self.screen == Screen::Performance {
             self.perf.drop_heavy_caches();
-        }
-        if !self.is_sample && self.screen == Screen::Installed {
-            self.installed.thumbs.clear();
-            self.installed.thumb_pixels.clear_and_trim();
         }
         self.screen = next;
         if !self.is_sample && next == Screen::CompLock {
@@ -577,13 +575,19 @@ impl State {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        let base = self.browse.mods_arc();
+        let base_mods = self.browse.mods_arc();
+        let base_meta = Arc::clone(&self.browse.bundle.row_meta);
         let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-sources",
             move || -> Result<AppliedSourceData, String> {
                 let src = fetch_sources_blocking()?;
-                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                let bundle = CatalogBundle::with_replaced_sources(
+                    &base_mods,
+                    &base_meta,
+                    catalog_len,
+                    src.loaded,
+                );
                 Ok(AppliedSourceData {
                     detected: src.detected,
                     saved: src.saved,
@@ -655,7 +659,8 @@ impl State {
             return;
         };
         self.settings_ui.add_source_busy = true;
-        let base = self.browse.mods_arc();
+        let base_mods = self.browse.mods_arc();
+        let base_meta = Arc::clone(&self.browse.bundle.row_meta);
         let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-confirm-source",
@@ -674,7 +679,12 @@ impl State {
                 let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
                 reg.add(added).map_err(|e| e.to_string())?;
                 let src = fetch_sources_blocking()?;
-                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                let bundle = CatalogBundle::with_replaced_sources(
+                    &base_mods,
+                    &base_meta,
+                    catalog_len,
+                    src.loaded,
+                );
                 Ok(AppliedSourceData {
                     detected: src.detected,
                     saved: src.saved,
@@ -727,7 +737,8 @@ impl State {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        let base = self.browse.mods_arc();
+        let base_mods = self.browse.mods_arc();
+        let base_meta = Arc::clone(&self.browse.bundle.row_meta);
         let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-toggle-source",
@@ -737,7 +748,12 @@ impl State {
                 reg.set_enabled(&origin, &source_id, enabled)
                     .map_err(|e| e.to_string())?;
                 let src = fetch_sources_blocking()?;
-                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                let bundle = CatalogBundle::with_replaced_sources(
+                    &base_mods,
+                    &base_meta,
+                    catalog_len,
+                    src.loaded,
+                );
                 Ok(AppliedSourceData {
                     detected: src.detected,
                     saved: src.saved,
@@ -770,7 +786,8 @@ impl State {
         let Some(handle) = self.handle.clone() else {
             return;
         };
-        let base = self.browse.mods_arc();
+        let base_mods = self.browse.mods_arc();
+        let base_meta = Arc::clone(&self.browse.bundle.row_meta);
         let catalog_len = self.browse.bundle.catalog_len;
         spawn_worker(
             "shiv-rune-remove-source",
@@ -779,7 +796,12 @@ impl State {
                 let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
                 reg.remove(&origin, &source_id).map_err(|e| e.to_string())?;
                 let src = fetch_sources_blocking()?;
-                let bundle = CatalogBundle::with_replaced_sources(&base, catalog_len, src.loaded);
+                let bundle = CatalogBundle::with_replaced_sources(
+                    &base_mods,
+                    &base_meta,
+                    catalog_len,
+                    src.loaded,
+                );
                 Ok(AppliedSourceData {
                     detected: src.detected,
                     saved: src.saved,
@@ -891,27 +913,33 @@ impl State {
     }
 
     fn refresh_omarchy_theme(&mut self) {
-        if self.is_sample || self.omarchy_refreshing {
-            return;
+        #[cfg(target_os = "linux")]
+        {
+            if self.is_sample
+                || self.omarchy_refreshing
+                || (self.prefs.theme != ThemeId::System && self.screen != Screen::Settings)
+            {
+                return;
+            }
+            let Some(handle) = self.handle.clone() else {
+                return;
+            };
+            self.omarchy_refreshing = true;
+            spawn_worker(
+                "shiv-rune-omarchy",
+                os_theme::load_omarchy_theme,
+                move |res| {
+                    handle.update(move |s, _| {
+                        s.omarchy_refreshing = false;
+                        if let Ok(next) = res
+                            && s.omarchy_theme != next
+                        {
+                            s.omarchy_theme = next;
+                        }
+                    });
+                },
+            );
         }
-        let Some(handle) = self.handle.clone() else {
-            return;
-        };
-        self.omarchy_refreshing = true;
-        spawn_worker(
-            "shiv-rune-omarchy",
-            os_theme::load_omarchy_theme,
-            move |res| {
-                handle.update(move |s, _| {
-                    s.omarchy_refreshing = false;
-                    if let Ok(next) = res
-                        && s.omarchy_theme != next
-                    {
-                        s.omarchy_theme = next;
-                    }
-                });
-            },
-        );
     }
 
     fn start_live_load(&mut self) {
@@ -1182,7 +1210,9 @@ pub(crate) fn browse_hooks() -> browse::Hooks<State> {
 
 pub(crate) fn installed_hooks() -> installed::Hooks<State> {
     installed::Hooks {
+        read: |s| &s.installed,
         write: |s| &mut s.installed,
+        read_thumbs: |s| (&s.browse.thumbs, &s.browse.thumb_pixels),
         write_activity: |s| &mut s.activity,
         write_conflict: |s| &mut s.conflict,
         handle_of: |s| s.handle.clone(),
@@ -1203,6 +1233,7 @@ pub(crate) fn installed_hooks() -> installed::Hooks<State> {
 
 pub(crate) fn perf_hooks() -> performance::Hooks<State> {
     performance::Hooks {
+        read: |s| &s.perf,
         write: |s| &mut s.perf,
         write_activity: |s| &mut s.activity,
         write_conflict: |s| &mut s.conflict,
@@ -1262,6 +1293,7 @@ pub(crate) fn launch_hooks() -> launch::Hooks<State> {
         handle_of: |s| s.handle.clone(),
         open_repair: |s| s.set_screen(Screen::Repair),
         on_game_toggled: |s| {
+            s.complock.set_game_running(s.launch.running);
             launch::check_health(s, true, launch_hooks());
         },
     }
@@ -1328,13 +1360,13 @@ fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
 
 fn setup_state(s: &mut State, waker: Waker) {
     s.browse.thumbs.set_waker(waker.clone());
-    s.installed.thumbs.set_waker(waker.clone());
+    s.browse.gallery_thumbs.set_waker(waker.clone());
     s.complock.preview_pool.set_waker(waker);
 }
 
 fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if s.browse.is_scroll_settled() {
+    if s.screen == Screen::Installed || s.browse.is_scroll_settled() {
         changed |= s.browse.drain_completed();
         if s.browse.deferred_thumb_fetch.swap(false, Ordering::Relaxed) {
             changed = true;
@@ -1344,7 +1376,7 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     {
         tx.wake_after(Duration::from_millis(140));
     }
-    changed |= s.installed.drain_completed() | s.complock.drain_completed();
+    changed |= s.complock.drain_completed();
 
     if s.browse.status == LoadStatus::Ready {
         let finished = match &s.probe {
@@ -1459,8 +1491,11 @@ fn main() {
         .frame_latency(1)
         .task_pool_keep_threads(0)
         .on_focus(|st: &mut State, focused, _| {
-            if !st.is_sample && focused {
-                st.refresh_omarchy_theme();
+            if !st.is_sample {
+                st.complock.set_window_focused(focused);
+                if focused {
+                    st.refresh_omarchy_theme();
+                }
             }
         })
         .on_visibility(|st: &mut State, visible, _| {
@@ -2059,14 +2094,10 @@ pub(crate) mod tests {
             },
         );
         rt.frame(0.0);
-        let (_, y_before) = rt
-            .find("inst-row-complock-hud")
-            .expect("first installed row");
+        let (_, y_before) = rt.find("inst-row-extra-4").expect("visible installed row");
         rt.update(|_, tx| tx.scroll_to_y("installed-scroll", 500.0));
         rt.frame(0.1);
-        let (_, y_after) = rt
-            .find("inst-row-complock-hud")
-            .expect("scrolled row position");
+        let (_, y_after) = rt.find("inst-row-extra-4").expect("scrolled row position");
         assert!(
             y_after < y_before - 100.0,
             "installed-scroll should move rows upward on scroll: before={y_before}, after={y_after}"
@@ -2289,12 +2320,17 @@ pub(crate) mod tests {
         rt_inst.frame(1.0 / 60.0);
         rt_inst.frame(1.0 / 60.0);
 
-        let (_, y_after) = rt_inst
-            .find("inst-row-complock-hud")
-            .expect("scrolled installed row");
+        let y_after = rt_inst.find("inst-row-complock-hud").map(|(_, y)| y);
         assert!(
-            y_after < y_before - 100.0,
-            "clicking scrollbar track should scroll installed list without wheel: before={y_before}, after={y_after}"
+            y_after.is_none_or(|y| y < y_before - 100.0),
+            "clicking scrollbar track should scroll installed list without wheel: before={y_before}, after={y_after:?}"
+        );
+        assert!(
+            rt_inst
+                .elements()
+                .iter()
+                .any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("inst-row-"))),
+            "virtualized installed rows should still render after track scroll"
         );
     }
 }

@@ -7,7 +7,7 @@
 
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use image::AnimationDecoder;
@@ -28,6 +28,7 @@ const DEFAULT_FRAME_DELAY: Duration = Duration::from_millis(67);
 struct AnimState {
     active: bool,
     closed: bool,
+    running: bool,
 }
 
 /// Lazily spawned background decoder streaming looping RGBA frames into 3 Rune `Pixels` handles.
@@ -35,7 +36,6 @@ pub(crate) struct DamageAnimPlayer {
     pixels: Arc<[Pixels; 3]>,
     active_flag: Arc<AtomicBool>,
     shared: Arc<(Mutex<AnimState>, Condvar)>,
-    spawned: OnceLock<()>,
 }
 
 impl DamageAnimPlayer {
@@ -44,7 +44,6 @@ impl DamageAnimPlayer {
             pixels: Arc::new([Pixels::new(), Pixels::new(), Pixels::new()]),
             active_flag: Arc::new(AtomicBool::new(false)),
             shared: Arc::new((Mutex::new(AnimState::default()), Condvar::new())),
-            spawned: OnceLock::new(),
         }
     }
 
@@ -66,31 +65,32 @@ impl DamageAnimPlayer {
         Some(&self.pixels[idx])
     }
 
-    /// Starts or resumes decoding when `active` is true, or pauses and drops decoded frames.
+    /// Starts or resumes decoding when `active` is true, or pauses, drops decoded frames, and retires the worker.
     pub(crate) fn set_active(&self, active: bool) {
         self.active_flag.store(active, Ordering::Relaxed);
-        if active {
-            self.ensure_worker();
-        } else if self.spawned.get().is_none() {
-            return;
-        }
         let mut guard = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         guard.active = active;
+        let need_spawn = active && !guard.running && !guard.closed;
+        if need_spawn {
+            guard.running = true;
+        }
         drop(guard);
-        self.shared.1.notify_all();
+        if need_spawn {
+            self.start_worker();
+        } else {
+            self.shared.1.notify_all();
+        }
     }
 
-    fn ensure_worker(&self) {
-        self.spawned.get_or_init(|| {
-            let pixels = Arc::clone(&self.pixels);
-            let active_flag = Arc::clone(&self.active_flag);
-            let shared = Arc::clone(&self.shared);
-            spawn_worker(
-                "shiv-rune-damage-anim",
-                move || damage_anim_worker(&pixels, &active_flag, &shared),
-                |_| {},
-            );
-        });
+    fn start_worker(&self) {
+        let pixels = Arc::clone(&self.pixels);
+        let active_flag = Arc::clone(&self.active_flag);
+        let shared = Arc::clone(&self.shared);
+        spawn_worker(
+            "shiv-rune-damage-anim",
+            move || damage_anim_worker(&pixels, &active_flag, &shared),
+            |_| {},
+        );
     }
 }
 
@@ -124,42 +124,22 @@ fn damage_anim_worker(
     shared: &(Mutex<AnimState>, Condvar),
 ) {
     let mut slots: [Option<image::Frames<'static>>; 3] = [None, None, None];
-    let mut due = [Instant::now(); 3];
+    let mut next_tick = Instant::now();
 
     loop {
         {
-            let mut state = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.closed {
+            let state = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.closed || !state.active {
+                let mut state = state;
+                state.running = false;
                 drop(state);
                 drop(slots);
                 clear_handles(pixels);
+                release_freed_memory();
                 return;
             }
-            if !state.active {
-                let had_active_frames = slots.iter().any(Option::is_some);
-                if had_active_frames {
-                    let dropped = std::mem::take(&mut slots);
-                    drop(state);
-                    drop(dropped);
-                    clear_handles(pixels);
-                    release_freed_memory();
-                    due = [Instant::now(); 3];
-                    continue;
-                }
-                while !state.active && !state.closed {
-                    state = shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
-                }
-                if state.closed {
-                    drop(state);
-                    clear_handles(pixels);
-                    return;
-                }
-                due = [Instant::now(); 3];
-                continue;
-            }
             let now = Instant::now();
-            let next_wakeup = due.into_iter().min().unwrap_or(now);
-            if let Some(wait) = next_wakeup.checked_duration_since(now)
+            if let Some(wait) = next_tick.checked_duration_since(now)
                 && !wait.is_zero()
             {
                 let _ = shared
@@ -171,12 +151,10 @@ fn damage_anim_worker(
         }
 
         let tick = Instant::now();
+        let mut step_delay: Option<Duration> = None;
         for (idx, &bytes) in CLIPS.iter().enumerate() {
             if !active_flag.load(Ordering::Relaxed) {
                 break;
-            }
-            if due[idx] > tick {
-                continue;
             }
             if slots[idx].is_none() {
                 slots[idx] = open_frames(bytes);
@@ -198,12 +176,12 @@ fn damage_anim_worker(
                 let buf = frame.into_buffer();
                 let (w, h) = (buf.width(), buf.height());
                 let _ = pixels[idx].replace(w, h, buf.into_raw());
-                due[idx] = tick + delay;
+                step_delay = Some(step_delay.map_or(delay, |d| d.min(delay)));
             } else {
                 slots[idx] = None;
-                due[idx] = tick + Duration::from_secs(1);
             }
         }
+        next_tick = tick + step_delay.unwrap_or(Duration::from_secs(1));
     }
 }
 

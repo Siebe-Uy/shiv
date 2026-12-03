@@ -59,6 +59,7 @@ pub(crate) struct ActiveTransfer {
 pub(crate) struct ActivityState {
     pub(crate) active: Vec<ActiveTransfer>,
     pub(crate) history: Vec<ActivityEntry>,
+    superseded: Vec<bool>,
     pub(crate) path: Option<PathBuf>,
     pub(crate) banner_error: Option<String>,
     pub(crate) sample_now: Option<u64>,
@@ -71,12 +72,25 @@ impl ActivityState {
         Self {
             active: Vec::new(),
             history: Vec::new(),
+            superseded: Vec::new(),
             path: None,
             banner_error: None,
             sample_now: None,
             next_id: 1,
             writer: SerialWriter::new(),
         }
+    }
+
+    fn recompute_superseded(&mut self) {
+        let mut seen_keys = HashSet::new();
+        self.superseded = self
+            .history
+            .iter()
+            .map(|entry| {
+                superseding_key(entry.kind, entry.target.as_deref(), &entry.title)
+                    .is_some_and(|k| !seen_keys.insert(k))
+            })
+            .collect();
     }
 
     /// Populates deterministic showcase transfers + history for `--snap activity`.
@@ -138,6 +152,7 @@ impl ActivityState {
                 folder: None,
             },
         ];
+        self.recompute_superseded();
     }
 
     pub(crate) fn active_count(&self) -> usize {
@@ -157,6 +172,7 @@ impl ActivityState {
     pub(crate) fn load_history_data(&mut self, path: Option<PathBuf>, entries: Vec<ActivityEntry>) {
         self.path = path;
         self.history = entries;
+        self.recompute_superseded();
     }
 
     pub(crate) fn start_transfer(
@@ -309,11 +325,13 @@ impl ActivityState {
         };
         self.history.insert(0, entry);
         self.history.truncate(MAX_ENTRIES);
+        self.recompute_superseded();
         self.persist();
     }
 
     pub(crate) fn clear_history(&mut self) {
         self.history.clear();
+        self.superseded.clear();
         self.persist();
     }
 
@@ -566,12 +584,8 @@ fn history_section<S: 'static>(
     }
 
     let now = state.sample_now.unwrap_or_else(now_secs);
-    let mut seen_keys = HashSet::new();
-    for entry in &state.history {
-        let key_opt = superseding_key(entry.kind, entry.target.as_deref(), &entry.title);
-        let superseded = key_opt
-            .as_ref()
-            .is_some_and(|k| !seen_keys.insert(k.clone()));
+    for (idx, entry) in state.history.iter().enumerate() {
+        let superseded = state.superseded.get(idx).copied().unwrap_or(false);
         sec = sec.child(history_row(entry, now, superseded, p, kit, hooks));
     }
     sec
@@ -607,7 +621,7 @@ fn history_row<S: 'static>(
         .child(
             text(entry.title.clone())
                 .font(type_::LABEL)
-                .color(p.text)
+                .color(if superseded { p.text_muted } else { p.text })
                 .shrink()
                 .truncate(),
         );
@@ -629,8 +643,15 @@ fn history_row<S: 'static>(
         .padding(14.0)
         .gap(6.0)
         .radius(radius::MD)
-        .fill(p.surface)
-        .border(1.0, p.border)
+        .fill(if superseded { p.sunken } else { p.surface })
+        .border(
+            1.0,
+            if superseded {
+                p.border.alpha(0.65)
+            } else {
+                p.border
+            },
+        )
         .child(top);
 
     let ver_line = match (&entry.from_version, &entry.to_version) {
@@ -640,43 +661,51 @@ fn history_row<S: 'static>(
         (None, None) => None,
     };
     if let Some(v) = ver_line {
-        card = card.child(text(v).font(MICRO_MONO).color(p.accent));
+        card = card.child(text(v).font(MICRO_MONO).color(if superseded {
+            p.text_subtle
+        } else {
+            p.accent
+        }));
     }
 
     let mut bottom = row().w_full().gap(10.0).center_y().child(
         text(entry.detail.clone())
             .font(type_::LABEL)
-            .color(p.text_muted)
+            .color(if superseded {
+                p.text_subtle
+            } else {
+                p.text_muted
+            })
             .grow(1.0)
             .min_w(0.0)
             .shrink()
             .wrap(),
     );
 
-    if let Some(folder) = entry.folder.clone() {
-        let folder_tip = folder.clone();
-        bottom = bottom.child(
-            el().key(format!("hist-dir-{}", entry.id))
-                .help(folder_tip)
-                .child(
-                    Button::new("Open folder")
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Regular)
-                        .on_press(move |_: &mut S| {
-                            let path = PathBuf::from(&folder);
-                            spawn_worker(
-                                "shiv-rune-open-dir",
-                                move || {
-                                    let _ = open_system_folder(&path);
-                                },
-                                |_| {},
-                            );
-                        })
-                        .build(kit),
-                ),
-        );
+    if let Some(folder) = entry.folder.as_deref() {
+        bottom = bottom.child(history_folder_btn::<S>(&entry.id, folder, kit));
     }
 
-    let card = card.child(bottom);
-    if superseded { card.opacity(0.55) } else { card }
+    card.child(bottom)
+}
+
+fn history_folder_btn<S: 'static>(id: &str, folder: &str, kit: &Kit) -> El {
+    let folder_tip = folder.to_owned();
+    let folder_open = folder_tip.clone();
+    el().key(format!("hist-dir-{id}")).help(folder_tip).child(
+        Button::new("Open folder")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(move |_: &mut S| {
+                let path = PathBuf::from(&folder_open);
+                spawn_worker(
+                    "shiv-rune-open-dir",
+                    move || {
+                        let _ = open_system_folder(&path);
+                    },
+                    |_| {},
+                );
+            })
+            .build(kit),
+    )
 }

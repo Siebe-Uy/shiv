@@ -173,28 +173,33 @@ pub(super) fn option_group<S: 'static>(
         .filter(|o| state.enabled.contains(&o.id))
         .count();
     let title = i18n::group_title(&grp.id, &grp.title).into_owned();
-    let desc = i18n::group_desc(&grp.id, &grp.text).into_owned();
 
-    let mut cards = col().w_full().gap(10.0).pt(6.0).child(
-        text(desc)
-            .font(type_::LABEL)
-            .color(p.text_muted)
-            .w_full()
-            .wrap(),
-    );
-    for opt in group_opts {
-        cards = cards.child(option_card(
-            state,
-            perf,
-            Arc::clone(pack),
-            opt,
-            game_running,
-            p,
-            kit,
-            lens,
-            perf_hooks,
-        ));
-    }
+    let cards = if open {
+        let desc = i18n::group_desc(&grp.id, &grp.text).into_owned();
+        let mut cards = col().w_full().gap(10.0).pt(6.0).child(
+            text(desc)
+                .font(type_::LABEL)
+                .color(p.text_muted)
+                .w_full()
+                .wrap(),
+        );
+        for opt in group_opts {
+            cards = cards.child(option_card(
+                state,
+                perf,
+                Arc::clone(pack),
+                opt,
+                game_running,
+                p,
+                kit,
+                lens,
+                perf_hooks,
+            ));
+        }
+        cards
+    } else {
+        el()
+    };
 
     el().key(format!("group-{}", grp.id))
         .w_full()
@@ -326,7 +331,7 @@ pub(super) fn hud_card<S: 'static>(
             choice,
             active,
             p,
-            move |s: &mut S| lens(s).hud_choice = idx,
+            move |s: &mut S| lens(s).select_hud_choice(idx),
         ));
     }
 
@@ -336,6 +341,7 @@ pub(super) fn hud_card<S: 'static>(
             "complock-hud",
             &hud.title,
             pak,
+            performance::PackSource::HudChoice(state.hud_choice),
             &state.fov_value,
             pack,
             game_running,
@@ -728,11 +734,20 @@ fn option_card_top<S: 'static>(
         .child(metrics_column(opt.avg.as_deref(), opt.low.as_deref(), p));
 
     if let Some(pak) = selected_pak {
+        let source = performance::PackSource::Option {
+            opt_id: opt.id.clone(),
+            choice_id: opt
+                .pak
+                .is_none()
+                .then(|| active_choice.map(ToOwned::to_owned))
+                .flatten(),
+        };
         top = top.child(performance::pack_action_button(
             perf,
             &format!("complock-{}", opt.id),
             &opt.title,
             pak,
+            source,
             &state.fov_value,
             pack,
             game_running,

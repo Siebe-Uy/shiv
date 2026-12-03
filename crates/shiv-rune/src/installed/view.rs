@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use rune::tok::{radius, type_};
-use rune::{Cursor, El, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
+use rune::{Cursor, El, GrowthSpec, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar, Switch};
 use shiv_app::runtime::release_freed_memory;
 use shiv_core::drift::Drift;
@@ -21,7 +21,10 @@ use super::{
 use crate::i18n;
 use crate::icons;
 use crate::theme::Palette;
+use crate::thumbs_pool::{ThumbPixels, ThumbPool};
 use crate::ui_kit::{self, KICKER, MICRO_MONO, Tone};
+
+const INSTALLED_ROW_PITCH: f32 = 90.0;
 
 fn installed_header_actions<S: 'static>(
     state: &InstalledState,
@@ -126,54 +129,75 @@ pub(crate) fn view<S: 'static>(
             kit,
         ));
     }
-    if let Some(err) = state.error.as_deref() {
-        page = page.child(ui_kit::banner(
-            "inst-error",
-            Tone::Danger,
-            "Could not list installed mods",
-            Some(err.to_owned()),
-            Some((
-                i18n::retry(),
-                Box::new(move |s: &mut S| reload(s, false, hooks)),
-            )),
-            None,
-            p,
-            kit,
-        ));
-    }
+    let _ = release_freed_memory;
+    page.child(installed_list_view(state, game_running, p, kit, hooks))
+}
 
-    let list_el = if state.loading && state.rows.is_empty() {
-        el().w_full().grow(1.0).center().child(
+fn installed_list_view<S: 'static>(
+    state: &InstalledState,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    if state.loading && state.rows.is_empty() {
+        return el().w_full().grow(1.0).center().child(
             text("Loading installed mods...")
                 .font(type_::BODY)
                 .color(p.text_muted),
-        )
-    } else if state.rows.is_empty() {
-        el().w_full().grow(1.0).center().child(
+        );
+    }
+    if state.rows.is_empty() {
+        return el().w_full().grow(1.0).center().child(
             text("No mods installed yet. Browse the catalog or drop a VPK/archive here.")
                 .font(type_::BODY)
                 .color(p.text_muted),
+        );
+    }
+    let read = hooks.read;
+    let read_thumbs = hooks.read_thumbs;
+    let pal = *p;
+    let kit_cl = kit.clone();
+    col()
+        .key("installed-scroll")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            col()
+                .w_full()
+                .pr(14.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows_version(state.view_version())
+                .virtual_rows(
+                    state.rows.len(),
+                    INSTALLED_ROW_PITCH,
+                    move |s: &S, i| read(s).row_key(i),
+                    move |s: &S, i| {
+                        let st = read(s);
+                        let Some(item) = st.rows.get(i) else {
+                            return el().h(INSTALLED_ROW_PITCH);
+                        };
+                        let (thumbs, thumb_pixels) = read_thumbs(s);
+                        el().w_full().pb(10.0).child(mod_card(
+                            st,
+                            thumbs,
+                            thumb_pixels,
+                            item,
+                            i,
+                            game_running,
+                            &pal,
+                            &kit_cl,
+                            hooks,
+                        ))
+                    },
+                ),
         )
-    } else {
-        let mut col_list = col().w_full().gap(10.0).pr(14.0);
-        for (idx, item) in state.rows.iter().enumerate() {
-            col_list = col_list.child(mod_card(state, item, idx, game_running, p, kit, hooks));
-        }
-        col()
-            .key("installed-scroll")
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .min_h(0.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(col_list)
-            .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
-    };
-
-    let _ = release_freed_memory;
-    page.child(list_el)
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit).row_pitch(INSTALLED_ROW_PITCH))
 }
 
 fn build_title_row(item: &RowItem, p: &Palette) -> El {
@@ -240,8 +264,11 @@ fn build_title_row(item: &RowItem, p: &Palette) -> El {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mod_card<S: 'static>(
     state: &InstalledState,
+    thumbs: &ThumbPool,
+    thumb_pixels: &ThumbPixels,
     item: &RowItem,
     idx: usize,
     game_running: bool,
@@ -250,7 +277,7 @@ fn mod_card<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let id = item.id.clone();
-    let thumb = build_thumb_slot(state, item, p);
+    let thumb = build_thumb_slot(thumbs, thumb_pixels, state.show_nsfw, item, p);
     let slot_controls = build_slot_controls(state, item, idx, game_running, p, kit, hooks);
     let title_row = build_title_row(item, p);
 
@@ -298,6 +325,7 @@ fn mod_card<S: 'static>(
     row()
         .key(format!("inst-row-{id}"))
         .w_full()
+        .h(INSTALLED_ROW_PITCH - 10.0)
         .padding(12.0)
         .gap(12.0)
         .center_y()
@@ -312,8 +340,14 @@ fn mod_card<S: 'static>(
         .child(actions)
 }
 
-fn build_thumb_slot(state: &InstalledState, item: &RowItem, p: &Palette) -> El {
-    let obscure = item.nsfw && !state.show_nsfw;
+fn build_thumb_slot(
+    thumbs: &ThumbPool,
+    thumb_pixels: &ThumbPixels,
+    show_nsfw: bool,
+    item: &RowItem,
+    p: &Palette,
+) -> El {
+    let obscure = item.nsfw && !show_nsfw;
     let mut box_el = el()
         .size(96.0, 54.0)
         .clip_rounded(radius::SM)
@@ -321,10 +355,10 @@ fn build_thumb_slot(state: &InstalledState, item: &RowItem, p: &Palette) -> El {
         .border(1.0, p.border)
         .center();
     if let Some(url) = item.thumb_url.as_deref().filter(|u| !u.is_empty()) {
-        if let Some(px) = state.thumb_pixels.get_display(url, obscure) {
+        if let Some(px) = thumb_pixels.get_display(url, obscure) {
             box_el = box_el.pixels_fit(px, SurfaceFit::Fill);
         } else {
-            state.thumbs.request_with_blur(url, obscure);
+            thumbs.request_with_blur(url, obscure);
             box_el = box_el.child(icon(&icons::CUBE, 18.0).color(p.text_subtle));
         }
     } else {
@@ -347,8 +381,13 @@ fn build_slot_controls<S: 'static>(
     let id_ed = item.id.clone();
     let id_up = item.id.clone();
     let id_dn = item.id.clone();
-    let fallback_edit = TextEdit::new(format!("{}", idx + 1));
-    let edit_ref = state.pak_inputs.get(&item.id).unwrap_or(&fallback_edit);
+    let fallback;
+    let edit_ref = if let Some(edit) = state.pak_inputs.get(&item.id) {
+        edit
+    } else {
+        fallback = TextEdit::new(format!("{}", idx + 1));
+        &fallback
+    };
 
     let slot_input = el().w(44.0).child(
         ui_kit::InputSpec::new("slot-in", edit_ref, "#", move |s: &mut S| {
@@ -435,7 +474,7 @@ fn build_card_actions<S: 'static>(
                 Button::new("Keep")
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut S| keep_cb(s).uninstall_confirm = None)
+                    .on_press(move |s: &mut S| keep_cb(s).set_uninstall_confirm(None))
                     .build(kit),
             )
             .child(
@@ -474,13 +513,13 @@ fn build_card_actions<S: 'static>(
                 .build(kit),
         );
     }
-    let ed_item = item.clone();
+    let ed_id = id.clone();
     r = r
         .child(
             Button::new(if item.managed { "Edit" } else { "Adopt" })
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| write(s).open_edit_modal(&ed_item))
+                .on_press(move |s: &mut S| write(s).open_edit_modal_by_id(&ed_id))
                 .build(kit),
         )
         .child({
@@ -489,7 +528,7 @@ fn build_card_actions<S: 'static>(
                 .icon(&icons::TRASH)
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| write(s).uninstall_confirm = Some(un_id.clone()));
+                .on_press(move |s: &mut S| write(s).set_uninstall_confirm(Some(un_id.clone())));
             if game_running {
                 dbtn = dbtn.state(rune_kit::State::Disabled);
             }

@@ -1,16 +1,15 @@
 //! Deadlock launching, pre-launch health inspection, vanilla launch, and running-game watcher.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rune::tok::{radius, type_};
 use rune::{AppHandle, Cursor, El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use shiv_app::game_locator::locate_game;
-use shiv_app::runtime::spawn_worker;
-use shiv_core::game::{can_detect, running_at};
+use shiv_app::runtime::{spawn_worker, wait_pid_exit};
+use shiv_core::game::{can_detect, running_at, running_pid_at};
 use shiv_core::health::{self, Finding, FindingKind};
 use shiv_core::launch::launch_cancellable;
 use shiv_core::mount::fix_addons_mount;
@@ -43,6 +42,7 @@ pub(crate) struct LaunchState {
     pub(crate) fixing_mount: bool,
     last_clean: Option<Instant>,
     cancel_flag: Arc<AtomicBool>,
+    cancel_signal: Arc<(Mutex<bool>, Condvar)>,
     watching: bool,
 }
 
@@ -62,6 +62,7 @@ impl LaunchState {
             fixing_mount: false,
             last_clean: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            cancel_signal: Arc::new((Mutex::new(false), Condvar::new())),
             watching: false,
         }
     }
@@ -77,6 +78,18 @@ impl LaunchState {
                 FindingKind::MissingSearchPath | FindingKind::GameinfoReset
             )
         })
+    }
+}
+
+impl Drop for LaunchState {
+    fn drop(&mut self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        *self
+            .cancel_signal
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = true;
+        self.cancel_signal.1.notify_all();
     }
 }
 
@@ -179,6 +192,11 @@ pub(crate) fn cancel_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let st = write(s);
     st.cancel_flag.store(true, Ordering::Relaxed);
+    *st.cancel_signal
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = true;
+    st.cancel_signal.1.notify_all();
     st.busy = false;
     st.waiting = false;
     st.status_text = Some("Cancelled launch (Steam may still open if already triggered).".into());
@@ -231,6 +249,7 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
         "Launching Deadlock...".into()
     });
     st.cancel_flag = Arc::new(AtomicBool::new(false));
+    st.cancel_signal = Arc::new((Mutex::new(false), Condvar::new()));
     let cancel = Arc::clone(&st.cancel_flag);
     let detect_supported = st.can_launch_vanilla;
 
@@ -288,6 +307,7 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let st = write(s);
     st.watching = true;
     let cancel = Arc::clone(&st.cancel_flag);
+    let cancel_signal = Arc::clone(&st.cancel_signal);
     let on_game_toggled = hooks.on_game_toggled;
     let ui_handle = handle.clone();
 
@@ -308,7 +328,16 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                     }
                     return;
                 }
-                thread::sleep(WATCH_POLL);
+                let guard = cancel_signal
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if !*guard && !cancel.load(Ordering::Relaxed) {
+                    let _ = cancel_signal
+                        .1
+                        .wait_timeout(guard, WATCH_POLL)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
                 running = running_at(&paths.root);
             }
 
@@ -322,7 +351,20 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             });
 
             while running_at(&paths.root) {
-                thread::sleep(RUNNING_POLL);
+                let exited = running_pid_at(&paths.root).is_some_and(wait_pid_exit);
+                if !exited {
+                    let guard = cancel_signal
+                        .0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if *guard {
+                        break;
+                    }
+                    let _ = cancel_signal
+                        .1
+                        .wait_timeout(guard, RUNNING_POLL)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
             }
             if vanilla::is_active(&paths) {
                 let _ = vanilla::restore(&paths);

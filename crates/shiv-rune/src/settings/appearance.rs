@@ -9,7 +9,7 @@ use shiv_core::steam_user::TrackerSite;
 use super::{CARD_TITLE, HiddenSection, Hooks, KICKER, MICRO_MONO, ViewCtx};
 use crate::i18n::{self, LangPref};
 use crate::icons;
-use crate::theme::{ColorMode, Palette, ThemeId, preview_swatches, resolve_palette};
+use crate::theme::{ColorMode, Palette, ThemeId, resolve_palette};
 
 pub(super) fn appearance_card<S: 'static>(
     ctx: &ViewCtx<'_>,
@@ -115,7 +115,12 @@ fn theme_card<S: 'static>(t: ThemeId, ctx: &ViewCtx<'_>, on_theme: fn(&mut S, Th
     let p = ctx.p;
     let active = t == ctx.prefs.theme;
     let preview_pal = resolve_palette(t, ctx.prefs.mode, &ctx.sys_theme);
-    let swatches = preview_swatches(t, ctx.prefs.mode, &ctx.sys_theme);
+    let swatches = [
+        preview_pal.bg,
+        preview_pal.surface,
+        preview_pal.accent,
+        preview_pal.ok,
+    ];
     let mut swatch_row = row().gap(5.0).center_y();
     for color in swatches {
         swatch_row = swatch_row.child(
@@ -420,7 +425,7 @@ fn section_chip<S: 'static>(
 ) -> El {
     let fg = if shown { p.text } else { p.text_subtle };
     let ico_col = if shown { p.accent } else { p.text_subtle };
-    let mut chip = row()
+    row()
         .key(key)
         .grow(1.0)
         .min_w(0.0)
@@ -436,7 +441,7 @@ fn section_chip<S: 'static>(
             if shown {
                 p.accent.alpha(0.55)
             } else {
-                p.border
+                p.border.alpha(0.7)
             },
         )
         .hover_fill(if shown { p.accent.alpha(0.22) } else { p.pill })
@@ -451,11 +456,7 @@ fn section_chip<S: 'static>(
                 .shrink()
                 .truncate(),
         )
-        .on_press(move |s: &mut S| on_toggle(s, section, !shown));
-    if !shown {
-        chip = chip.opacity(0.55);
-    }
-    chip
+        .on_press(move |s: &mut S| on_toggle(s, section, !shown))
 }
 
 fn tracker_chip<S: 'static>(
@@ -466,7 +467,7 @@ fn tracker_chip<S: 'static>(
     toggle_site: fn(&mut S, TrackerSite, bool),
 ) -> El {
     let active = on && !master_hidden;
-    let mut chip = row()
+    row()
         .key(format!("tracker-toggle-{}", site.id()))
         .grow(1.0)
         .min_w(0.0)
@@ -482,7 +483,7 @@ fn tracker_chip<S: 'static>(
             if active {
                 p.accent.alpha(0.55)
             } else {
-                p.border
+                p.border.alpha(0.7)
             },
         )
         .hover_fill(if active { p.accent.alpha(0.22) } else { p.pill })
@@ -497,11 +498,7 @@ fn tracker_chip<S: 'static>(
                 .shrink()
                 .truncate(),
         )
-        .on_press(move |s: &mut S| toggle_site(s, site, !on));
-    if !active {
-        chip = chip.opacity(0.45);
-    }
-    chip
+        .on_press(move |s: &mut S| toggle_site(s, site, !on))
 }
 
 fn section_chips_grid<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
