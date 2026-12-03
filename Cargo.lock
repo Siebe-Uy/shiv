@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "shiv-rune"
-version = "0.15.3"
+version = "0.16.0"
 dependencies = [
  "arboard",
  "image",
