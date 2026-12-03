@@ -83,10 +83,11 @@ impl DamageAnimPlayer {
     fn ensure_worker(&self) {
         self.spawned.get_or_init(|| {
             let pixels = Arc::clone(&self.pixels);
+            let active_flag = Arc::clone(&self.active_flag);
             let shared = Arc::clone(&self.shared);
             spawn_worker(
                 "shiv-rune-damage-anim",
-                move || damage_anim_worker(&pixels, &shared),
+                move || damage_anim_worker(&pixels, &active_flag, &shared),
                 |_| {},
             );
         });
@@ -117,7 +118,11 @@ fn clear_handles(pixels: &[Pixels; 3]) {
 }
 
 /// Worker body: decodes looping animated WebP damage previews while CompLock HUD++ is visible.
-fn damage_anim_worker(pixels: &[Pixels; 3], shared: &(Mutex<AnimState>, Condvar)) {
+fn damage_anim_worker(
+    pixels: &[Pixels; 3],
+    active_flag: &AtomicBool,
+    shared: &(Mutex<AnimState>, Condvar),
+) {
     let mut slots: [Option<image::Frames<'static>>; 3] = [None, None, None];
     let mut due = [Instant::now(); 3];
 
@@ -132,10 +137,14 @@ fn damage_anim_worker(pixels: &[Pixels; 3], shared: &(Mutex<AnimState>, Condvar)
             }
             if !state.active {
                 let had_active_frames = slots.iter().any(Option::is_some);
-                slots = [None, None, None];
                 if had_active_frames {
+                    let dropped = std::mem::take(&mut slots);
+                    drop(state);
+                    drop(dropped);
                     clear_handles(pixels);
                     release_freed_memory();
+                    due = [Instant::now(); 3];
+                    continue;
                 }
                 while !state.active && !state.closed {
                     state = shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -161,9 +170,12 @@ fn damage_anim_worker(pixels: &[Pixels; 3], shared: &(Mutex<AnimState>, Condvar)
             }
         }
 
-        let now = Instant::now();
+        let tick = Instant::now();
         for (idx, &bytes) in CLIPS.iter().enumerate() {
-            if due[idx] > now {
+            if !active_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            if due[idx] > tick {
                 continue;
             }
             if slots[idx].is_none() {
@@ -186,10 +198,10 @@ fn damage_anim_worker(pixels: &[Pixels; 3], shared: &(Mutex<AnimState>, Condvar)
                 let buf = frame.into_buffer();
                 let (w, h) = (buf.width(), buf.height());
                 let _ = pixels[idx].replace(w, h, buf.into_raw());
-                due[idx] = Instant::now() + delay;
+                due[idx] = tick + delay;
             } else {
                 slots[idx] = None;
-                due[idx] = now + Duration::from_secs(1);
+                due[idx] = tick + Duration::from_secs(1);
             }
         }
     }
@@ -221,7 +233,7 @@ mod tests {
         assert!(player.pixels_for("vanilla").is_none());
 
         player.set_active(true);
-        let px = player.pixels_for("vanilla").expect("active handle");
+        let px = player.pixels_for("vanilla").expect("active handle").clone();
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if px.size() == (320, 180) {
@@ -233,5 +245,13 @@ mod tests {
 
         player.set_active(false);
         assert!(player.pixels_for("vanilla").is_none());
+        let clear_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < clear_deadline {
+            if px.size() == (0, 0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(px.size(), (0, 0));
     }
 }

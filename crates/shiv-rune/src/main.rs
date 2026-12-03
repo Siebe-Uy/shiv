@@ -869,7 +869,11 @@ impl State {
         );
         self.settings_ui.steam_accounts = boot.steam_accounts;
         if matches!(self.probe, ActiveProbe::None) {
-            self.screen = Screen::from_startup(boot.app_settings.effective_startup_screen());
+            let next = Screen::from_startup(boot.app_settings.effective_startup_screen());
+            if !self.is_sample && self.screen == Screen::CompLock && next != Screen::CompLock {
+                self.complock.trim_previews();
+            }
+            self.screen = next;
             if !self.is_sample && self.screen == Screen::CompLock {
                 self.complock.enter_live();
             }
@@ -1478,6 +1482,11 @@ fn main() {
                 );
             }
         })
+        .on_visibility(|st: &mut State, visible, _| {
+            if !st.is_sample {
+                st.complock.set_window_visible(visible);
+            }
+        })
         .on_key_capture(on_key_capture_event)
         .on_file_drag(|st: &mut State, over, _| {
             st.installed.drag_hovering = over;
@@ -1523,7 +1532,7 @@ fn main() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::browse::{CategoryFilter, is_audio_mod};
     use crate::complock::{
@@ -1537,7 +1546,7 @@ mod tests {
 
     static I18N_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn lock_i18n() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn lock_i18n() -> std::sync::MutexGuard<'static, ()> {
         I18N_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1914,46 +1923,6 @@ mod tests {
         let many = i18n::mod_count(5);
         assert_ne!(one, few);
         assert_ne!(few, many);
-    }
-
-    #[test]
-    fn complock_intro_sentence_has_all_five_links_across_all_locales() {
-        let _i18n_guard = lock_i18n();
-        let expected_urls = [
-            shiv_core::complock::HOPPCX_URL,
-            shiv_core::complock::JCSTANI_URL,
-            shiv_core::complock::SITE_URL,
-            shiv_core::complock::DISCORD_URL,
-            shiv_core::complock::KOFI_URL,
-        ];
-        for locale in i18n::locales() {
-            let id = locale.id();
-            i18n::apply_locale(LangPref::Fixed(id));
-            let (sentence, links) = complock::build_complock_intro();
-            assert!(!sentence.is_empty(), "empty sentence for locale {id}");
-            assert!(
-                !sentence.contains("{{") && !sentence.contains("}}"),
-                "unexpanded placeholder in locale {id}: {sentence}"
-            );
-            assert_eq!(links.len(), 5, "expected 5 links in locale {id}");
-            for url in expected_urls {
-                assert!(
-                    links.iter().any(|(_, u)| *u == url),
-                    "missing {url} in locale {id}"
-                );
-            }
-            for (range, url) in &links {
-                assert!(
-                    sentence.is_char_boundary(range.start),
-                    "start boundary {id}"
-                );
-                assert!(sentence.is_char_boundary(range.end), "end boundary {id}");
-                assert!(
-                    !sentence[range.clone()].is_empty(),
-                    "empty label for {url} in {id}"
-                );
-            }
-        }
     }
 
     #[test]

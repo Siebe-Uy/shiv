@@ -73,7 +73,7 @@ pub(super) fn open_url_btn<S: 'static>(
     )
 }
 
-pub(crate) fn build_complock_intro() -> (String, Vec<(std::ops::Range<usize>, &'static str)>) {
+pub(super) fn build_complock_intro() -> (String, Vec<(std::ops::Range<usize>, &'static str)>) {
     let sponsor = i18n::complock_sponsor_link();
     let mut sentence = String::new();
     let mut links = Vec::with_capacity(5);
