@@ -1,5 +1,5 @@
-//! Focus- and paste-driven (`Ctrl+V` / `Cmd+V`) clipboard inspection (`arboard`) to route
-//! GameBanana, Deadlocker, custom registry, direct download URLs, and local `.vpk`/archive paths.
+//! Explicit paste-driven (`Ctrl+V` / `Cmd+V`) clipboard inspection (`arboard`) to route
+//! GameBanana, Deadlocker, `.json` custom registry, direct download URLs, and local `.vpk`/archive paths.
 
 use std::path::PathBuf;
 
@@ -10,10 +10,9 @@ use shiv_app::link_target::{self, ClipboardTarget};
 use shiv_app::runtime::spawn_worker;
 use shiv_core::complock;
 
-/// Tracks last seen clipboard text so regaining focus doesn't re-open the same item repeatedly.
+/// Prevents overlapping clipboard worker reads when paste is pressed repeatedly.
 #[derive(Default)]
 pub(crate) struct ClipboardState {
-    last_checked: Option<String>,
     in_flight: bool,
 }
 
@@ -24,36 +23,8 @@ pub(crate) struct ResolvedClipboard {
     pub(crate) local_suggested_name: Option<String>,
 }
 
-pub(crate) fn on_window_focus<S: 'static>(
-    s: &mut S,
-    focused: bool,
-    modal_open: bool,
-    lens: fn(&mut S) -> &mut ClipboardState,
-    handle: Option<AppHandle<S>>,
-    open_target: fn(&mut S, ResolvedClipboard),
-) {
-    if !focused || modal_open {
-        return;
-    }
-    inspect_clipboard(s, true, lens, handle, open_target);
-}
-
 pub(crate) fn trigger_paste<S: 'static>(
     s: &mut S,
-    modal_open: bool,
-    lens: fn(&mut S) -> &mut ClipboardState,
-    handle: Option<AppHandle<S>>,
-    open_target: fn(&mut S, ResolvedClipboard),
-) {
-    if modal_open {
-        return;
-    }
-    inspect_clipboard(s, false, lens, handle, open_target);
-}
-
-fn inspect_clipboard<S: 'static>(
-    s: &mut S,
-    dedupe: bool,
     lens: fn(&mut S) -> &mut ClipboardState,
     handle: Option<AppHandle<S>>,
     open_target: fn(&mut S, ResolvedClipboard),
@@ -65,27 +36,21 @@ fn inspect_clipboard<S: 'static>(
     let Some(handle) = handle else {
         return;
     };
-    let last_seen = dedupe.then(|| st.last_checked.clone()).flatten();
     st.in_flight = true;
 
     spawn_worker(
         "shiv-rune-clipboard",
-        move || -> Option<(String, ResolvedClipboard)> {
+        move || -> Option<ResolvedClipboard> {
             let mut board = Clipboard::new().ok()?;
             let text = board.get_text().ok()?;
-            let trimmed = text.trim().to_owned();
-            if last_seen.as_deref() == Some(trimmed.as_str()) {
-                return None;
-            }
-            let target = link_target::classify_clipboard(&trimmed)?;
-            resolve_target(target).map(|resolved| (trimmed, resolved))
+            let trimmed = text.trim();
+            let target = link_target::classify_clipboard(trimmed)?;
+            resolve_target(target)
         },
         move |res| {
             handle.update(move |app, _| {
-                let st = lens(app);
-                st.in_flight = false;
-                if let Ok(Some((raw, resolved))) = res {
-                    st.last_checked = Some(raw);
+                lens(app).in_flight = false;
+                if let Ok(Some(resolved)) = res {
                     open_target(app, resolved);
                 }
             });

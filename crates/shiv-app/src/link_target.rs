@@ -41,10 +41,11 @@ pub enum LinkTarget {
     },
 }
 
-/// What a clipboard snapshot names when Shiv regains focus. Unlike the
-/// manual install dialog, arbitrary URLs and plain text are ignored; only
-/// supported mod page URLs, 1-click install links carrying a submission id,
-/// and web URLs that may match a loaded custom source are returned.
+/// What explicitly pasted clipboard text (`Ctrl+V` / `Cmd+V`) names. Unlike
+/// the manual install dialog, plain text is ignored; only supported mod page
+/// URLs, 1-click install links carrying a submission id, `.json` registry
+/// descriptors, direct archive downloads, local mod files, and web URLs that
+/// may match an already-loaded custom source are returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardTarget {
     GameBananaPage {
@@ -54,7 +55,7 @@ pub enum ClipboardTarget {
     DeadlockerPage {
         slug: String,
     },
-    /// A `dmm-source.json` custom registry descriptor URL.
+    /// A custom registry descriptor URL whose path ends with `.json`.
     RegistryDescriptor {
         url: String,
     },
@@ -66,8 +67,9 @@ pub enum ClipboardTarget {
     LocalModFile {
         path: String,
     },
-    /// Any other HTTPS/loopback web URL (may match a custom registry listing or homepage).
-    RegistryUrl {
+    /// Any other HTTPS/loopback web URL; only acted on if it matches an
+    /// already-loaded custom registry mod or saved source, otherwise ignored.
+    WebUrl {
         url: String,
     },
 }
@@ -86,13 +88,36 @@ fn has_mod_archive_ext(path: &str) -> bool {
     })
 }
 
+fn path_segment_has_suffix(url: &str, suffix: &str) -> bool {
+    let Some(rest) = after_scheme(url, "https://").or_else(|| after_scheme(url, "http://")) else {
+        return false;
+    };
+    let (_, path) = host_and_path(rest);
+    let Some(segment) = path.rsplit('/').next() else {
+        return false;
+    };
+    segment.len() > suffix.len()
+        && segment
+            .get(segment.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
 fn is_registry_descriptor_url(url: &str) -> bool {
-    let clean = url.split(['?', '#']).next().unwrap_or(url);
-    let clean = clean.trim_end_matches('/');
-    clean
-        .rsplit('/')
-        .next()
-        .is_some_and(|last| last.eq_ignore_ascii_case("dmm-source.json"))
+    path_segment_has_suffix(url, ".json")
+}
+
+fn url_has_mod_archive_ext(url: &str) -> bool {
+    MOD_ARCHIVE_EXTS
+        .iter()
+        .any(|ext| path_segment_has_suffix(url, ext))
+}
+
+fn is_gamebanana_download_url(url: &str) -> bool {
+    let Some(rest) = after_scheme(url, "https://").or_else(|| after_scheme(url, "http://")) else {
+        return false;
+    };
+    let (host, path) = host_and_path(rest);
+    host_is(host, "gamebanana.com") && path.starts_with("/dl/")
 }
 
 fn parse_file_uri(raw: &str) -> Option<String> {
@@ -195,10 +220,10 @@ pub fn classify_clipboard(text: &str) -> Option<ClipboardTarget> {
         LinkTarget::Download { url } if shiv_api::is_https_or_loopback(&url) => {
             if is_registry_descriptor_url(&url) {
                 Some(ClipboardTarget::RegistryDescriptor { url })
-            } else if has_mod_archive_ext(&url) || url.contains("gamebanana.com/dl/") {
+            } else if url_has_mod_archive_ext(&url) || is_gamebanana_download_url(&url) {
                 Some(ClipboardTarget::DirectDownload { url })
             } else {
-                Some(ClipboardTarget::RegistryUrl { url })
+                Some(ClipboardTarget::WebUrl { url })
             }
         }
         LinkTarget::ManagerInstall { mod_id: None, .. } | LinkTarget::Download { .. } => None,
@@ -642,17 +667,46 @@ mod tests {
             })
         );
         assert_eq!(
-            classify_clipboard("https://luxus.github.io/deadlock-mods/dmm-source.json"),
-            Some(ClipboardTarget::RegistryDescriptor {
-                url: "https://luxus.github.io/deadlock-mods/dmm-source.json".into(),
+            classify_clipboard("https://gamebanana.com/dl/12345"),
+            Some(ClipboardTarget::DirectDownload {
+                url: "https://gamebanana.com/dl/12345".into(),
             })
         );
-        assert_eq!(
-            classify_clipboard("https://luxus.github.io/deadlock-mods/#improved-quickbuy"),
-            Some(ClipboardTarget::RegistryUrl {
-                url: "https://luxus.github.io/deadlock-mods/#improved-quickbuy".into(),
-            })
-        );
+        for descriptor_url in [
+            "https://luxus.github.io/deadlock-mods/dmm-source.json",
+            "https://example.org/custom-registry.json",
+            "https://example.org/FEED.JSON?v=2",
+            "http://127.0.0.1:8080/source.json#top",
+        ] {
+            assert_eq!(
+                classify_clipboard(descriptor_url),
+                Some(ClipboardTarget::RegistryDescriptor {
+                    url: descriptor_url.into(),
+                }),
+                "expected registry descriptor for {descriptor_url:?}"
+            );
+        }
+        for web_url in [
+            "https://luxus.github.io/deadlock-mods/#improved-quickbuy",
+            "https://youtube.com/watch?v=123",
+            "https://example.json",
+            "https://example.json/",
+            "https://example.com/.json",
+            "https://example.com/dmm-source.json/",
+            "https://example.com/dmm-source.json/extra",
+            "https://example.com/?file=dmm-source.json",
+            "https://example.com/ü.jsn",
+            "https://evil.test/?q=gamebanana.com/dl/9",
+            "https://mods.zip",
+        ] {
+            assert_eq!(
+                classify_clipboard(web_url),
+                Some(ClipboardTarget::WebUrl {
+                    url: web_url.into(),
+                }),
+                "expected WebUrl for {web_url:?}"
+            );
+        }
         assert_eq!(
             classify_clipboard("  /home/kai/Downloads/My Mod.vpk  "),
             Some(ClipboardTarget::LocalModFile {

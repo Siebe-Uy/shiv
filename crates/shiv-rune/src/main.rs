@@ -1120,7 +1120,7 @@ impl State {
                     .open_local_modal(&path, local_suggested_name.as_deref().unwrap_or(""));
                 self.set_screen(Screen::Installed);
             }
-            ClipboardTarget::RegistryUrl { url } => {
+            ClipboardTarget::WebUrl { url } => {
                 let needle = url.trim().trim_end_matches('/');
                 if let Some(id) = self
                     .browse
@@ -1137,10 +1137,10 @@ impl State {
                     self.open_browse_mod(&id);
                     return;
                 }
+                let url_origin = shiv_api::origin_of(&url);
                 if let Some(src) = self.settings_ui.saved_sources.iter().find(|src| {
                     src.descriptor_url.trim().trim_end_matches('/') == needle
-                        || src.origin.trim().trim_end_matches('/') == needle
-                        || needle.starts_with(src.origin.trim().trim_end_matches('/'))
+                        || url_origin.as_deref() == Some(src.origin.trim().trim_end_matches('/'))
                 }) {
                     let key = SourceKey::Added {
                         origin: src.origin.clone(),
@@ -1153,16 +1153,10 @@ impl State {
                 }
                 if !self.is_sample && self.browse.status == LoadStatus::Loading {
                     self.pending_clipboard = Some(ResolvedClipboard {
-                        target: ClipboardTarget::RegistryUrl { url },
+                        target: ClipboardTarget::WebUrl { url },
                         local_suggested_name,
                     });
-                    return;
                 }
-                self.browse.close_detail();
-                self.browse.registries_modal_open = true;
-                self.settings_ui.add_source_input = TextEdit::new(&url);
-                self.set_screen(Screen::Browse);
-                self.review_custom_source();
             }
         }
     }
@@ -1413,7 +1407,6 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
         let handle = st.handle.clone();
         clipboard::trigger_paste(
             st,
-            false,
             |s| &mut s.clipboard,
             handle,
             State::open_clipboard_target,
@@ -1466,20 +1459,8 @@ fn main() {
         .frame_latency(1)
         .task_pool_keep_threads(0)
         .on_focus(|st: &mut State, focused, _| {
-            if !st.is_sample {
-                if focused {
-                    st.refresh_omarchy_theme();
-                }
-                let handle = st.handle.clone();
-                let modal_open = st.has_active_modal();
-                clipboard::on_window_focus(
-                    st,
-                    focused,
-                    modal_open,
-                    |s| &mut s.clipboard,
-                    handle,
-                    State::open_clipboard_target,
-                );
+            if !st.is_sample && focused {
+                st.refresh_omarchy_theme();
             }
         })
         .on_visibility(|st: &mut State, visible, _| {
@@ -2105,4 +2086,85 @@ pub(crate) mod tests {
         assert!(lru.get("b").is_none());
         assert!(lru.get("c").is_some());
     }
+
+    #[test]
+    fn open_clipboard_target_routes_json_registries_and_ignores_unknown_web_urls() {
+        let _i18n_guard = lock_i18n();
+
+        let resolved_web = |url: &str| ResolvedClipboard {
+            target: ClipboardTarget::WebUrl {
+                url: url.to_owned(),
+            },
+            local_suggested_name: None,
+        };
+
+        // Unknown WebUrl must be ignored without opening the registries modal.
+        let mut s = State::new_for_test();
+        s.screen = Screen::Installed;
+        s.open_clipboard_target(resolved_web("https://youtube.com/watch?v=123"));
+        assert!(!s.browse.registries_modal_open);
+        assert!(s.settings_ui.add_source_input.text.is_empty());
+        assert_eq!(s.screen, Screen::Installed);
+        assert_eq!(s.browse.active_source, SourceKey::All);
+
+        // Origin prefix spoof must not match saved source "https://mods.example.com".
+        s.open_clipboard_target(resolved_web("https://mods.example.com.evil.test/foo"));
+        assert!(!s.browse.registries_modal_open);
+        assert_eq!(s.browse.active_source, SourceKey::All);
+        assert_eq!(s.screen, Screen::Installed);
+
+        // Matching loaded custom mod remote_url opens its detail in Browse.
+        let mut s = State::new_for_test();
+        s.screen = Screen::Installed;
+        let mut mods = (*s.browse.bundle.mods).clone();
+        let target_id = mods
+            .iter()
+            .find(|m| m.id.starts_with("src-community-pack-item-"))
+            .map(|m| m.id.clone())
+            .expect("sample community mod");
+        for m in &mut mods {
+            if m.id == target_id {
+                m.remote_url = Some("https://mods.example.com/mods/clean-crosshair/".into());
+            }
+        }
+        s.browse.bundle.mods = Arc::new(mods);
+        s.open_clipboard_target(resolved_web(
+            "https://mods.example.com/mods/clean-crosshair",
+        ));
+        assert!(!s.browse.registries_modal_open);
+        assert_eq!(s.screen, Screen::Browse);
+        assert_eq!(s.browse.selected_id.as_deref(), Some(target_id.as_str()));
+        assert!(s.browse.detail.is_some());
+
+        // Matching saved source origin switches Browse to that source without opening modal.
+        let mut s = State::new_for_test();
+        s.screen = Screen::Installed;
+        s.open_clipboard_target(resolved_web("https://mods.example.com/catalog"));
+        assert!(!s.browse.registries_modal_open);
+        assert_eq!(s.screen, Screen::Browse);
+        assert_eq!(
+            s.browse.active_source,
+            SourceKey::Added {
+                origin: "https://mods.example.com".into(),
+                source_id: "community-pack".into(),
+            }
+        );
+
+        // .json descriptor opens the Add Registry modal with the URL prefilled.
+        let mut s = State::new_for_test();
+        s.screen = Screen::Installed;
+        s.open_clipboard_target(ResolvedClipboard {
+            target: ClipboardTarget::RegistryDescriptor {
+                url: "https://example.org/custom-registry.json".into(),
+            },
+            local_suggested_name: None,
+        });
+        assert!(s.browse.registries_modal_open);
+        assert_eq!(
+            s.settings_ui.add_source_input.text,
+            "https://example.org/custom-registry.json"
+        );
+        assert_eq!(s.screen, Screen::Browse);
+    }
+
 }
