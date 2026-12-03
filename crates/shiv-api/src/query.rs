@@ -1,7 +1,17 @@
 //! Client-side search, filter, sort and paging over the full mod catalog
 //! (`GET /v2/mods` takes no parameters).
 
+use std::cmp::Reverse;
+
+use memchr::{memchr, memchr2, memmem};
+
 use crate::dto::ModDto;
+
+const INTERNED_NONE: u16 = u16::MAX;
+const INTERNED_FALLBACK: u16 = u16::MAX - 1;
+const DESC_NONE: u32 = u32::MAX;
+const DESC_ASCII: u32 = u32::MAX - 1;
+const DESC_FALLBACK: u32 = u32::MAX - 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortKey {
@@ -100,19 +110,43 @@ fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+fn contains_ascii_ci(hay: &[u8], lower_needle: &[u8]) -> bool {
+    if lower_needle.is_empty() {
+        return true;
+    }
+    let nlen = lower_needle.len();
+    if nlen > hay.len() {
+        return false;
+    }
+    let first_lo = lower_needle[0];
+    let first_up = first_lo.to_ascii_uppercase();
+    let tail = &lower_needle[1..];
+    let mut pos = 0;
+    let limit = hay.len() - nlen;
+    while pos <= limit {
+        let found = if first_lo == first_up {
+            memchr(first_lo, &hay[pos..=limit])
+        } else {
+            memchr2(first_lo, first_up, &hay[pos..=limit])
+        };
+        let Some(rel) = found else {
+            return false;
+        };
+        let hit = pos + rel;
+        if hay[hit + 1..hit + nlen].eq_ignore_ascii_case(tail) {
+            return true;
+        }
+        pos = hit + 1;
+    }
+    false
+}
+
 fn contains_ignore_case(haystack: &str, lower_needle: &str) -> bool {
     if lower_needle.is_empty() {
         return true;
     }
     if haystack.is_ascii() && lower_needle.is_ascii() {
-        let h = haystack.as_bytes();
-        let n = lower_needle.as_bytes();
-        if n.len() > h.len() {
-            return false;
-        }
-        return h
-            .windows(n.len())
-            .any(|window| window.eq_ignore_ascii_case(n));
+        return contains_ascii_ci(haystack.as_bytes(), lower_needle.as_bytes());
     }
     haystack.to_lowercase().contains(lower_needle)
 }
@@ -127,9 +161,11 @@ fn matches_search(m: &ModDto, lower_needle: &str) -> bool {
 fn push_lowercase(dst: &mut String, text: &str) {
     if text.is_ascii() {
         dst.reserve(text.len());
-        for b in text.bytes() {
-            dst.push(char::from(b.to_ascii_lowercase()));
-        }
+        let start = dst.len();
+        dst.push_str(text);
+        // SAFETY: we verified `text.is_ascii()`, and ASCII lowercase keeps valid UTF-8 byte lengths 1:1.
+        let bytes = unsafe { dst.as_bytes_mut() };
+        bytes[start..].make_ascii_lowercase();
         return;
     }
     for ch in text.chars() {
@@ -141,26 +177,79 @@ fn push_lowercase(dst: &mut String, text: &str) {
     }
 }
 
-fn sort_by_key_indices<F>(len: usize, cmp: F) -> Vec<u32>
-where
-    F: FnMut(usize, usize) -> std::cmp::Ordering,
-{
-    let mut indices: Vec<usize> = (0..len).collect();
-    let mut cmp = cmp;
-    indices.sort_by(|&a, &b| cmp(a, b));
-    indices
-        .into_iter()
-        .filter_map(|i| u32::try_from(i).ok())
-        .collect()
+fn sort_u64_desc<F: Fn(&ModDto) -> u64>(mods: &[ModDto], key: F) -> Vec<u32> {
+    let mut keyed: Vec<(Reverse<u64>, u32)> = mods
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| u32::try_from(i).ok().map(|idx| (Reverse(key(m)), idx)))
+        .collect();
+    keyed.sort_unstable();
+    keyed.into_iter().map(|(_, idx)| idx).collect()
 }
 
-/// Precomputed lowercase search corpus and per-[`SortKey`] index order for a
-/// loaded catalog. Building once on the catalog worker makes subsequent
-/// searches allocation-free and removes per-keystroke re-sorting.
+fn sort_opt_str_desc<'a, F: Fn(&'a ModDto) -> Option<&'a str>>(
+    mods: &'a [ModDto],
+    key: F,
+) -> Vec<u32> {
+    let mut keyed: Vec<(Reverse<Option<&'a str>>, u32)> = mods
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| u32::try_from(i).ok().map(|idx| (Reverse(key(m)), idx)))
+        .collect();
+    keyed.sort_unstable();
+    keyed.into_iter().map(|(_, idx)| idx).collect()
+}
+
+fn intern_ci(table: &mut Vec<String>, raw: Option<&str>, has_fallback: &mut bool) -> u16 {
+    let Some(value) = raw else {
+        return INTERNED_NONE;
+    };
+    if let Some(pos) = table
+        .iter()
+        .position(|existing| eq_ignore_case(value, existing))
+    {
+        return u16::try_from(pos).unwrap_or(INTERNED_FALLBACK);
+    }
+    if table.len() < usize::from(INTERNED_FALLBACK) {
+        let Ok(id) = u16::try_from(table.len()) else {
+            *has_fallback = true;
+            return INTERNED_FALLBACK;
+        };
+        table.push(value.to_lowercase());
+        id
+    } else {
+        *has_fallback = true;
+        INTERNED_FALLBACK
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HotRange {
+    start: u32,
+    name_len: u16,
+    total_len: u16,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DescSpan {
+    start: u32,
+    len: u32,
+}
+
+/// Precomputed compact search corpus, interned facet tables, and per-[`SortKey`]
+/// index order for a loaded catalog.
 #[derive(Debug, Clone, Default)]
 pub struct CatalogIndex {
-    search_blob: String,
-    search_ranges: Vec<(u32, u32)>,
+    hot_blob: String,
+    hot_ranges: Vec<HotRange>,
+    nonascii_desc_blob: String,
+    desc_spans: Vec<DescSpan>,
+    categories: Vec<String>,
+    mod_category: Vec<u16>,
+    has_cat_fallback: bool,
+    heroes: Vec<String>,
+    mod_hero: Vec<u16>,
+    has_hero_fallback: bool,
     by_newest: Vec<u32>,
     by_updated: Vec<u32>,
     by_downloaded: Vec<u32>,
@@ -168,74 +257,323 @@ pub struct CatalogIndex {
     by_name: Vec<u32>,
 }
 
+fn build_name_order(
+    mods: &[ModDto],
+    hot_blob: &str,
+    hot_ranges: &[HotRange],
+    hot_overflowed: bool,
+) -> Vec<u32> {
+    if hot_overflowed {
+        let mut keyed: Vec<(String, u32)> = mods
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                u32::try_from(i)
+                    .ok()
+                    .map(|idx| (m.name.to_lowercase(), idx))
+            })
+            .collect();
+        keyed.sort_unstable();
+        keyed.into_iter().map(|(_, idx)| idx).collect()
+    } else {
+        let mut keyed: Vec<(&str, u32)> = hot_ranges
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let idx = u32::try_from(i).ok()?;
+                let s = r.start as usize;
+                let e = s + usize::from(r.name_len);
+                hot_blob.get(s..e).map(|name| (name, idx))
+            })
+            .collect();
+        keyed.sort_unstable();
+        keyed.into_iter().map(|(_, idx)| idx).collect()
+    }
+}
+
+struct HeroFilter {
+    mask: u64,
+    extra: Vec<u16>,
+    any_known: bool,
+    fallback_lower: Vec<String>,
+}
+
+enum CategoryFilter {
+    Any,
+    NoMatch,
+    Id(u16),
+}
+
 impl CatalogIndex {
     /// Build a search and sort index for `mods`.
     #[must_use]
     pub fn build(mods: &[ModDto]) -> Self {
-        let est_bytes: usize = mods
-            .iter()
-            .map(|m| {
-                m.name.len()
-                    + m.author.as_deref().map_or(0, str::len)
-                    + m.description.as_deref().map_or(0, str::len)
-                    + 2
-            })
-            .sum();
-        let mut search_blob = String::with_capacity(est_bytes);
-        let mut search_ranges = Vec::with_capacity(mods.len());
-        let mut overflowed = false;
-        for m in mods {
-            let start = search_blob.len();
-            push_lowercase(&mut search_blob, &m.name);
-            search_blob.push('\x1f');
-            if let Some(author) = m.author.as_deref() {
-                push_lowercase(&mut search_blob, author);
-            }
-            search_blob.push('\x1f');
-            if let Some(desc) = m.description.as_deref() {
-                push_lowercase(&mut search_blob, desc);
-            }
-            let len = search_blob.len() - start;
-            if let (Ok(s), Ok(l)) = (u32::try_from(start), u32::try_from(len))
-                && !overflowed
-            {
-                search_ranges.push((s, l));
-            } else {
-                overflowed = true;
-                search_ranges.push((u32::MAX, 0));
-            }
-        }
-        search_blob.shrink_to_fit();
-        search_ranges.shrink_to_fit();
         let len = mods.len();
+        let est_hot: usize = mods
+            .iter()
+            .map(|m| m.name.len() + m.author.as_deref().map_or(0, |a| a.len() + 1))
+            .sum();
+        let est_nonascii: usize = mods
+            .iter()
+            .filter_map(|m| m.description.as_deref())
+            .filter(|d| !d.is_ascii())
+            .map(str::len)
+            .sum();
+
+        let mut hot_blob = String::with_capacity(est_hot);
+        let mut hot_ranges = Vec::with_capacity(len);
+        let mut hot_overflowed = false;
+        let mut nonascii_desc_blob = String::with_capacity(est_nonascii);
+        let mut desc_spans = Vec::with_capacity(len);
+        let mut desc_overflowed = false;
+        let mut categories = Vec::new();
+        let mut mod_category = Vec::with_capacity(len);
+        let mut has_cat_fallback = false;
+        let mut heroes = Vec::new();
+        let mut mod_hero = Vec::with_capacity(len);
+        let mut has_hero_fallback = false;
+
+        for m in mods {
+            hot_ranges.push(Self::push_hot_entry(
+                &mut hot_blob,
+                &m.name,
+                m.author.as_deref(),
+                &mut hot_overflowed,
+            ));
+            desc_spans.push(Self::push_desc_entry(
+                &mut nonascii_desc_blob,
+                m.description.as_deref(),
+                &mut desc_overflowed,
+            ));
+            mod_category.push(intern_ci(
+                &mut categories,
+                m.category.as_deref(),
+                &mut has_cat_fallback,
+            ));
+            mod_hero.push(intern_ci(
+                &mut heroes,
+                m.hero.as_deref(),
+                &mut has_hero_fallback,
+            ));
+        }
+        hot_blob.shrink_to_fit();
+        hot_ranges.shrink_to_fit();
+        nonascii_desc_blob.shrink_to_fit();
+        desc_spans.shrink_to_fit();
+        categories.shrink_to_fit();
+        heroes.shrink_to_fit();
+
+        let by_name = build_name_order(mods, &hot_blob, &hot_ranges, hot_overflowed);
         Self {
-            search_blob,
-            search_ranges,
-            by_newest: sort_by_key_indices(len, |a, b| {
-                mods[b].remote_added_at.cmp(&mods[a].remote_added_at)
-            }),
-            by_updated: sort_by_key_indices(len, |a, b| {
-                mods[b].last_updated().cmp(&mods[a].last_updated())
-            }),
-            by_downloaded: sort_by_key_indices(len, |a, b| {
-                mods[b].download_count.cmp(&mods[a].download_count)
-            }),
-            by_liked: sort_by_key_indices(len, |a, b| mods[b].likes.cmp(&mods[a].likes)),
-            by_name: sort_by_key_indices(len, |a, b| cmp_ignore_case(&mods[a].name, &mods[b].name)),
+            hot_blob,
+            hot_ranges,
+            nonascii_desc_blob,
+            desc_spans,
+            categories,
+            mod_category,
+            has_cat_fallback,
+            heroes,
+            mod_hero,
+            has_hero_fallback,
+            by_newest: sort_opt_str_desc(mods, |m| m.remote_added_at.as_deref()),
+            by_updated: sort_opt_str_desc(mods, ModDto::last_updated),
+            by_downloaded: sort_u64_desc(mods, |m| m.download_count),
+            by_liked: sort_u64_desc(mods, |m| m.likes),
+            by_name,
         }
     }
 
-    fn matches_indexed_search(&self, mods: &[ModDto], idx: usize, lower_needle: &str) -> bool {
-        if let Some(&(start, len)) = self.search_ranges.get(idx)
-            && start != u32::MAX
+    fn push_hot_entry(
+        hot_blob: &mut String,
+        name: &str,
+        author: Option<&str>,
+        overflowed: &mut bool,
+    ) -> HotRange {
+        let h_start = hot_blob.len();
+        push_lowercase(hot_blob, name);
+        let name_len = hot_blob.len() - h_start;
+        if let Some(author) = author {
+            hot_blob.push('\x1f');
+            push_lowercase(hot_blob, author);
+        }
+        let total_len = hot_blob.len() - h_start;
+        if !*overflowed
+            && let (Ok(start), Ok(nl), Ok(tl)) = (
+                u32::try_from(h_start),
+                u16::try_from(name_len),
+                u16::try_from(total_len),
+            )
         {
-            let s = start as usize;
-            let e = s + len as usize;
-            if let Some(slice) = self.search_blob.get(s..e) {
-                return slice.contains(lower_needle);
+            HotRange {
+                start,
+                name_len: nl,
+                total_len: tl,
+            }
+        } else {
+            *overflowed = true;
+            HotRange {
+                start: u32::MAX,
+                name_len: 0,
+                total_len: 0,
             }
         }
-        matches_search(&mods[idx], lower_needle)
+    }
+
+    fn push_desc_entry(
+        nonascii_desc_blob: &mut String,
+        desc: Option<&str>,
+        overflowed: &mut bool,
+    ) -> DescSpan {
+        match desc {
+            None => DescSpan {
+                start: DESC_NONE,
+                len: 0,
+            },
+            Some(d) if d.is_ascii() => DescSpan {
+                start: DESC_ASCII,
+                len: 0,
+            },
+            Some(d) => {
+                let d_start = nonascii_desc_blob.len();
+                push_lowercase(nonascii_desc_blob, d);
+                let d_len = nonascii_desc_blob.len() - d_start;
+                if !*overflowed
+                    && let (Ok(s), Ok(l)) = (u32::try_from(d_start), u32::try_from(d_len))
+                    && s < DESC_FALLBACK
+                {
+                    DescSpan { start: s, len: l }
+                } else {
+                    *overflowed = true;
+                    DescSpan {
+                        start: DESC_FALLBACK,
+                        len: 0,
+                    }
+                }
+            }
+        }
+    }
+
+    fn matches_indexed_search(
+        &self,
+        mods: &[ModDto],
+        idx: usize,
+        lower_needle: &str,
+        finder: &memmem::Finder<'_>,
+        needle_is_ascii: bool,
+    ) -> bool {
+        let hot = self.hot_ranges[idx];
+        if hot.start == u32::MAX {
+            let m = &mods[idx];
+            if contains_ignore_case(&m.name, lower_needle)
+                || m.author
+                    .as_deref()
+                    .is_some_and(|a| contains_ignore_case(a, lower_needle))
+            {
+                return true;
+            }
+        } else {
+            let s = hot.start as usize;
+            let e = s + usize::from(hot.total_len);
+            if let Some(slice) = self.hot_blob.get(s..e)
+                && finder.find(slice.as_bytes()).is_some()
+            {
+                return true;
+            }
+        }
+
+        let span = self.desc_spans[idx];
+        match span.start {
+            DESC_NONE => false,
+            DESC_ASCII => {
+                needle_is_ascii
+                    && mods[idx]
+                        .description
+                        .as_deref()
+                        .is_some_and(|d| contains_ascii_ci(d.as_bytes(), lower_needle.as_bytes()))
+            }
+            DESC_FALLBACK => mods[idx]
+                .description
+                .as_deref()
+                .is_some_and(|d| contains_ignore_case(d, lower_needle)),
+            start => {
+                let s = start as usize;
+                let e = s + span.len as usize;
+                self.nonascii_desc_blob
+                    .get(s..e)
+                    .is_some_and(|slice| finder.find(slice.as_bytes()).is_some())
+            }
+        }
+    }
+
+    fn resolve_category_filter(&self, category: Option<&str>) -> CategoryFilter {
+        let Some(c) = category else {
+            return CategoryFilter::Any;
+        };
+        let found = self
+            .categories
+            .iter()
+            .position(|existing| eq_ignore_case(c, existing))
+            .and_then(|pos| u16::try_from(pos).ok());
+        match found {
+            Some(id) => CategoryFilter::Id(id),
+            None if self.has_cat_fallback => CategoryFilter::Id(INTERNED_FALLBACK),
+            None => CategoryFilter::NoMatch,
+        }
+    }
+
+    fn resolve_hero_filter<S: AsRef<str>>(&self, heroes: &[S]) -> Option<HeroFilter> {
+        if heroes.is_empty() {
+            return None;
+        }
+        let mut mask: u64 = 0;
+        let mut extra = Vec::new();
+        let mut any_known = false;
+        for wanted in heroes {
+            let wanted = wanted.as_ref();
+            if let Some(pos) = self
+                .heroes
+                .iter()
+                .position(|existing| eq_ignore_case(wanted, existing))
+            {
+                any_known = true;
+                if pos < 64 {
+                    mask |= 1u64 << pos;
+                } else if let Ok(id) = u16::try_from(pos) {
+                    extra.push(id);
+                }
+            }
+        }
+        let fallback_lower = if self.has_hero_fallback {
+            heroes.iter().map(|h| h.as_ref().to_lowercase()).collect()
+        } else {
+            Vec::new()
+        };
+        Some(HeroFilter {
+            mask,
+            extra,
+            any_known,
+            fallback_lower,
+        })
+    }
+
+    fn matches_hero(&self, mods: &[ModDto], idx: usize, filter: &HeroFilter) -> bool {
+        let got_hero = self.mod_hero[idx];
+        if got_hero == INTERNED_NONE {
+            return false;
+        }
+        if got_hero == INTERNED_FALLBACK {
+            return mods[idx].hero.as_deref().is_some_and(|h| {
+                filter
+                    .fallback_lower
+                    .iter()
+                    .any(|wanted| eq_ignore_case(h, wanted))
+            });
+        }
+        if got_hero < 64 {
+            (filter.mask & (1u64 << got_hero)) != 0
+        } else {
+            filter.extra.contains(&got_hero)
+        }
     }
 
     /// Filter `mods` using pre-sorted index order and the precomputed
@@ -243,7 +581,7 @@ impl CatalogIndex {
     /// back to linear scan if `mods` does not match the indexed length.
     #[must_use]
     pub fn query_ref(&self, mods: &[ModDto], q: &ModQueryRef<'_>) -> Vec<usize> {
-        if self.search_ranges.len() != mods.len() {
+        if self.hot_ranges.len() != mods.len() {
             return query_indices_ref(mods, q);
         }
         let ordered = match q.sort {
@@ -253,41 +591,77 @@ impl CatalogIndex {
             SortKey::MostLiked => &self.by_liked,
             SortKey::Name => &self.by_name,
         };
-        let needle = q
-            .search
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_lowercase);
-        let category = q.category.map(str::to_lowercase);
-        let heroes: Vec<String> = q.heroes.iter().map(|h| h.to_lowercase()).collect();
+        let raw_needle = q.search.map(str::trim).filter(|s| !s.is_empty());
+        if q.author_id.is_none()
+            && q.category.is_none()
+            && q.heroes.is_empty()
+            && raw_needle.is_none()
+        {
+            return ordered.iter().map(|&i| i as usize).collect();
+        }
+
+        let matched_cat = match self.resolve_category_filter(q.category) {
+            CategoryFilter::Any => None,
+            CategoryFilter::NoMatch => return Vec::new(),
+            CategoryFilter::Id(id) => Some(id),
+        };
+        let hero_filter = self.resolve_hero_filter(q.heroes);
+        if let Some(hf) = &hero_filter
+            && !hf.any_known
+            && !self.has_hero_fallback
+        {
+            return Vec::new();
+        }
+        let cat_lower_fallback = (matched_cat == Some(INTERNED_FALLBACK))
+            .then(|| q.category.map(str::to_lowercase))
+            .flatten();
+
+        let mut stack_buf = [0u8; 64];
+        let mut heap_needle: Option<String> = None;
+        let lower_needle: Option<&str> = raw_needle.map(|raw| {
+            if raw.is_ascii() && raw.len() <= stack_buf.len() {
+                let dst = &mut stack_buf[..raw.len()];
+                dst.copy_from_slice(raw.as_bytes());
+                dst.make_ascii_lowercase();
+                // SAFETY: `raw.is_ascii()` guarantees ASCII lowercase bytes remain valid UTF-8.
+                unsafe { std::str::from_utf8_unchecked(dst) }
+            } else {
+                heap_needle.insert(raw.to_lowercase()).as_str()
+            }
+        });
+        let finder = lower_needle.map(|n| memmem::Finder::new(n.as_bytes()));
+        let needle_is_ascii = lower_needle.is_some_and(str::is_ascii);
 
         let mut hits = Vec::new();
         for &raw_idx in ordered {
             let idx = raw_idx as usize;
-            let m = &mods[idx];
+            if let Some(want_id) = matched_cat {
+                if self.mod_category[idx] != want_id {
+                    continue;
+                }
+                if want_id == INTERNED_FALLBACK
+                    && !cat_lower_fallback.as_deref().is_some_and(|c| {
+                        mods[idx]
+                            .category
+                            .as_deref()
+                            .is_some_and(|mc| eq_ignore_case(mc, c))
+                    })
+                {
+                    continue;
+                }
+            }
+            if let Some(hf) = &hero_filter
+                && !self.matches_hero(mods, idx, hf)
+            {
+                continue;
+            }
             if let Some(a) = q.author_id
-                && m.mod_author_id.as_deref() != Some(a)
+                && mods[idx].mod_author_id.as_deref() != Some(a)
             {
                 continue;
             }
-            if let Some(c) = category.as_deref()
-                && !m
-                    .category
-                    .as_deref()
-                    .is_some_and(|mc| eq_ignore_case(mc, c))
-            {
-                continue;
-            }
-            if !heroes.is_empty()
-                && !m
-                    .hero
-                    .as_deref()
-                    .is_some_and(|h| heroes.iter().any(|wanted| eq_ignore_case(h, wanted)))
-            {
-                continue;
-            }
-            if let Some(n) = needle.as_deref()
-                && !self.matches_indexed_search(mods, idx, n)
+            if let (Some(n), Some(f)) = (lower_needle, finder.as_ref())
+                && !self.matches_indexed_search(mods, idx, n, f, needle_is_ascii)
             {
                 continue;
             }

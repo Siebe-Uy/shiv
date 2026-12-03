@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ureq::Agent;
 
-use crate::dto::{CatalogRows, DownloadFile, DownloadsResponse, ModDto};
+use crate::dto::{DownloadFile, DownloadsResponse, ModDto, parse_catalog_reader};
 use crate::error::ApiError;
 use crate::http::{encode_segment, get_with_redirects, shared_api_agent, shared_download_agent};
 
@@ -16,7 +16,6 @@ const MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub struct Client {
     base: String,
     api: Agent,
-    download: Agent,
 }
 
 struct LimitedReader<R> {
@@ -58,7 +57,6 @@ impl Client {
         Client {
             base: base_url.trim_end_matches('/').to_string(),
             api: shared_api_agent(),
-            download: shared_download_agent(),
         }
     }
 
@@ -73,7 +71,7 @@ impl Client {
             inner: resp.body_mut().as_reader(),
             remaining: JSON_LIMIT,
         };
-        serde_json::from_reader(BufReader::new(reader)).map_err(|e| {
+        serde_json::from_reader(BufReader::with_capacity(64 * 1024, reader)).map_err(|e| {
             if e.is_io() {
                 ApiError::Network(e.to_string())
             } else {
@@ -93,8 +91,22 @@ impl Client {
     /// [`ApiError::Network`] when the transport fails, [`ApiError::Parse`]
     /// when the body is not the JSON shape expected.
     pub fn list_mods(&self) -> Result<Vec<ModDto>, ApiError> {
-        let rows: CatalogRows = self.get_json(&format!("{}/v2/mods", self.base))?;
-        Ok(rows.0)
+        let url = format!("{}/v2/mods", self.base);
+        let mut resp = get_with_redirects(&self.api, &url, &[], None)?;
+        let content_length = resp.body().content_length();
+        if content_length.is_some_and(|n| n > JSON_LIMIT) {
+            return Err(ApiError::Network(format!(
+                "response exceeds {JSON_LIMIT} byte limit"
+            )));
+        }
+        let hint = content_length.map_or(2048, |n| {
+            usize::try_from((n / 900).clamp(64, 32_768)).unwrap_or(2048)
+        });
+        let reader = LimitedReader {
+            inner: resp.body_mut().as_reader(),
+            remaining: JSON_LIMIT,
+        };
+        parse_catalog_reader(reader, hint)
     }
 
     /// Download files for a mod, with URLs exactly as the API returns them
@@ -195,8 +207,7 @@ impl Client {
         allowed_origins: Option<&[String]>,
     ) -> Result<(), ApiError> {
         let part = part_path(dest);
-        let result = self
-            .fetch_to_part(url, &part, cancel, progress, allowed_origins)
+        let result = Self::fetch_to_part(url, &part, cancel, progress, allowed_origins)
             .and_then(|()| fs::rename(&part, dest).map_err(ApiError::from));
         if result.is_err() {
             let _ = fs::remove_file(&part);
@@ -209,7 +220,6 @@ impl Client {
         reason = "64 KiB read buffer avoids heap allocation"
     )]
     fn fetch_to_part(
-        &self,
         url: &str,
         part: &Path,
         cancel: &AtomicBool,
@@ -220,7 +230,8 @@ impl Client {
         if cancelled() {
             return Err(ApiError::Cancelled);
         }
-        let mut resp = get_with_redirects(&self.download, url, &[], allowed_origins)?;
+        let download = shared_download_agent();
+        let mut resp = get_with_redirects(&download, url, &[], allowed_origins)?;
         let total = resp
             .headers()
             .get("content-length")

@@ -12,9 +12,23 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_REDIRECTS: usize = 5;
 
-pub(crate) fn build_agent(body_timeout: Duration, global_timeout: Option<Duration>) -> Agent {
+const API_IN_BUF: usize = 16 * 1024;
+const DOWNLOAD_IN_BUF: usize = 32 * 1024;
+const OUT_BUF: usize = 4 * 1024;
+
+pub(crate) fn build_agent(
+    body_timeout: Duration,
+    global_timeout: Option<Duration>,
+    in_buf: usize,
+    max_idle: usize,
+    max_idle_per_host: usize,
+) -> Agent {
     let mut cfg = Agent::config_builder()
         .max_redirects(0)
+        .input_buffer_size(in_buf)
+        .output_buffer_size(OUT_BUF)
+        .max_idle_connections(max_idle)
+        .max_idle_connections_per_host(max_idle_per_host)
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_recv_response(Some(READ_TIMEOUT))
         .timeout_per_read(Some(READ_TIMEOUT))
@@ -25,31 +39,25 @@ pub(crate) fn build_agent(body_timeout: Duration, global_timeout: Option<Duratio
     cfg.build().into()
 }
 
-pub(crate) fn shared_meta_agent() -> Agent {
-    static AGENT: OnceLock<Agent> = OnceLock::new();
-    AGENT
-        .get_or_init(|| build_agent(READ_TIMEOUT, Some(Duration::from_secs(10))))
-        .clone()
-}
-
-pub(crate) fn shared_short_agent() -> Agent {
-    static AGENT: OnceLock<Agent> = OnceLock::new();
-    AGENT
-        .get_or_init(|| build_agent(READ_TIMEOUT, Some(Duration::from_secs(30))))
-        .clone()
-}
-
 pub(crate) fn shared_api_agent() -> Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT
-        .get_or_init(|| build_agent(READ_TIMEOUT, Some(Duration::from_secs(60))))
+        .get_or_init(|| {
+            build_agent(
+                READ_TIMEOUT,
+                Some(Duration::from_secs(60)),
+                API_IN_BUF,
+                4,
+                2,
+            )
+        })
         .clone()
 }
 
 pub(crate) fn shared_download_agent() -> Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT
-        .get_or_init(|| build_agent(Duration::from_hours(6), None))
+        .get_or_init(|| build_agent(Duration::from_hours(6), None, DOWNLOAD_IN_BUF, 2, 1))
         .clone()
 }
 

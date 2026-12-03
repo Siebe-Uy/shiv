@@ -1,21 +1,51 @@
 //! UI views for the `Gameinfo.gi` presets/ConVar inspector screen and shared CompLock pack actions/footer.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use rune::tok::{radius, type_};
-use rune::{Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
+use rune::{Cursor, El, GrowthSpec, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch};
 use shiv_app::format::fmt_size;
 use shiv_core::complock::{PackLoad, Pak, revision};
-use shiv_core::perf::{self, ConfigEntry, ConvarKind, ConvarMeta, Tier};
+use shiv_core::perf::{self, ConvarKind, ConvarMeta, Tier};
 
 use super::worker::{PackInstallRequest, apply_pending, install_pack, refresh_disk_state};
-use super::{Hooks, PerfState};
+use super::{CachedPending, Hooks, PerfState};
 use crate::i18n;
 use crate::icons;
 use crate::theme::Palette;
 use crate::ui_kit::{self, CARD_TITLE, KICKER, MICRO_MONO, Tone};
+
+const CONVAR_ROW_PITCH: f32 = 60.0;
+
+/// Lightweight locator identifying a CompLock pack inside `Arc<PackLoad>` so cards don't clone `Pak` per frame.
+#[derive(Clone)]
+pub(crate) enum PackSource {
+    HudChoice(usize),
+    Option {
+        opt_id: String,
+        choice_id: Option<String>,
+    },
+}
+
+impl PackSource {
+    fn resolve<'a>(&self, pack: &'a PackLoad) -> Option<&'a Pak> {
+        match self {
+            Self::HudChoice(idx) => pack.hud().and_then(|h| h.pak_of_choice(*idx)),
+            Self::Option { opt_id, choice_id } => {
+                let opt = pack.options().iter().find(|o| &o.id == opt_id)?;
+                if let Some(cid) = choice_id.as_deref() {
+                    opt.choices
+                        .iter()
+                        .find(|c| c.id == cid)
+                        .and_then(|c| c.pak.as_ref())
+                } else {
+                    opt.pak.as_ref()
+                }
+            }
+        }
+    }
+}
 
 /// Renders the pack install/update/installed status control for `CompLock` cards.
 #[allow(clippy::too_many_arguments)]
@@ -24,6 +54,7 @@ pub(crate) fn pack_action_button<S: 'static>(
     mod_id: &str,
     title: &str,
     pak_def: &Pak,
+    pak_source: PackSource,
     fov: &str,
     pack: Arc<PackLoad>,
     game_running: bool,
@@ -63,20 +94,23 @@ pub(crate) fn pack_action_button<S: 'static>(
     let size_str = fmt_size(Some(size_bytes));
     let mid = mod_id.to_owned();
     let ttl = title.to_owned();
-    let pak_cl = pak_def.clone();
     let fov_str = fov.to_owned();
 
     if installed_match {
+        let src_cl = pak_source.clone();
         let mut reinstall = Button::new("Reinstall")
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| {
+                let Some(pak_cl) = src_cl.resolve(&pack).cloned() else {
+                    return;
+                };
                 install_pack(
                     s,
                     PackInstallRequest {
                         mod_id: mid.clone(),
                         title: ttl.clone(),
-                        pak: pak_cl.clone(),
+                        pak: pak_cl,
                         auto_stage_fov: fov_str.clone(),
                         is_update: false,
                     },
@@ -106,12 +140,15 @@ pub(crate) fn pack_action_button<S: 'static>(
         .variant(ButtonVariant::Submit)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| {
+            let Some(pak_cl) = pak_source.resolve(&pack).cloned() else {
+                return;
+            };
             install_pack(
                 s,
                 PackInstallRequest {
                     mod_id: mid.clone(),
                     title: ttl.clone(),
-                    pak: pak_cl.clone(),
+                    pak: pak_cl,
                     auto_stage_fov: fov_str.clone(),
                     is_update: needs_update,
                 },
@@ -379,7 +416,7 @@ pub(crate) fn view<S: 'static>(
                     .shrink()
                     .min_h(0.0)
                     .gap(16.0)
-                    .child(convar_list(state, p, kit, write))
+                    .child(convar_list(state, p, kit, hooks))
                     .child(editor_panel(state, p, kit, write)),
             ),
     );
@@ -409,154 +446,76 @@ impl ColExt for El {
     }
 }
 
-#[derive(Clone, Copy)]
-enum PendingConvar<'a> {
-    Unchanged,
-    Commented,
-    Value(&'a str),
-}
-
-impl<'a> PendingConvar<'a> {
-    fn from_entry(entry: Option<&'a ConfigEntry>) -> Self {
-        match entry {
-            None => Self::Unchanged,
-            Some(e) => match e.value.as_deref() {
-                Some(v) => Self::Value(v),
-                None => Self::Commented,
-            },
-        }
-    }
-
-    const fn is_pending(self) -> bool {
-        !matches!(self, Self::Unchanged)
-    }
-}
-
-#[derive(Clone)]
-struct ConvarRowItem<'a> {
-    name: &'a str,
-    meta: Option<&'a ConvarMeta>,
-    current: Option<&'a str>,
-    pending: PendingConvar<'a>,
-    score: u8,
-}
-
-fn collect_convar_rows<'a>(state: &'a PerfState, q: &str) -> Vec<ConvarRowItem<'a>> {
-    let mut rows: Vec<ConvarRowItem<'_>> = Vec::new();
-    let mut known_names = BTreeSet::new();
-    if let Some(cat) = &state.catalog {
-        for meta in cat.convars() {
-            known_names.insert(meta.name.as_str());
-            if let Some(score) = match_score(q, &meta.name, meta.help_text()) {
-                let path = ["ConVars".to_owned(), meta.name.clone()];
-                let current = state
-                    .current_entries
-                    .iter()
-                    .find(|e| e.path == path)
-                    .and_then(|e| e.value.as_deref());
-                let pending =
-                    PendingConvar::from_entry(state.pending.iter().find(|e| e.path == path));
-                rows.push(ConvarRowItem {
-                    name: &meta.name,
-                    meta: Some(meta),
-                    current,
-                    pending,
-                    score,
-                });
-            }
-        }
-    }
-    for cur in &state.current_entries {
-        if cur.path.len() == 2
-            && cur.path[0].eq_ignore_ascii_case("ConVars")
-            && !known_names.contains(cur.path[1].as_str())
-            && let Some(score) = match_score(q, &cur.path[1], None)
-        {
-            let name = &cur.path[1];
-            let pending =
-                PendingConvar::from_entry(state.pending.iter().find(|e| e.path == cur.path));
-            rows.push(ConvarRowItem {
-                name,
-                meta: None,
-                current: cur.value.as_deref(),
-                pending,
-                score,
-            });
-        }
-    }
-    rows.sort_by(|a, b| {
-        if q.is_empty() {
-            let a_active = a.pending.is_pending() || a.current.is_some();
-            let b_active = b.pending.is_pending() || b.current.is_some();
-            b_active.cmp(&a_active).then_with(|| a.name.cmp(b.name))
-        } else {
-            b.score.cmp(&a.score).then_with(|| a.name.cmp(b.name))
-        }
-    });
-    rows
-}
-
-fn convar_list<S: 'static>(
+fn render_convar_row<S: 'static>(
     state: &PerfState,
+    idx: usize,
     p: &Palette,
-    kit: &Kit,
     write: fn(&mut S) -> &mut PerfState,
 ) -> El {
-    let q = state.search.text.trim().to_ascii_lowercase();
-    let rows = collect_convar_rows(state, &q);
+    let cache = state.list_cache.borrow();
+    let Some(item) = cache.rows.get(idx) else {
+        return el().h(CONVAR_ROW_PITCH);
+    };
+    let selected = state.selected_convar.as_deref() == Some(item.name.as_str());
+    let name_owned = item.name.clone();
+    let val_display = match item.pending_kind {
+        CachedPending::Value => item.pending_value.as_ref().map(|v| (v.clone(), p.accent)),
+        CachedPending::Commented => Some(("(commented)".to_owned(), p.warn)),
+        CachedPending::Unchanged => item.current.as_ref().map(|v| (v.clone(), p.text_muted)),
+    };
 
-    let mut list = col().w_full().gap(6.0).pr(14.0);
-    for item in rows.into_iter().take(250) {
-        let selected = state.selected_convar.as_deref() == Some(item.name);
-        let name_owned = item.name.to_owned();
-        let val_display = match item.pending {
-            PendingConvar::Value(v) => Some((v.to_owned(), p.accent)),
-            PendingConvar::Commented => Some(("(commented)".to_owned(), p.warn)),
-            PendingConvar::Unchanged => item.current.map(|v| (v.to_owned(), p.text_muted)),
-        };
-
-        let mut r = row()
-            .key(format!("cv-{}", item.name))
-            .w_full()
-            .padding(10.0)
-            .gap(10.0)
-            .center_y()
-            .cursor(Cursor::Pointer)
-            .radius(radius::SM)
-            .fill(if selected {
-                p.surface_raised
-            } else {
-                p.surface
-            })
-            .border(1.0, if selected { p.accent } else { p.border })
-            .hover_fill(p.surface_raised)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(text(item.name.to_owned()).font(MICRO_MONO).color(p.text))
-                    .child_opt(item.meta.and_then(|m| m.help_text()).map(|h| {
-                        text(h.to_owned())
-                            .font(type_::LABEL)
-                            .color(p.text_subtle)
-                            .w_full()
-                            .truncate()
-                    })),
-            );
-        if item.pending.is_pending() {
-            r = r.child(ui_kit::pill(
-                "Pending",
-                p.accent_soft,
-                p.accent.alpha(0.4),
-                p.accent,
-            ));
-        }
-        if let Some((v, colr)) = val_display {
-            r = r.child(text(v).font(MICRO_MONO).color(colr));
-        }
-        list = list.child(r.on_press(move |s: &mut S| write(s).select_convar(name_owned.clone())));
+    let mut r = row()
+        .key(format!("cv-{}", item.name))
+        .w_full()
+        .h(CONVAR_ROW_PITCH - 6.0)
+        .padding(10.0)
+        .gap(10.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .radius(radius::SM)
+        .fill(if selected {
+            p.surface_raised
+        } else {
+            p.surface
+        })
+        .border(1.0, if selected { p.accent } else { p.border })
+        .hover_fill(p.surface_raised)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(item.name.clone()).font(MICRO_MONO).color(p.text))
+                .child_opt(item.help.as_ref().map(|h| {
+                    text(h.clone())
+                        .font(type_::LABEL)
+                        .color(p.text_subtle)
+                        .w_full()
+                        .truncate()
+                })),
+        );
+    if item.pending_kind.is_pending() {
+        r = r.child(ui_kit::pill(
+            "Pending",
+            p.accent_soft,
+            p.accent.alpha(0.4),
+            p.accent,
+        ));
     }
+    if let Some((v, colr)) = val_display {
+        r = r.child(text(v).font(MICRO_MONO).color(colr));
+    }
+    drop(cache);
+    el().w_full()
+        .pb(6.0)
+        .child(r.on_press(move |s: &mut S| write(s).select_convar(name_owned.clone())))
+}
+
+fn convar_list<S: 'static>(state: &PerfState, p: &Palette, kit: &Kit, hooks: Hooks<S>) -> El {
+    let (count, view_version) = state.prepare_convar_rows();
+    let read = hooks.read;
+    let write = hooks.write;
+    let pal = *p;
 
     col()
         .key("perf-convar-scroll")
@@ -568,26 +527,20 @@ fn convar_list<S: 'static>(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(list)
-        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
-}
-
-fn match_score(query: &str, name: &str, help: Option<&str>) -> Option<u8> {
-    if query.is_empty() {
-        return Some(1);
-    }
-    let lower = name.to_ascii_lowercase();
-    if lower == query {
-        Some(5)
-    } else if lower.starts_with(query) {
-        Some(4)
-    } else if lower.contains(query) {
-        Some(3)
-    } else if help.is_some_and(|h| h.to_ascii_lowercase().contains(query)) {
-        Some(2)
-    } else {
-        None
-    }
+        .child(
+            col()
+                .w_full()
+                .pr(14.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows_version(view_version)
+                .virtual_rows(
+                    count,
+                    CONVAR_ROW_PITCH,
+                    move |s: &S, i| read(s).convar_row_key(i),
+                    move |s: &S, i| render_convar_row(read(s), i, &pal, write),
+                ),
+        )
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit).row_pitch(CONVAR_ROW_PITCH))
 }
 
 fn editor_header(name: &str, meta: Option<&ConvarMeta>, current: Option<&str>, p: &Palette) -> El {
@@ -653,16 +606,7 @@ fn editor_panel<S: 'static>(
     let path = vec!["ConVars".to_owned(), name.to_owned()];
     let meta = state.catalog.as_ref().and_then(|c| c.convar(name));
     let denied = state.catalog.as_ref().and_then(|c| c.denied_reason(&path));
-    let current = state
-        .current_entries
-        .iter()
-        .find(|e| e.path == path)
-        .and_then(|e| e.value.as_deref());
-    let pending = state
-        .pending
-        .iter()
-        .find(|e| e.path == path)
-        .map(|e| e.value.as_deref());
+    let (current, pending) = state.convar_state(name);
     let eff = pending.flatten().or(current);
 
     let mut card = editor_header(name, meta, current, p);

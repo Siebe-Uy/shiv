@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use shiv_api::{
@@ -213,6 +214,8 @@ fn run_download_install_blocking<S: 'static>(
     let h = handle.clone();
     let mid = mod_dto.id.clone();
     let known_total = file.size.filter(|&s| s > 0);
+    let mut last_pct: Option<u8> = None;
+    let mut last_emit: Option<Instant> = None;
     client
         .fetch_cancellable(
             &url,
@@ -228,6 +231,15 @@ fn run_download_install_blocking<S: 'static>(
                 let pct = tot.filter(|&t| t > 0).map_or(0, |t| {
                     ((done as f64 / t as f64) * 100.0).round().clamp(0.0, 100.0) as u8
                 });
+                let finished = tot.is_some_and(|t| t > 0 && done >= t);
+                if last_pct == Some(pct)
+                    && !finished
+                    && last_emit.is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+                {
+                    return;
+                }
+                last_pct = Some(pct);
+                last_emit = Some(Instant::now());
                 let m2 = mid.clone();
                 h.update(move |app, _| {
                     if let Some(inst) = write(app).active_installs.get_mut(&m2) {
@@ -257,7 +269,7 @@ fn run_download_install_blocking<S: 'static>(
         name: mod_dto.name.clone(),
         version: mod_dto.version().map(ToOwned::to_owned),
         version_label: mod_dto.version().map(ToOwned::to_owned),
-        thumbnail_url: mod_dto.thumbnail_url.clone(),
+        thumbnail_url: mod_dto.effective_thumbnail_url().map(ToOwned::to_owned),
         nsfw: mod_dto.is_nsfw,
         hero: mod_dto.hero.clone(),
         category: mod_dto.category.clone(),

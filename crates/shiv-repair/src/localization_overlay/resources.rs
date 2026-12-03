@@ -11,7 +11,7 @@ use std::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Provider {
-    pub archive: PathBuf,
+    pub archive: Arc<Path>,
     pub entry: String,
     pub mod_id: Option<String>,
     pub priority: usize,
@@ -71,12 +71,13 @@ impl GameIndex {
                         path.display()
                     ))
                 })?;
+                let path_arc: Arc<Path> = Arc::from(path.as_path());
                 for entry in archive.list_entries() {
                     index
                         .resources
                         .entry(normalize_path(&entry))
                         .or_insert_with(|| Provider {
-                            archive: path.clone(),
+                            archive: Arc::clone(&path_arc),
                             entry,
                             mod_id: None,
                             priority: usize::MAX,
@@ -193,7 +194,7 @@ impl ResourceSnapshot {
             let loose = directory.join(path);
             if loose.is_file() {
                 return Some(Provider {
-                    archive: loose,
+                    archive: Arc::from(loose.as_path()),
                     entry: String::new(),
                     mod_id: None,
                     priority: usize::MAX,
@@ -240,7 +241,7 @@ impl ResourceSnapshot {
             if self.archive(archive).contains_entry(path) {
                 return self
                     .read(&Provider {
-                        archive: archive.clone(),
+                        archive: Arc::from(archive.as_path()),
                         entry: path.into(),
                         mod_id: Some(input.mod_id.clone()),
                         priority: 0,
@@ -268,11 +269,11 @@ impl ResourceSnapshot {
             return Ok(bytes);
         }
         let bytes = if provider.entry.is_empty() {
-            fs::read(&provider.archive)?
+            fs::read(&*provider.archive)?
         } else {
             self.archives
-                .get(&provider.archive)
-                .unwrap_or_else(|| &self.game.archives[&provider.archive])
+                .get(&*provider.archive)
+                .unwrap_or_else(|| &self.game.archives[&*provider.archive])
                 .extract_entry(&provider.entry)
                 .map_err(|error| {
                     Error::ModInvalid(format!(
@@ -303,6 +304,7 @@ fn open_mod_archives(mods: &[LocalizationModInput]) -> Result<ModArchives, Error
             let archive = VpkArchive::open(path).map_err(|error| Error::ModInvalid(format!(
         "Could not read VPK {} for mod {}: {error}. Reinstall this mod or disable it before retrying compatibility review", path.display(), input.mod_id
       )))?;
+            let path_arc: Arc<Path> = Arc::from(path.as_path());
             for entry in archive.list_entries() {
                 if normalize_resource_path(&entry).is_none() {
                     continue;
@@ -310,7 +312,7 @@ fn open_mod_archives(mods: &[LocalizationModInput]) -> Result<ModArchives, Error
                 providers
                     .entry(normalize_path(&entry))
                     .or_insert_with(|| Provider {
-                        archive: path.clone(),
+                        archive: Arc::clone(&path_arc),
                         entry,
                         mod_id: Some(input.mod_id.clone()),
                         priority,

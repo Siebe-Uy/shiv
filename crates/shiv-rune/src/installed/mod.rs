@@ -4,7 +4,8 @@
 mod view;
 mod worker;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -13,7 +14,6 @@ use rune::{AppHandle, TextEdit};
 use shiv_api::ModDto;
 use shiv_app::describe;
 use shiv_app::pack_store::PackStore;
-use shiv_app::thumbs::PixelBuffer;
 use shiv_core::complock::{self, PackLoad};
 use shiv_core::drift::{self, Drift, Published};
 use shiv_core::registry::{AddedSource, split_mod_id};
@@ -122,8 +122,8 @@ pub(crate) struct InstalledState {
     pub(crate) drag_hovering: bool,
     pub(crate) drop_queue: VecDeque<PathBuf>,
     pub(crate) show_nsfw: bool,
-    pub(crate) thumbs: ThumbPool,
-    pub(crate) thumb_pixels: ThumbPixels,
+    pub(crate) list_version: u64,
+    id_to_index: HashMap<String, usize>,
     raw_mods: Vec<InstalledMod>,
 }
 
@@ -152,10 +152,55 @@ impl InstalledState {
             drag_hovering: false,
             drop_queue: VecDeque::new(),
             show_nsfw,
-            thumbs: ThumbPool::new(),
-            thumb_pixels: ThumbPixels::new(crate::thumbs_pool::PIXEL_CACHE_CAP),
+            list_version: 0,
+            id_to_index: HashMap::new(),
             raw_mods: Vec::new(),
         }
+    }
+
+    pub(crate) fn bump_list_version(&mut self) {
+        self.list_version = self.list_version.wrapping_add(1);
+    }
+
+    pub(crate) fn view_version(&self) -> u64 {
+        self.list_version
+            ^ (self.rows.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ u64::from(self.show_nsfw)
+    }
+
+    fn rebuild_index(&mut self) {
+        self.id_to_index.clear();
+        self.id_to_index.reserve(self.rows.len());
+        for (idx, row) in self.rows.iter().enumerate() {
+            self.id_to_index.entry(row.id.clone()).or_insert(idx);
+        }
+    }
+
+    pub(crate) fn set_rows(&mut self, rows: Vec<RowItem>, raw_mods: Vec<InstalledMod>) {
+        self.raw_mods = raw_mods;
+        self.rows = rows;
+        self.rebuild_index();
+        self.bump_list_version();
+    }
+
+    pub(crate) fn index_of(&self, id: &str) -> Option<usize> {
+        if let Some(&idx) = self.id_to_index.get(id)
+            && self.rows.get(idx).is_some_and(|r| r.id == id)
+        {
+            return Some(idx);
+        }
+        self.rows.iter().position(|r| r.id == id)
+    }
+
+    pub(crate) fn row_key(&self, idx: usize) -> Cow<'_, str> {
+        self.rows
+            .get(idx)
+            .map_or(Cow::Borrowed("missing"), |r| Cow::Borrowed(r.id.as_str()))
+    }
+
+    pub(crate) fn set_uninstall_confirm(&mut self, id: Option<String>) {
+        self.uninstall_confirm = id;
+        self.bump_list_version();
     }
 
     pub(crate) fn open_local_modal(&mut self, source: &str, name: &str) {
@@ -164,7 +209,11 @@ impl InstalledState {
         self.local_modal = Some(LocalInstallModal::default());
     }
 
-    pub(crate) fn open_edit_modal(&mut self, item: &RowItem) {
+    pub(crate) fn open_edit_modal_by_id(&mut self, mod_id: &str) {
+        let Some(idx) = self.index_of(mod_id) else {
+            return;
+        };
+        let item = &self.rows[idx];
         item.name.clone_into(&mut self.edit_name_input.text);
         self.edit_pak_input.text.clear();
         item.notes
@@ -183,19 +232,6 @@ impl InstalledState {
             || self.update_file_modal.is_some()
             || self.edit_modal.is_some()
             || self.restore_modal.is_some()
-    }
-
-    pub(crate) fn drain_completed(&mut self) -> bool {
-        let items = self.thumbs.drain_completed();
-        if items.is_empty() {
-            return false;
-        }
-        for (url, img, blurred) in items {
-            let (w, h) = (img.width(), img.height());
-            self.thumb_pixels
-                .insert_with_blur(url, w, h, img.into_rgba(), blurred);
-        }
-        true
     }
 
     pub(crate) fn updatable_ids(&self) -> Vec<String> {
@@ -275,6 +311,8 @@ impl InstalledState {
         self.pak_inputs.insert("mod-0".into(), TextEdit::new("2"));
         self.pak_inputs
             .insert("local-custom".into(), TextEdit::new("3"));
+        self.rebuild_index();
+        self.bump_list_version();
     }
 }
 
@@ -282,7 +320,9 @@ type OpenLocalDetailFn<S> = fn(&mut S, String, Vec<(PathBuf, bool)>, Option<Stri
 
 /// Host hooks wiring Installed actions to Catalog/Browse, Activity, Conflict, CompLock, and Launch.
 pub(crate) struct Hooks<S: 'static> {
+    pub(crate) read: fn(&S) -> &InstalledState,
     pub(crate) write: fn(&mut S) -> &mut InstalledState,
+    pub(crate) read_thumbs: fn(&S) -> (&ThumbPool, &ThumbPixels),
     pub(crate) write_activity: fn(&mut S) -> &mut ActivityState,
     pub(crate) write_conflict: fn(&mut S) -> &mut ConflictState,
     pub(crate) handle_of: fn(&S) -> Option<AppHandle<S>>,
@@ -419,9 +459,11 @@ pub(super) fn build_row_item(
         version,
         notes,
         display_blurb,
-        thumb_url: sc
-            .and_then(|s| s.thumbnail_url.clone())
-            .or_else(|| cat_match.and_then(|c| c.thumbnail_url.clone())),
+        thumb_url: sc.and_then(|s| s.thumbnail_url.clone()).or_else(|| {
+            cat_match
+                .and_then(shiv_api::ModDto::effective_thumbnail_url)
+                .map(ToOwned::to_owned)
+        }),
         nsfw: sc
             .and_then(|s| s.nsfw)
             .or_else(|| cat_match.map(|c| c.is_nsfw))

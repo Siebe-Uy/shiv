@@ -3912,6 +3912,7 @@ name = "shiv-api"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "memchr",
  "serde",
  "serde_json",
  "tempfile",
@@ -3977,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "shiv-rune"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "arboard",
  "image",
@@ -4746,7 +4747,7 @@ dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "byteorder",
- "crc",
+ "crc32fast",
  "half",
  "image",
  "intel_tex_2",

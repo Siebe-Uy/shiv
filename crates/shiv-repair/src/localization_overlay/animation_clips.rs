@@ -7,6 +7,7 @@ use super::{
 };
 use crate::error::RepairError as Error;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 mod layout;
 #[cfg(test)]
 mod tests;
@@ -66,7 +67,7 @@ pub(super) fn prepare(
             continue;
         }
         let key = (
-            provider.archive.clone(),
+            Arc::clone(&provider.archive),
             skeleton_path.clone(),
             tracks.len(),
         );

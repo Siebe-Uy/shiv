@@ -68,12 +68,15 @@ pub(crate) struct CrosshairState {
     pub(crate) result_banner: Option<(Tone, String, Option<String>)>,
     pub(crate) copied_feedback: bool,
     loaded_once: bool,
+    commands_cache: String,
 }
 
 impl CrosshairState {
     pub(crate) fn new() -> Self {
+        let config = CrosshairConfig::default();
+        let commands_cache = to_commands(&config);
         Self {
-            config: CrosshairConfig::default(),
+            config,
             saved: None,
             dirty: false,
             busy: false,
@@ -85,6 +88,7 @@ impl CrosshairState {
             result_banner: None,
             copied_feedback: false,
             loaded_once: false,
+            commands_cache,
         }
     }
 
@@ -112,11 +116,13 @@ impl CrosshairState {
         self.themed_warning = false;
         self.hud_installed = true;
         self.result_banner = None;
+        self.commands_cache = to_commands(&self.config);
     }
 
     fn mark_dirty(&mut self) {
         self.dirty = self.saved != Some(self.config);
         self.copied_feedback = false;
+        self.commands_cache = to_commands(&self.config);
     }
 
     pub(crate) fn reset_default(&mut self) {
@@ -124,8 +130,8 @@ impl CrosshairState {
         self.mark_dirty();
     }
 
-    pub(crate) fn commands_text(&self) -> String {
-        to_commands(&self.config)
+    pub(crate) fn commands_text(&self) -> &str {
+        &self.commands_cache
     }
 }
 
@@ -192,6 +198,7 @@ pub(crate) fn reload<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) {
                             c.origin_label = "Using Deadlock default preset".into();
                         }
                         c.dirty = false;
+                        c.commands_cache = to_commands(&c.config);
                     }
                     Ok(Err(err)) | Err(err) => {
                         c.origin_label = "Could not load Steam crosshair".into();
@@ -461,7 +468,7 @@ fn preview_commands_card<S: 'static>(
     kit: &Kit,
     write: fn(&mut S) -> &mut CrosshairState,
 ) -> El {
-    let commands = state.commands_text();
+    let commands = state.commands_text().to_owned();
     let copy_cmd = commands.clone();
     col()
         .w_full()

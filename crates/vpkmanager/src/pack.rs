@@ -7,10 +7,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
-
-use crc::{CRC_32_ISO_HDLC, Crc};
 
 use crate::error::{Result, VpkManagerError};
 
@@ -18,7 +16,7 @@ const VPK_SIGNATURE: u32 = 0x55aa_1234;
 const VPK_VERSION: u32 = 2;
 const INLINE_ARCHIVE_INDEX: u16 = 0x7fff;
 const ENTRY_TERMINATOR: u16 = 0xffff;
-const CRC32: Crc<u32> = Crc::<u32>::new(&CRC_32_ISO_HDLC);
+const IO_CHUNK_BYTES: usize = 256 * 1024;
 
 struct PackedEntry {
     filename: String,
@@ -28,6 +26,7 @@ struct PackedEntry {
 }
 
 type Tree = BTreeMap<String, BTreeMap<String, Vec<PackedEntry>>>;
+type TreeBuild = (Tree, Vec<(PathBuf, u32)>, usize);
 
 fn write_cstring(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(value.as_bytes());
@@ -120,23 +119,41 @@ fn split_entry_path(relative: &Path) -> Result<(String, String, String)> {
     Ok((extension, path, filename))
 }
 
-fn build_tree(root: &Path, files: Vec<PathBuf>) -> Result<(Tree, Vec<u8>)> {
+fn hash_file_crc32(source_path: &Path, relative: &Path, buf: &mut [u8]) -> Result<(u32, u32)> {
+    let mut file = fs::File::open(source_path)?;
+    let mut hasher = crc32fast::Hasher::new();
+    let mut total: u64 = 0;
+    loop {
+        let read = file.read(buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+        total = total.saturating_add(read as u64);
+    }
+    let length = u32::try_from(total).map_err(|_| {
+        VpkManagerError::Vpk(format!(
+            "packed file is too large for VPK: {}",
+            relative.display()
+        ))
+    })?;
+    Ok((hasher.finalize(), length))
+}
+
+fn build_tree(root: &Path, files: Vec<PathBuf>, buf: &mut [u8]) -> Result<TreeBuild> {
     let mut tree = Tree::new();
-    let mut data = Vec::new();
+    let mut sources = Vec::with_capacity(files.len());
+    let mut data_len: usize = 0;
 
     for relative in files {
         let source_path = root.join(&relative);
-        let bytes = fs::read(&source_path)?;
-        let offset = u32::try_from(data.len())
+        let (crc32, length) = hash_file_crc32(&source_path, &relative, buf)?;
+        let offset = u32::try_from(data_len)
             .map_err(|_| VpkManagerError::Vpk("VPK data section is too large".to_string()))?;
-        let length = u32::try_from(bytes.len()).map_err(|_| {
-            VpkManagerError::Vpk(format!(
-                "packed file is too large for VPK: {}",
-                relative.display()
-            ))
-        })?;
-        let crc32 = CRC32.checksum(&bytes);
-        data.extend_from_slice(&bytes);
+        data_len = data_len
+            .checked_add(length as usize)
+            .filter(|end| u32::try_from(*end).is_ok())
+            .ok_or_else(|| VpkManagerError::Vpk("VPK data section is too large".to_string()))?;
 
         let (extension, path, filename) = split_entry_path(&relative)?;
         tree.entry(extension)
@@ -149,9 +166,10 @@ fn build_tree(root: &Path, files: Vec<PathBuf>) -> Result<(Tree, Vec<u8>)> {
                 offset,
                 length,
             });
+        sources.push((source_path, length));
     }
 
-    Ok((tree, data))
+    Ok((tree, sources, data_len))
 }
 
 fn build_directory_tree(tree: Tree) -> Vec<u8> {
@@ -217,12 +235,11 @@ pub fn pack_directory(source_dir: &Path, output_path: &Path) -> Result<usize> {
     }
 
     let file_count = files.len();
-    let (tree, data) = build_tree(source_dir, files)?;
+    let mut buf = vec![0u8; IO_CHUNK_BYTES];
+    let (tree, sources, data_len) = build_tree(source_dir, files, &mut buf)?;
     let directory_tree = build_directory_tree(tree);
-    let mut out = Vec::with_capacity(28 + directory_tree.len() + data.len());
-    write_header(&mut out, directory_tree.len(), data.len())?;
-    out.extend_from_slice(&directory_tree);
-    out.extend_from_slice(&data);
+    let mut header = Vec::with_capacity(28);
+    write_header(&mut header, directory_tree.len(), data_len)?;
 
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
@@ -231,10 +248,37 @@ pub fn pack_directory(source_dir: &Path, output_path: &Path) -> Result<usize> {
     if tmp_path.exists() {
         fs::remove_file(&tmp_path)?;
     }
-    {
-        let mut file = fs::File::create(&tmp_path)?;
-        file.write_all(&out)?;
+    let write_result: Result<()> = (|| {
+        let file = fs::File::create(&tmp_path)?;
+        let mut writer = BufWriter::with_capacity(IO_CHUNK_BYTES, file);
+        writer.write_all(&header)?;
+        writer.write_all(&directory_tree)?;
+        for (source_path, expected_len) in &sources {
+            let mut src = fs::File::open(source_path)?;
+            let mut remaining = u64::from(*expected_len);
+            while remaining > 0 {
+                let cap = buf.len().min(remaining as usize);
+                let read = src.read(&mut buf[..cap])?;
+                if read == 0 {
+                    return Err(VpkManagerError::Vpk(format!(
+                        "packed file shrunk during VPK write: {}",
+                        source_path.display()
+                    )));
+                }
+                writer.write_all(&buf[..read])?;
+                remaining -= read as u64;
+            }
+        }
+        writer.flush()?;
+        let file = writer
+            .into_inner()
+            .map_err(std::io::IntoInnerError::into_error)?;
         file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
     if output_path.exists() {
         fs::remove_file(output_path)?;

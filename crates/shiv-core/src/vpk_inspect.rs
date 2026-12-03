@@ -33,6 +33,12 @@ pub struct VpkPakContents {
     pub error: Option<String>,
 }
 
+fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+}
+
 /// Inspect a single dir VPK's directory without reading file payloads.
 #[must_use]
 pub fn inspect_vpk(path: &Path, enabled: bool) -> VpkPakContents {
@@ -44,24 +50,28 @@ pub fn inspect_vpk(path: &Path, enabled: bool) -> VpkPakContents {
         .unwrap_or(&raw_name)
         .to_owned();
 
-    let Ok(parsed) = vpk_parser::VpkParser::parse_directory_from_file(path) else {
-        let error = vpk_parser::VpkParser::parse_directory_from_file(path)
-            .err()
-            .map(|e| e.to_string());
-        return VpkPakContents {
-            pak_name,
-            enabled,
-            entries: Vec::new(),
-            total_size: 0,
-            error,
-        };
+    let parsed = match vpk_parser::VpkParser::parse_directory_from_file(path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            return VpkPakContents {
+                pak_name,
+                enabled,
+                entries: Vec::new(),
+                total_size: 0,
+                error: Some(error.to_string()),
+            };
+        }
     };
 
     let mut total_size: u64 = 0;
     let mut entries: Vec<VpkFileEntry> = parsed
         .into_iter()
         .filter_map(|entry| {
-            let normalized = entry.full_path.replace('\\', "/");
+            let normalized = if entry.full_path.contains('\\') {
+                std::borrow::Cow::Owned(entry.full_path.replace('\\', "/"))
+            } else {
+                std::borrow::Cow::Borrowed(entry.full_path.as_str())
+            };
             let trimmed = normalized.trim_start_matches('/');
             if trimmed.is_empty() {
                 return None;
@@ -82,14 +92,8 @@ pub fn inspect_vpk(path: &Path, enabled: bool) -> VpkPakContents {
         .collect();
 
     entries.sort_by(|a, b| {
-        a.dir
-            .to_ascii_lowercase()
-            .cmp(&b.dir.to_ascii_lowercase())
-            .then_with(|| {
-                a.name
-                    .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase())
-            })
+        cmp_ascii_ci(&a.dir, &b.dir)
+            .then_with(|| cmp_ascii_ci(&a.name, &b.name))
             .then_with(|| a.dir.cmp(&b.dir))
             .then_with(|| a.name.cmp(&b.name))
     });

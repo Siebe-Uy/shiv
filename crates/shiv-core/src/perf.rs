@@ -240,6 +240,7 @@ pub struct Rules {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CatalogFile {
+    schema_version: u32,
     version: String,
     #[serde(default)]
     generated_at: String,
@@ -299,14 +300,26 @@ impl Catalog {
     /// [`PerfError::InvalidCatalog`] when the JSON is not the catalog shape.
     pub fn parse(bytes: &[u8]) -> Result<Catalog, PerfError> {
         let invalid = |e: serde_json::Error| PerfError::InvalidCatalog(e.to_string());
-        let probe: SchemaProbe = serde_json::from_slice(bytes).map_err(invalid)?;
-        if probe.schema_version != SCHEMA_VERSION {
+        let file = match serde_json::from_slice::<CatalogFile>(bytes) {
+            Ok(file) => file,
+            Err(orig) => {
+                if let Ok(probe) = serde_json::from_slice::<SchemaProbe>(bytes)
+                    && probe.schema_version != SCHEMA_VERSION
+                {
+                    return Err(PerfError::SchemaVersion {
+                        found: probe.schema_version,
+                        expected: SCHEMA_VERSION,
+                    });
+                }
+                return Err(invalid(orig));
+            }
+        };
+        if file.schema_version != SCHEMA_VERSION {
             return Err(PerfError::SchemaVersion {
-                found: probe.schema_version,
+                found: file.schema_version,
                 expected: SCHEMA_VERSION,
             });
         }
-        let file: CatalogFile = serde_json::from_slice(bytes).map_err(invalid)?;
         let index = file
             .convars
             .iter()
@@ -1017,20 +1030,19 @@ struct GameinfoRecordFile {
     expected: Option<String>,
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "the addons-path pattern is a fixed literal"
-)]
-fn addons_path_re() -> &'static regex::Regex {
-    use std::sync::OnceLock;
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        regex::Regex::new(r#"(?m)^\s*Game\s+"?citadel/addons"#).expect("addons path pattern")
-    })
-}
-
 fn has_addons_path(text: &str) -> bool {
-    addons_path_re().is_match(text)
+    text.split('\n').any(|raw_line| {
+        let line = raw_line.trim_start();
+        let Some(after_game) = line.strip_prefix("Game") else {
+            return false;
+        };
+        if !after_game.chars().next().is_some_and(char::is_whitespace) {
+            return false;
+        }
+        let rest = after_game.trim_start();
+        let rest = rest.strip_prefix('"').unwrap_or(rest);
+        rest.starts_with("citadel/addons")
+    })
 }
 
 /// `(body_start, body_end)` of the `SearchPaths` block, the span CompLock's

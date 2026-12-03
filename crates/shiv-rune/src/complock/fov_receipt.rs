@@ -6,12 +6,11 @@ use rune::tok::{radius, type_};
 use rune::{Curve, Easing, El, SurfaceFit, col, el, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Divider, Kit, RollingText, Slider};
 use shiv_app::format::fmt_size;
-use shiv_core::complock::{Fov, PackLoad, site_url};
+use shiv_core::complock::{Fov, site_url};
 
 use super::{
     BIG_METRIC, CompLockState, KICKER, METRIC, MICRO_MONO, ManifestEntry, PREVIEW_H, PREVIEW_W,
-    estimate_fps_gain, format_signed_pct, fov_degrees, fov_stock_box_ratio, fov_stops,
-    fov_zoom_scale, resolve_manifest,
+    format_signed_pct, fov_degrees, fov_stock_box_ratio, fov_zoom_scale,
 };
 use crate::i18n;
 use crate::performance::{self, PerfState};
@@ -24,7 +23,7 @@ pub(super) fn fov_studio<S: 'static>(
     kit: &Kit,
     lens: fn(&mut S) -> &mut CompLockState,
 ) -> El {
-    let stops = fov_stops(fov);
+    let stops = state.cached_fov_stops();
     let current = if stops.iter().any(|s| s == &state.fov_value) {
         state.fov_value.as_str()
     } else {
@@ -72,7 +71,7 @@ pub(super) fn fov_studio<S: 'static>(
         )
         .child(fov_viewport(state, fov, current, p))
         .child(slider)
-        .child(fov_controls(&stops, fov, current, p, kit, lens))
+        .child(fov_controls(stops, fov, current, p, kit, lens))
 }
 
 fn fov_viewport(state: &CompLockState, fov: &Fov, current: &str, p: &Palette) -> El {
@@ -243,7 +242,7 @@ fn fov_preset_btn<S: 'static>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn receipt_manifest_column(manifest: Vec<ManifestEntry>, p: &Palette) -> El {
+fn receipt_manifest_column(manifest: &[ManifestEntry], p: &Palette) -> El {
     let mut manifest_list = col().w_full().gap(6.0);
     for item in manifest {
         manifest_list = manifest_list.child(
@@ -252,7 +251,7 @@ fn receipt_manifest_column(manifest: Vec<ManifestEntry>, p: &Palette) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text(item.title)
+                    text(item.title.clone())
                         .font(type_::LABEL)
                         .color(p.text)
                         .grow(1.0)
@@ -260,7 +259,11 @@ fn receipt_manifest_column(manifest: Vec<ManifestEntry>, p: &Palette) -> El {
                         .shrink()
                         .truncate(),
                 )
-                .child(text(item.detail).font(MICRO_MONO).color(p.text_muted)),
+                .child(
+                    text(item.detail.clone())
+                        .font(MICRO_MONO)
+                        .color(p.text_muted),
+                ),
         );
     }
     col()
@@ -380,15 +383,15 @@ fn receipt_actions_column<S: 'static>(
 pub(super) fn receipt_rail<S: 'static>(
     state: &CompLockState,
     perf: &PerfState,
-    pack: &PackLoad,
     game_running: bool,
     p: &Palette,
     kit: &Kit,
     lens: fn(&mut S) -> &mut CompLockState,
     perf_hooks: performance::Hooks<S>,
 ) -> El {
-    let (avg_gain, low_gain) = estimate_fps_gain(pack, state);
-    let (manifest, total_bytes) = resolve_manifest(pack, state);
+    let (avg_gain, low_gain) = state.cached_fps_gain();
+    let manifest = state.cached_manifest();
+    let total_bytes = state.cached_total_bytes();
     let deg = fov_degrees(&state.fov_value);
 
     let rail_body = col()

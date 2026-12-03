@@ -612,8 +612,40 @@ pub fn install_files(
     game_running: impl Fn() -> bool,
     permit: InstallPermit<'_>,
 ) -> Result<Sidecar, InstallError> {
-    install_files_to(files, meta, paths, game_running, None, None, permit)
-        .map(|placed| placed.sidecar)
+    install_files_to(
+        files,
+        meta,
+        None,
+        paths,
+        game_running,
+        None,
+        None,
+        None,
+        permit,
+    )
+    .map(|placed| placed.sidecar)
+}
+
+pub(crate) fn install_files_with_notes(
+    files: &[PathBuf],
+    meta: ModMeta,
+    notes: Option<String>,
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+    permit: InstallPermit<'_>,
+) -> Result<Sidecar, InstallError> {
+    install_files_to(
+        files,
+        meta,
+        notes,
+        paths,
+        game_running,
+        None,
+        None,
+        None,
+        permit,
+    )
+    .map(|placed| placed.sidecar)
 }
 
 /// Like [`install_files`], for a pack whose paks have a fixed load order
@@ -646,30 +678,42 @@ pub fn install_files_in_slots(
     if game_running() {
         return Err(InstallError::GameRunning);
     }
-    if choice.is_none() {
-        let occupants = foreign_occupants(&paths.addons, files, &meta.mod_id, reserved);
+    let pre_grouped = if choice.is_none() {
+        let mods = sidecar::group(&paths.addons);
+        let occupants = foreign_occupants(&mods, files, &meta.mod_id, reserved);
         if !occupants.is_empty() {
             return Err(InstallError::NeedsChoice(occupants));
         }
-    }
+        Some(mods)
+    } else {
+        None
+    };
     install_files_to(
         files,
         meta,
+        None,
         paths,
-        game_running,
+        || false,
         Some(reserved),
         choice,
+        pre_grouped,
         permit,
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal helper threading precomputed notes, slot mode, and cached mod group"
+)]
 fn install_files_to(
     files: &[PathBuf],
     meta: ModMeta,
+    notes: Option<String>,
     paths: &GamePaths,
     game_running: impl Fn() -> bool,
     reserved: Option<u32>,
     choice: Option<SlotChoice>,
+    pre_grouped: Option<Vec<InstalledMod>>,
     permit: InstallPermit<'_>,
 ) -> Result<SlotPlaced, InstallError> {
     if game_running() {
@@ -697,12 +741,22 @@ fn install_files_to(
     }
     let staged = collect_vpks(staging.path())?;
     match reserved {
-        None => place_and_record(addons_dir, &staged, meta, None, old).map(|sidecar| SlotPlaced {
-            sidecar,
-            moved: Vec::new(),
-            replaced: Vec::new(),
-        }),
-        Some(reserved) => place_in_slots(addons_dir, &staged, meta, reserved, choice, permit),
+        None => place_and_record_with_notes(addons_dir, &staged, meta, notes, None, old).map(
+            |sidecar| SlotPlaced {
+                sidecar,
+                moved: Vec::new(),
+                replaced: Vec::new(),
+            },
+        ),
+        Some(reserved) => place_in_slots(
+            addons_dir,
+            &staged,
+            meta,
+            reserved,
+            choice,
+            pre_grouped,
+            permit,
+        ),
     }
 }
 
@@ -723,6 +777,7 @@ fn place_in_slots(
     meta: ModMeta,
     reserved: u32,
     choice: Option<SlotChoice>,
+    pre_grouped: Option<Vec<InstalledMod>>,
     permit: InstallPermit<'_>,
 ) -> Result<SlotPlaced, InstallError> {
     if staged.is_empty() {
@@ -731,7 +786,7 @@ fn place_in_slots(
     let wanted = wanted_slots(staged, reserved);
     let claimed: BTreeSet<u32> = wanted.iter().flatten().copied().collect();
     let incoming = staged_by_slot(staged, reserved);
-    let mut mods = sidecar::group(addons_dir);
+    let mut mods = pre_grouped.unwrap_or_else(|| sidecar::group(addons_dir));
     let occupants = occupants_in(&mods, &incoming, &meta.mod_id, &claimed);
     if !occupants.is_empty() && choice.is_none() {
         return Err(InstallError::NeedsChoice(occupants));
@@ -739,7 +794,7 @@ fn place_in_slots(
 
     // Check free capacity above `reserved` before deleting any look-alike
     // occupants so Replace fails atomically on AddonsFull.
-    let mut used = crate::pak_slot::occupied(addons_dir)?;
+    let used = crate::pak_slot::occupied(addons_dir)?;
     let look_alikes: Vec<SlotOccupant> = if choice == Some(SlotChoice::Replace) {
         occupants
             .iter()
@@ -750,7 +805,7 @@ fn place_in_slots(
         Vec::new()
     };
     let replaced_slots: BTreeSet<u32> = look_alikes.iter().map(|o| o.slot).collect();
-    let mut above_slots: Vec<u32> = reserved.checked_add(1).map_or_default(|start| {
+    let above_slots: Vec<u32> = reserved.checked_add(1).map_or_default(|start| {
         (start..=addons::PAK_CAPACITY)
             .filter(|n| !used.contains(n) && !claimed.contains(n))
             .collect()
@@ -772,13 +827,16 @@ fn place_in_slots(
         Vec::new()
     } else {
         let names = remove_occupants(addons_dir, &mods, &look_alikes)?;
-        mods = sidecar::group(addons_dir);
-        used = crate::pak_slot::occupied(addons_dir)?;
-        above_slots = reserved.checked_add(1).map_or_default(|start| {
-            (start..=addons::PAK_CAPACITY)
-                .filter(|n| !used.contains(n) && !claimed.contains(n))
-                .collect()
-        });
+        for m in &mut mods {
+            m.vpks
+                .retain(|v| v.pak.is_none_or(|n| !replaced_slots.contains(&n)));
+            if let Some(sc) = m.sidecar.as_mut() {
+                sc.vpks.retain(|vname| {
+                    parse_pak(vname).is_none_or(|(n, _)| !replaced_slots.contains(&n))
+                });
+            }
+        }
+        mods.retain(|m| !m.vpks.is_empty());
         names
     };
     let foreign_slots: BTreeSet<u32> = occupants.iter().map(|o| o.slot).collect();
@@ -830,7 +888,7 @@ fn staged_by_slot(staged: &[StagedVpk], reserved: u32) -> BTreeMap<u32, &Path> {
 }
 
 fn foreign_occupants(
-    addons_dir: &Path,
+    mods: &[InstalledMod],
     files: &[PathBuf],
     mod_id: &str,
     reserved: u32,
@@ -847,7 +905,7 @@ fn foreign_occupants(
         })
         .collect();
     let claimed: BTreeSet<u32> = incoming.keys().copied().collect();
-    occupants_in(&sidecar::group(addons_dir), &incoming, mod_id, &claimed)
+    occupants_in(mods, &incoming, mod_id, &claimed)
 }
 
 fn occupants_in(
@@ -953,11 +1011,22 @@ fn place_and_record(
     source: Option<String>,
     old: Option<Sidecar>,
 ) -> Result<Sidecar, InstallError> {
+    place_and_record_with_notes(addons_dir, staged, meta, None, source, old)
+}
+
+fn place_and_record_with_notes(
+    addons_dir: &Path,
+    staged: &[StagedVpk],
+    meta: ModMeta,
+    notes: Option<String>,
+    source: Option<String>,
+    old: Option<Sidecar>,
+) -> Result<Sidecar, InstallError> {
     if staged.is_empty() {
         return Err(InstallError::NoVpk);
     }
     let numbers = allocate_paks(addons_dir, staged.len())?;
-    place_numbered(addons_dir, staged, &numbers, meta, source, old)
+    place_numbered_with_notes(addons_dir, staged, &numbers, meta, notes, source, old)
 }
 
 /// Move `staged` in on `numbers` (one per VPK), record the sidecar, then
@@ -967,6 +1036,18 @@ fn place_numbered(
     staged: &[StagedVpk],
     numbers: &[u32],
     meta: ModMeta,
+    source: Option<String>,
+    old: Option<Sidecar>,
+) -> Result<Sidecar, InstallError> {
+    place_numbered_with_notes(addons_dir, staged, numbers, meta, None, source, old)
+}
+
+fn place_numbered_with_notes(
+    addons_dir: &Path,
+    staged: &[StagedVpk],
+    numbers: &[u32],
+    meta: ModMeta,
+    notes: Option<String>,
     source: Option<String>,
     old: Option<Sidecar>,
 ) -> Result<Sidecar, InstallError> {
@@ -1021,7 +1102,7 @@ fn place_numbered(
         nsfw: Some(meta.nsfw),
         hero: meta.hero,
         category: meta.category,
-        notes: old.as_ref().and_then(|s| s.notes.clone()),
+        notes: notes.or_else(|| old.as_ref().and_then(|s| s.notes.clone())),
         source,
         stamps: Some(stamps),
         unverified: None,
@@ -1087,30 +1168,36 @@ fn existing_pak_family(dir: &Path, name: &str) -> Result<Vec<PathBuf>, InstallEr
     if !is_plain_vpk_name(name) {
         return Ok(Vec::new());
     }
+    let dir_pak_number = match parse_pak(name) {
+        Some((number, PakKind::Dir)) => Some(number),
+        _ => None,
+    };
     let mut out = Vec::new();
-    for candidate in [dir.join(name), dir.join(format!("{name}{DISABLED_EXT}"))] {
-        if candidate.is_file() {
-            out.push(candidate);
-        }
-    }
-    if let Some((number, PakKind::Dir)) = parse_pak(name) {
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(io_err(dir)(e)),
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(io_err(dir)(e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(io_err(dir))?;
+        let file_name = entry.file_name();
+        let Some(n) = file_name.to_str() else {
+            continue;
         };
-        for entry in entries {
-            let entry = entry.map_err(io_err(dir))?;
-            let file_name = entry.file_name();
-            let Some(n) = file_name.to_str() else {
-                continue;
-            };
-            let enabled = n.strip_suffix(DISABLED_EXT).unwrap_or(n);
-            if matches!(parse_pak(enabled), Some((c, PakKind::Chunk(_))) if c == number)
-                && entry.path().is_file()
-            {
-                out.push(entry.path());
-            }
+        let enabled = n.strip_suffix(DISABLED_EXT).unwrap_or(n);
+        let matches_self = enabled == name;
+        let matches_chunk = dir_pak_number.is_some_and(
+            |number| matches!(parse_pak(enabled), Some((c, PakKind::Chunk(_))) if c == number),
+        );
+        if !matches_self && !matches_chunk {
+            continue;
+        }
+        let path = entry.path();
+        let is_file = entry
+            .file_type()
+            .is_ok_and(|ft| ft.is_file() || (ft.is_symlink() && path.is_file()));
+        if is_file {
+            out.push(path);
         }
     }
     Ok(out)
@@ -1677,13 +1764,14 @@ fn extract_zip(
 
     let mut seen = 0;
     let mut declared: u64 = 0;
+    let mut vpk_entries: Vec<(usize, PathBuf)> = Vec::new();
     for i in 0..zip.len() {
         if cancel.load(Ordering::Relaxed) {
             return Err(InstallError::Cancelled);
         }
         let entry = zip.by_index_raw(i)?;
         count_entry(&mut seen, limits)?;
-        relative_entry_path(entry.name(), entry.is_dir())?;
+        let rel = relative_entry_path(entry.name(), entry.is_dir())?;
         if entry.unix_mode().is_some_and(|m| m & S_IFMT == S_IFLNK) {
             return Err(InstallError::UnsafePath(format!(
                 "symlink entry {}",
@@ -1692,21 +1780,22 @@ fn extract_zip(
         }
         if !entry.is_dir() && is_vpk_name(entry.name()) {
             declared = declared.saturating_add(entry.size());
+            vpk_entries.push((i, rel));
         }
     }
     if declared > limits.max_bytes {
         return Err(InstallError::TooLarge);
     }
+    if vpk_entries.is_empty() {
+        return Err(InstallError::NoVpk);
+    }
 
-    for i in 0..zip.len() {
+    for (i, rel) in vpk_entries {
         if cancel.load(Ordering::Relaxed) {
             return Err(InstallError::Cancelled);
         }
         let entry = zip.by_index(i)?;
-        if entry.is_dir() || !is_vpk_name(entry.name()) {
-            continue;
-        }
-        let dest_path = dest.join(relative_entry_path(entry.name(), false)?);
+        let dest_path = dest.join(rel);
         write_entry(entry, &dest_path, budget, &mut scratch, cancel)?;
     }
     Ok(())
@@ -1723,6 +1812,7 @@ fn extract_7z(
 
     let mut seen = 0;
     let mut declared: u64 = 0;
+    let mut remaining_vpks: usize = 0;
     for entry in &reader.archive().files {
         if cancel.load(Ordering::Relaxed) {
             return Err(InstallError::Cancelled);
@@ -1738,15 +1828,20 @@ fn extract_7z(
                 entry.name()
             )));
         }
-        if !entry.is_directory() && is_vpk_name(entry.name()) {
+        if !entry.is_directory() && !entry.is_anti_item() && is_vpk_name(entry.name()) {
             declared = declared.saturating_add(entry.size());
+            remaining_vpks += 1;
         }
     }
     if declared > limits.max_bytes {
         return Err(InstallError::TooLarge);
     }
+    if remaining_vpks == 0 {
+        return Err(InstallError::NoVpk);
+    }
 
     let mut failure: Option<InstallError> = None;
+    let mut finished_early = false;
     let mut scratch = vec![0u8; ENTRY_COPY_BYTES];
     let result = reader.for_each_entries(|entry, data| {
         if cancel.load(Ordering::Relaxed) {
@@ -1759,7 +1854,14 @@ fn extract_7z(
         let outcome = relative_entry_path(entry.name(), false)
             .and_then(|rel| write_entry(data, &dest.join(rel), budget, &mut scratch, cancel));
         match outcome {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                remaining_vpks -= 1;
+                if remaining_vpks == 0 {
+                    finished_early = true;
+                    return Err(sevenz_rust2::Error::Other("all VPKs extracted".into()));
+                }
+                Ok(true)
+            }
             Err(e) => {
                 failure = Some(e);
                 Err(sevenz_rust2::Error::Other("extraction aborted".into()))
@@ -1769,7 +1871,9 @@ fn extract_7z(
     if let Some(e) = failure {
         return Err(e);
     }
-    result?;
+    if !finished_early {
+        result?;
+    }
     Ok(())
 }
 
@@ -1782,7 +1886,7 @@ fn extract_rar(
 ) -> Result<(), InstallError> {
     let mut seen = 0;
     let mut declared: u64 = 0;
-    let mut has_vpk = false;
+    let mut remaining_vpks: usize = 0;
     for header in unrar::Archive::new(archive).open_for_listing()? {
         if cancel.load(Ordering::Relaxed) {
             return Err(InstallError::Cancelled);
@@ -1797,14 +1901,14 @@ fn extract_rar(
             return Err(InstallError::UnsafePath(format!("symlink entry {name}")));
         }
         if header.is_file() && is_vpk_name(&name) {
-            has_vpk = true;
+            remaining_vpks += 1;
             declared = declared.saturating_add(header.unpacked_size);
         }
     }
     if declared > limits.max_bytes {
         return Err(InstallError::TooLarge);
     }
-    if !has_vpk {
+    if remaining_vpks == 0 {
         return Err(InstallError::NoVpk);
     }
 
@@ -1835,6 +1939,10 @@ fn extract_rar(
             }
             budget.charge(meta.len())?;
             tally_disk_write(meta.len());
+            remaining_vpks -= 1;
+            if remaining_vpks == 0 {
+                break;
+            }
             next
         } else {
             header.skip()?
@@ -1987,12 +2095,14 @@ pub const OVERLAP_THRESHOLD: f64 = 0.5;
 pub fn inspect(file: &Path, paths: &GamePaths) -> Result<Inspected, InstallError> {
     let format = detect_format(file)?;
     if matches!(format, Format::Vpk) {
+        let (paths, builder_pak) =
+            crate::complock::inspect_vpk_paths_and_builder(file).unwrap_or_default();
         return Ok(Inspected {
             source: source_name(file).unwrap_or_default(),
             name: file_stem(file),
             vpk_count: 1,
-            paths: vpk_paths(file),
-            builder_pak: crate::complock::detect_builder_pak(file, None),
+            paths,
+            builder_pak,
         });
     }
     let addons_dir = paths.addons.as_path();
@@ -2012,9 +2122,11 @@ pub fn inspect(file: &Path, paths: &GamePaths) -> Result<Inspected, InstallError
     let mut inner = BTreeSet::new();
     let mut builder_pak = None;
     for vpk in &staged {
-        inner.extend(vpk_paths(&vpk.file));
-        if builder_pak.is_none() {
-            builder_pak = crate::complock::detect_builder_pak(&vpk.file, None);
+        if let Some((paths, builder)) = crate::complock::inspect_vpk_paths_and_builder(&vpk.file) {
+            inner.extend(paths);
+            if builder_pak.is_none() {
+                builder_pak = builder;
+            }
         }
     }
     Ok(Inspected {
@@ -2117,7 +2229,14 @@ pub fn twin(local: &BTreeSet<String>, incoming: &BTreeSet<String>) -> bool {
 /// [`OVERLAP_THRESHOLD`].
 #[must_use]
 pub fn look_alike(local: &BTreeSet<String>, incoming: &BTreeSet<String>) -> bool {
-    alike(local, incoming) || twin(local, incoming)
+    if local.is_empty() || incoming.is_empty() {
+        return false;
+    }
+    let common = local.intersection(incoming).count();
+    common > 0
+        && (at_least_ratio(common, local.len(), 2, 1)
+            || (at_least_ratio(common, local.len(), 5, 3)
+                && at_least_ratio(common, incoming.len(), 5, 3)))
 }
 
 fn at_least_ratio(common: usize, total: usize, num: usize, den: usize) -> bool {
@@ -2131,11 +2250,12 @@ fn at_least_ratio(common: usize, total: usize, num: usize, den: usize) -> bool {
     reason = "file counts are far below 2^53; the ratio needs a float"
 )]
 pub fn overlap(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
-    let union = a.union(b).count();
-    if union == 0 {
+    if a.is_empty() && b.is_empty() {
         return 0.0;
     }
-    a.intersection(b).count() as f64 / union as f64
+    let common = a.intersection(b).count();
+    let union = a.len() + b.len() - common;
+    common as f64 / union as f64
 }
 
 /// A file or mod name reduced for comparison: extension dropped, lowercase

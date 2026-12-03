@@ -232,7 +232,7 @@ pub fn resolve_manifest(
         });
     }
 
-    let mut convar_count = pack.entries().len();
+    let mut convar_count = pack.entry_count();
     for opt in pack.options() {
         if !enabled.contains(&opt.id) {
             continue;

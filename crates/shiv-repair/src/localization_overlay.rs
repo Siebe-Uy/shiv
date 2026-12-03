@@ -104,8 +104,8 @@ pub fn has_checkable_resources(input: &LocalizationModInput) -> Result<bool, Err
                     || model_camera::is_path(path)
                     || animation_skeleton::is_path(path)
                     || asset_compatibility::is_mesh_path(path)
-                    || normalize_path(path).ends_with(".vmat_c")
-                    || normalize_path(path).ends_with(".vxml_c"))
+                    || ends_with_ascii_ci(path, ".vmat_c")
+                    || ends_with_ascii_ci(path, ".vxml_c"))
         }) {
             return Ok(true);
         }
@@ -329,9 +329,15 @@ impl Drop for CacheScope {
     }
 }
 
-#[derive(Default)]
-struct HistoricalLocalizationIndex {
-    fingerprints: BTreeSet<[u8; 32]>,
+enum HistoricalLocalizationIndex {
+    Borrowed(&'static [[u8; 32]]),
+    Owned(BTreeSet<[u8; 32]>),
+}
+
+impl Default for HistoricalLocalizationIndex {
+    fn default() -> Self {
+        Self::Owned(BTreeSet::new())
+    }
 }
 
 #[allow(
@@ -349,7 +355,7 @@ impl HistoricalLocalizationIndex {
         INDEX.get_or_init(decode_embedded_localization_history)
     }
 
-    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+    fn from_bytes(bytes: &'static [u8]) -> Option<Self> {
         let (magic, payload) = bytes.split_at_checked(8)?;
         if magic != b"DMMLOC01" {
             return None;
@@ -359,22 +365,40 @@ impl HistoricalLocalizationIndex {
         if fingerprints.len() != count.checked_mul(32)? {
             return None;
         }
-        Some(Self {
-            fingerprints: fingerprints.as_chunks::<32>().0.iter().copied().collect(),
-        })
+        let chunks = fingerprints.as_chunks::<32>().0;
+        if chunks.is_sorted() {
+            Some(Self::Borrowed(chunks))
+        } else {
+            Some(Self::Owned(chunks.iter().copied().collect()))
+        }
     }
 
     #[cfg(test)]
     fn insert_file(&mut self, file_path: &str, file: &LocalizationFile) {
-        for (token, value) in &file.tokens {
-            self.fingerprints
-                .insert(localization_fingerprint(file_path, token, value));
+        if let Self::Borrowed(slice) = self {
+            *self = Self::Owned(slice.iter().copied().collect());
+        }
+        if let Self::Owned(set) = self {
+            for (token, value) in &file.tokens {
+                set.insert(localization_fingerprint(file_path, token, value));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        match self {
+            Self::Borrowed(chunks) => chunks.len(),
+            Self::Owned(set) => set.len(),
         }
     }
 
     fn contains(&self, file_path: &str, token: &str, value: &str) -> bool {
-        self.fingerprints
-            .contains(&localization_fingerprint(file_path, token, value))
+        let fp = localization_fingerprint(file_path, token, value);
+        match self {
+            Self::Borrowed(chunks) => chunks.binary_search(&fp).is_ok(),
+            Self::Owned(set) => set.contains(&fp),
+        }
     }
 }
 
@@ -813,7 +837,7 @@ impl LocalizationOverlayPlan {
                         continue;
                     }
                     let effective = resources.provider(&entry_path).is_some_and(|provider| {
-                        provider.archive == *vpk_path
+                        provider.archive.as_ref() == vpk_path.as_path()
                             && provider.mod_id.as_deref() == Some(mod_input.mod_id.as_str())
                     });
                     if effective {
@@ -3147,6 +3171,11 @@ fn is_mergeable_compiled_data_path(path: &str) -> bool {
         && normalized.ends_with(".vdata_c")
 }
 
+fn ends_with_ascii_ci(value: &str, suffix: &str) -> bool {
+    value.len() >= suffix.len()
+        && value.as_bytes()[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
 fn normalize_path(path: &str) -> String {
     path.replace('\\', "/").to_ascii_lowercase()
 }
@@ -3627,7 +3656,7 @@ pub(crate) mod tests {
 
     #[test]
     fn embedded_localization_history_index_is_valid_and_populated() {
-        assert!(HistoricalLocalizationIndex::embedded().fingerprints.len() > 3_000);
+        assert!(HistoricalLocalizationIndex::embedded().len() > 3_000);
     }
 
     #[test]

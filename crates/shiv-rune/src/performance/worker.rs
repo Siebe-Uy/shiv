@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use shiv_api::Client;
@@ -25,18 +26,17 @@ use super::{API_BASE, Hooks, InstalledPackInfo, PackTransfer, is_complock_or_bui
 use crate::activity::RetryTarget;
 use crate::ui_kit::Tone;
 
-type DiskScanPayload = (
+type DiskOnlyPayload = (
     BTreeMap<String, InstalledPackInfo>,
     Option<BuilderPak>,
     bool,
     bool,
     bool,
     Vec<ConfigEntry>,
-    Option<Result<Catalog, String>>,
 );
 
-/// Worker body: scans installed CompLock packs and fetches the performance catalog.
-fn scan_disk_blocking(load_catalog: bool) -> DiskScanPayload {
+/// Worker body: scans installed CompLock packs and current `gameinfo.gi` ConVars.
+fn scan_disk_blocking() -> DiskOnlyPayload {
     let paths = locate_game().ok();
     let mut installed = BTreeMap::new();
     let mut hp_builder = None;
@@ -82,28 +82,6 @@ fn scan_disk_blocking(load_catalog: bool) -> DiskScanPayload {
         }
     }
 
-    let catalog_res = if load_catalog {
-        let cache = CatalogCache::default_dir().map(CatalogCache::new);
-        let cached = cache.as_ref().and_then(CatalogCache::load);
-        let etag = cached.as_ref().and_then(|(e, _)| e.as_deref());
-        let client = Client::new(API_BASE);
-        match client.perf_catalog(etag) {
-            Ok(Some((new_tag, bytes))) => {
-                if let Some(ref c) = cache {
-                    c.store(&new_tag, &bytes).map_err(|e| e.to_string())
-                } else {
-                    Catalog::parse(&bytes).map_err(|e| e.to_string())
-                }
-            }
-            Ok(None) => cached
-                .map(|(_, c)| c)
-                .ok_or_else(|| "Performance catalog not cached.".to_owned()),
-            Err(err) => cached.map(|(_, c)| c).ok_or_else(|| err.to_string()),
-        }
-    } else {
-        Err(String::new())
-    };
-
     (
         installed,
         hp_builder,
@@ -111,7 +89,6 @@ fn scan_disk_blocking(load_catalog: bool) -> DiskScanPayload {
         complock_disk,
         has_backup,
         current,
-        load_catalog.then_some(catalog_res),
     )
 }
 
@@ -125,50 +102,92 @@ pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hook
         st.loading_catalog = true;
     }
 
+    let net_handle = handle.clone();
     spawn_worker(
         "shiv-rune-perf-load",
-        move || scan_disk_blocking(load_catalog),
-        move |res| {
-            let Ok((
-                installed,
-                hp_builder,
-                hitsound_on,
-                complock_disk,
-                has_backup,
-                current,
-                cat_opt,
-            )) = res
-            else {
+        move || {
+            let disk = scan_disk_blocking();
+            if !load_catalog {
+                handle.update(move |app, _| apply_disk_payload(write(app), disk));
                 return;
-            };
-            handle.update(move |app, _| {
-                let p = write(app);
-                p.installed_packs = installed;
-                p.builder_hpbars = hp_builder;
-                p.builder_hitsound = hitsound_on;
-                p.complock_active_on_disk = complock_disk;
-                p.has_gameinfo_backup = has_backup;
-                p.current_entries = current;
-                if let Some(cat_res) = cat_opt {
-                    p.loading_catalog = false;
-                    match cat_res {
-                        Ok(cat) => {
-                            p.catalog = Some(cat);
-                            p.catalog_error = None;
-                            if p.selected_convar.is_none()
-                                && let Some(first) =
-                                    p.catalog.as_ref().and_then(|c| c.convars().first())
-                            {
-                                let name = first.name.clone();
-                                p.select_convar(name);
-                            }
+            }
+            let cache = CatalogCache::default_dir().map(CatalogCache::new);
+            let cached = cache.as_ref().and_then(CatalogCache::load);
+            let has_cached = cached.is_some();
+            let etag = cached.as_ref().and_then(|(e, _)| e.clone());
+            if let Some((_, cat)) = cached {
+                handle.update(move |app, _| {
+                    let p = write(app);
+                    apply_disk_payload(p, disk);
+                    apply_catalog_to_state(p, cat);
+                });
+            } else {
+                handle.update(move |app, _| apply_disk_payload(write(app), disk));
+            }
+
+            let client = Client::new(API_BASE);
+            match client.perf_catalog(etag.as_deref()) {
+                Ok(Some((new_tag, bytes))) => {
+                    let parsed = if let Some(ref c) = cache {
+                        c.store(&new_tag, &bytes).map_err(|e| e.to_string())
+                    } else {
+                        Catalog::parse(&bytes).map_err(|e| e.to_string())
+                    };
+                    net_handle.update(move |app, _| {
+                        let p = write(app);
+                        p.loading_catalog = false;
+                        match parsed {
+                            Ok(cat) => apply_catalog_to_state(p, cat),
+                            Err(err) if !has_cached => p.catalog_error = Some(err),
+                            Err(_) => {}
                         }
-                        Err(err) => p.catalog_error = Some(err),
-                    }
+                    });
                 }
-            });
+                Ok(None) => {
+                    net_handle.update(move |app, _| {
+                        let p = write(app);
+                        p.loading_catalog = false;
+                        if !has_cached {
+                            p.catalog_error = Some("Performance catalog not cached.".to_owned());
+                        }
+                    });
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    net_handle.update(move |app, _| {
+                        let p = write(app);
+                        p.loading_catalog = false;
+                        if !has_cached {
+                            p.catalog_error = Some(msg);
+                        }
+                    });
+                }
+            }
         },
+        |_| {},
     );
+}
+
+fn apply_disk_payload(p: &mut super::PerfState, payload: DiskOnlyPayload) {
+    let (installed, hp_builder, hitsound_on, complock_disk, has_backup, current) = payload;
+    p.installed_packs = installed;
+    p.builder_hpbars = hp_builder;
+    p.builder_hitsound = hitsound_on;
+    p.complock_active_on_disk = complock_disk;
+    p.has_gameinfo_backup = has_backup;
+    p.set_current_entries(current);
+}
+
+fn apply_catalog_to_state(p: &mut super::PerfState, cat: Catalog) {
+    p.loading_catalog = false;
+    p.set_catalog(Some(cat));
+    p.catalog_error = None;
+    if p.selected_convar.is_none()
+        && let Some(first) = p.catalog.as_ref().and_then(|c| c.convars().first())
+    {
+        let name = first.name.clone();
+        p.select_convar(name);
+    }
 }
 
 #[derive(Clone)]
@@ -222,6 +241,8 @@ fn download_pack_parts_blocking<S: 'static>(
             let mid = mod_id.to_owned();
             let tkey = transfer_key.to_owned();
             let ttl = req.title.clone();
+            let mut last_pct: Option<u8> = None;
+            let mut last_emit: Option<Instant> = None;
             client
                 .fetch_cancellable(
                     &full_url,
@@ -241,6 +262,15 @@ fn download_pack_parts_blocking<S: 'static>(
                         } else {
                             0
                         };
+                        let finished = total_csize > 0 && sum >= total_csize;
+                        if last_pct == Some(pct)
+                            && !finished
+                            && last_emit.is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+                        {
+                            return;
+                        }
+                        last_pct = Some(pct);
+                        last_emit = Some(Instant::now());
                         let m2 = mid.clone();
                         let tk2 = tkey.clone();
                         let tt2 = ttl.clone();
@@ -514,7 +544,7 @@ pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 p.applying = false;
                 match res {
                     Ok(Ok(())) => {
-                        p.pending.clear();
+                        p.clear_pending();
                         p.review_open = false;
                         p.switch_notice = None;
                         p.apply_banner = Some((
@@ -578,7 +608,7 @@ pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 p.applying = false;
                 match res {
                     Ok(Ok(true)) => {
-                        p.pending.clear();
+                        p.clear_pending();
                         p.review_open = false;
                         p.switch_notice = None;
                         p.apply_banner = Some((
@@ -667,7 +697,7 @@ pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 p.applying = false;
                 match res {
                     Ok(Ok((removed, restored))) => {
-                        p.pending.clear();
+                        p.clear_pending();
                         p.review_open = false;
                         p.switch_notice = None;
                         let detail = match (removed, restored) {

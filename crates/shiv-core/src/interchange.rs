@@ -933,13 +933,6 @@ fn import_entry(
             .push((name, "no selected VPK files in the bundle".into()));
         return;
     }
-    let files = match validate_bundle_files(dir, &selected) {
-        Ok(files) => files,
-        Err(why) => {
-            report.skipped.push((name, why));
-            return;
-        }
-    };
     // Local ids are only unique per folder (`local-<seconds>-<n>`), so a
     // re-imported Shiv extension matches only when the sidecar name also matches.
     let shiv_ext = m.extensions.as_ref().and_then(|e| e.get("shiv"));
@@ -960,6 +953,13 @@ fn import_entry(
         report.skipped.push((name, "already installed".into()));
         return;
     }
+    let files = match validate_bundle_files(dir, &selected) {
+        Ok(files) => files,
+        Err(why) => {
+            report.skipped.push((name, why));
+            return;
+        }
+    };
     let preferred_id = known_id.or(mine).filter(|id| {
         !sidecar::is_local(id)
             && !id.is_empty()
@@ -1176,16 +1176,12 @@ fn install_from_bundle(
         hero: m.hero.clone(),
         category: m.category.clone(),
     };
-    let mut sc = install::install_files(files, meta, paths, game_running, permit)?;
-    if let Some(notes) = m
+    let notes = m
         .description
         .as_ref()
         .filter(|d| !d.trim().is_empty())
-        .cloned()
-    {
-        sc.notes = Some(notes);
-        sidecar::write(&paths.addons, &sc)?;
-    }
+        .cloned();
+    let sc = install::install_files_with_notes(files, meta, notes, paths, game_running, permit)?;
     if !m.enabled {
         for vpk_name in &sc.vpks {
             let vpk = addons::InstalledVpk {

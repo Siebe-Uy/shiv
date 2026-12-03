@@ -15,7 +15,7 @@ use crate::icons;
 use crate::installed;
 use crate::performance;
 use crate::settings;
-use crate::theme::{Palette, SystemThemeCtx, kit_for, resolve_palette};
+use crate::theme::{Palette, SystemThemeCtx, resolve_cached};
 use crate::updater::{UpdateStatus, UpdaterState};
 use crate::{
     Screen, State, activity, activity_hooks, browse_hooks, complock, conflict, conflict_hooks,
@@ -79,10 +79,7 @@ fn active_screen_content(
                 sys_theme,
                 stage_width,
                 registries_count: s.settings_ui.saved_sources.len(),
-                cache_counts: (
-                    s.browse.thumb_pixels.len() + s.installed.thumb_pixels.len(),
-                    s.complock.preview_pixels.len(),
-                ),
+                cache_counts: (s.browse.thumb_pixels.len(), s.complock.preview_pixels.len()),
             },
             settings_hooks(),
             overlay_layer,
@@ -166,8 +163,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         os_accent: cx.accent(),
         omarchy: s.omarchy_theme.as_ref(),
     };
-    let p = resolve_palette(s.prefs.theme, s.prefs.mode, &sys_theme);
-    let kit = kit_for(&p);
+    let (p, kit) = resolve_cached(&s.theme_cache, s.prefs.theme, s.prefs.mode, &sys_theme);
 
     let (win_w, _) = cx.window_size();
     let sidebar_w = if s.app_settings.nav_layout == NavLayout::TopBar {

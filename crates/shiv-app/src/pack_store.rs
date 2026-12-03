@@ -18,7 +18,7 @@ pub type PackFetch = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 /// Shared CompLock pack and release state read by UI controllers.
 pub struct PackStore {
-    pack: RwLock<Arc<complock::PackLoad>>,
+    pack: RwLock<Option<Arc<complock::PackLoad>>>,
     latest_release: RwLock<Option<String>>,
     fetch: Option<PackFetch>,
     cache_dir: Option<PathBuf>,
@@ -46,12 +46,12 @@ impl PackStore {
         }
     }
 
-    /// Store using `fetch` and `cache_dir`, seeded immediately with
-    /// [`complock::baked_pack`].
+    /// Store using `fetch` and `cache_dir`; lazily loads [`complock::baked_pack`]
+    /// on first [`PackStore::current`] access unless refreshed first.
     #[must_use]
     pub fn new(fetch: PackFetch, cache_dir: Option<PathBuf>) -> Self {
         Self {
-            pack: RwLock::new(Arc::new(complock::baked_pack())),
+            pack: RwLock::new(None),
             latest_release: RwLock::new(None),
             fetch: Some(fetch),
             cache_dir,
@@ -72,7 +72,7 @@ impl PackStore {
     #[must_use]
     pub fn fixed(pack: complock::PackLoad) -> Self {
         Self {
-            pack: RwLock::new(Arc::new(pack)),
+            pack: RwLock::new(Some(Arc::new(pack))),
             latest_release: RwLock::new(None),
             fetch: None,
             cache_dir: None,
@@ -81,13 +81,20 @@ impl PackStore {
         }
     }
 
-    /// Snapshot of the currently active CompLock pack.
+    /// Snapshot of the currently active CompLock pack, initializing lazily from
+    /// [`complock::baked_pack`] on first demand.
     #[must_use]
     pub fn current(&self) -> Arc<complock::PackLoad> {
-        self.pack
+        if let Some(pack) = self
+            .pack
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+        {
+            return Arc::clone(pack);
+        }
+        let mut guard = self.pack.write().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(guard.get_or_insert_with(complock::baked_pack_arc))
     }
 
     /// Whether a background artifact fetch is currently in flight.
@@ -162,7 +169,7 @@ impl PackStore {
                     *store_done
                         .pack
                         .write()
-                        .unwrap_or_else(PoisonError::into_inner) = Arc::new(load);
+                        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(load));
                     store_done.busy.store(false, Ordering::Release);
                     on_updated();
                 } else {

@@ -18,15 +18,28 @@ pub fn fmt_count_with_suffix(n: u64, suffix: &str) -> String {
     out
 }
 
-fn push_fmt_count(out: &mut String, n: u64) {
-    let digits = n.to_string();
-    out.reserve(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
+fn push_fmt_count(out: &mut String, mut n: u64) {
+    if n == 0 {
+        out.push('0');
+        return;
     }
+    let mut buf = [0u8; 26];
+    let mut pos = buf.len();
+    let mut group = 0u8;
+    while n > 0 {
+        if group == 3 {
+            pos -= 1;
+            buf[pos] = b',';
+            group = 0;
+        }
+        pos -= 1;
+        buf[pos] = b'0' + u8::try_from(n % 10).unwrap_or(0);
+        n /= 10;
+        group += 1;
+    }
+    // SAFETY: `buf[pos..]` contains only ASCII digits and commas.
+    let formatted = unsafe { std::str::from_utf8_unchecked(&buf[pos..]) };
+    out.push_str(formatted);
 }
 
 /// Format `bytes` in decimal megabytes with one fractional digit.

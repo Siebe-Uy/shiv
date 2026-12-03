@@ -4,12 +4,10 @@
 //! box, aspect kept). Generic over [`PixelBuffer`] so frontends write decoded
 //! pixels directly into their native buffer without an extra copy.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use image::imageops::FilterType;
 use shiv_api::ModDto;
 
 /// Display size of a list thumbnail.
@@ -113,13 +111,7 @@ impl PixelBuffer for RgbaImage {
 /// 530 px variant, which is a fraction of the full image's size.
 #[must_use]
 pub fn thumb_url(m: &ModDto) -> Option<String> {
-    let raw = m
-        .thumbnail_url
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| m.images.first().map(String::as_str))
-        .filter(|s| !s.is_empty())?;
-    Some(small_variant(raw))
+    m.effective_thumbnail_url().map(small_variant)
 }
 
 /// The 530 px variant of a `GameBanana` screenshot; other URLs unchanged.
@@ -219,17 +211,7 @@ impl<P: PixelBuffer> Cache<P> {
     /// Fetching over HTTP, decoding to `shape`.
     #[must_use]
     pub fn fetching(max_bytes: usize, shape: Shape) -> Self {
-        static THUMB_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-        // Redirects are followed in `http_get`, which refuses https -> http.
-        let agent = THUMB_AGENT
-            .get_or_init(|| {
-                ureq::Agent::config_builder()
-                    .timeout_global(Some(Duration::from_secs(20)))
-                    .max_redirects(0)
-                    .build()
-                    .into()
-            })
-            .clone();
+        let agent = shiv_api::shared_http_agent();
         Self::with_fetcher(max_bytes, move |url| http_get(&agent, url)).shaped(shape)
     }
 
@@ -312,7 +294,7 @@ impl<P: PixelBuffer> Cache<P> {
         }
         // A panicking decoder (a malformed image) counts as a failed image.
         let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            (self.fetch)(url).and_then(|bytes| decode::<P>(&bytes, self.shape))
+            (self.fetch)(url).and_then(|bytes| decode::<P>(bytes, self.shape))
         }))
         .ok()
         .flatten();
@@ -327,6 +309,33 @@ impl<P: PixelBuffer> Cache<P> {
             inner.failed.insert(url.to_owned());
             None
         }
+    }
+
+    /// Fetch and decode `url` directly without inserting into this cache's map.
+    /// Cached hits are still returned if already present, and failures are remembered.
+    pub fn fetch_uncached(&self, url: &str) -> Option<P> {
+        {
+            let mut inner = self.lock();
+            if let Some(img) = inner.touch(url) {
+                return Some(img);
+            }
+            if inner.failed.contains(url) {
+                return None;
+            }
+        }
+        let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (self.fetch)(url).and_then(|bytes| decode::<P>(bytes, self.shape))
+        }))
+        .ok()
+        .flatten();
+        if decoded.is_none() {
+            let mut inner = self.lock();
+            if inner.failed.len() >= MAX_FAILED {
+                inner.failed.clear();
+            }
+            inner.failed.insert(url.to_owned());
+        }
+        decoded
     }
 }
 
@@ -417,7 +426,13 @@ pub const OBSCURED_H: u32 = DISPLAY_H / 2;
 /// broad colour fields. About 32 KB, a fraction of a millisecond to make.
 #[must_use]
 pub fn obscured<P: PixelBuffer>(img: &P) -> Option<P> {
-    obscure(img, (OBSCURE_W, OBSCURE_H), (OBSCURED_W, OBSCURED_H))
+    obscure_rgba(
+        img.width(),
+        img.height(),
+        img.rgba(),
+        (OBSCURE_W, OBSCURE_H),
+        (OBSCURED_W, OBSCURED_H),
+    )
 }
 
 /// [`obscured`] for an image of any size and aspect (the detail gallery):
@@ -425,15 +440,17 @@ pub fn obscured<P: PixelBuffer>(img: &P) -> Option<P> {
 /// proportion, and the result is a quarter of the original size.
 #[must_use]
 pub fn obscured_any<P: PixelBuffer>(img: &P) -> Option<P> {
-    let long = img.width().max(img.height()).max(1);
-    let cells = |side: u32| (side * OBSCURE_W).div_ceil(long).max(1);
-    let grid = (cells(img.width()), cells(img.height()));
-    let out = ((img.width() / 4).max(1), (img.height() / 4).max(1));
-    obscure(img, grid, out)
+    obscured_rgba_any(img.width(), img.height(), img.rgba())
 }
 
-fn obscure<P: PixelBuffer>(img: &P, grid: (u32, u32), out: (u32, u32)) -> Option<P> {
-    obscure_rgba(img.width(), img.height(), img.rgba(), grid, out)
+/// Zero-copy [`obscured_any`] operating directly on an RGBA8 slice.
+#[must_use]
+pub fn obscured_rgba_any<P: PixelBuffer>(width: u32, height: u32, rgba: &[u8]) -> Option<P> {
+    let long = width.max(height).max(1);
+    let cells = |side: u32| (side * OBSCURE_W).div_ceil(long).max(1);
+    let grid = (cells(width), cells(height));
+    let out = ((width / 4).max(1), (height / 4).max(1));
+    obscure_rgba(width, height, rgba, grid, out)
 }
 
 fn obscure_rgba<P: PixelBuffer>(
@@ -443,15 +460,196 @@ fn obscure_rgba<P: PixelBuffer>(
     grid: (u32, u32),
     out: (u32, u32),
 ) -> Option<P> {
-    let src = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, rgba)?;
-    let small = image::imageops::resize(&src, grid.0, grid.1, FilterType::Triangle);
-    let big = image::imageops::resize(&small, out.0, out.1, FilterType::Triangle);
-    Some(P::from_rgba_vec(out.0, out.1, big.into_raw()))
+    let needed = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
+    if rgba.len() < needed || width == 0 || height == 0 || grid.0 == 0 || grid.1 == 0 {
+        return None;
+    }
+    let small = resize_rgba_region(rgba, width, (0, 0, width, height), grid);
+    let big = resize_rgba_region(&small, grid.0, (0, 0, grid.0, grid.1), out);
+    Some(P::from_rgba_vec(out.0, out.1, big))
 }
 
-/// Decode and size to `shape`.
-fn decode<P: PixelBuffer>(bytes: &[u8], shape: Shape) -> Option<P> {
-    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+struct AxisWeights {
+    starts: Vec<u32>,
+    counts: Vec<u32>,
+    weights: Vec<f32>,
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "pixel coordinate and filter kernel math stay well below 2^24"
+)]
+fn build_triangle_weights(src_len: u32, dst_len: u32) -> AxisWeights {
+    let scale = src_len as f32 / dst_len as f32;
+    let radius = if scale > 1.0 { scale } else { 1.0 };
+    let inv_radius = 1.0 / radius;
+    let max_idx = src_len.saturating_sub(1);
+
+    let mut starts = Vec::with_capacity(dst_len as usize);
+    let mut counts = Vec::with_capacity(dst_len as usize);
+    let est_taps = ((radius * 2.0).ceil() as usize + 2) * dst_len as usize;
+    let mut weights = Vec::with_capacity(est_taps);
+
+    for d in 0..dst_len {
+        let center = (d as f32 + 0.5) * scale - 0.5;
+        let left = ((center - radius).floor().max(0.0) as u32).min(max_idx);
+        let right = ((center + radius).ceil().min(max_idx as f32).max(0.0) as u32).min(max_idx);
+        let tap_start = weights.len();
+        let mut sum = 0.0f32;
+        for s in left..=right {
+            let dist = (s as f32 - center).abs() * inv_radius;
+            let w = (1.0 - dist).max(0.0);
+            weights.push(w);
+            sum += w;
+        }
+        if sum > 0.0 {
+            let inv_sum = 1.0 / sum;
+            for w in &mut weights[tap_start..] {
+                *w *= inv_sum;
+            }
+        }
+        starts.push(left);
+        counts.push(right - left + 1);
+    }
+    AxisWeights {
+        starts,
+        counts,
+        weights,
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped 0..=255 channel values safely convert to u8"
+)]
+fn resize_rgba_region(
+    src: &[u8],
+    src_stride_px: u32,
+    crop: (u32, u32, u32, u32),
+    dst: (u32, u32),
+) -> Vec<u8> {
+    let (crop_x, crop_y, crop_w, crop_h) = crop;
+    let (dst_w, dst_h) = dst;
+    let out_width = dst_w as usize;
+    let out_height = dst_h as usize;
+    let stride_bytes = src_stride_px as usize * 4;
+    let crop_x_bytes = crop_x as usize * 4;
+
+    let hx = build_triangle_weights(crop_w, dst_w);
+    let vy = build_triangle_weights(crop_h, dst_h);
+
+    let mut row_cache: VecDeque<(u32, Vec<[f32; 4]>)> = VecDeque::new();
+    let mut recycled: Vec<Vec<[f32; 4]>> = Vec::new();
+    let mut acc = vec![[0.0f32; 4]; out_width];
+    let mut out = Vec::with_capacity(out_width * out_height * 4);
+
+    let mut v_offset = 0usize;
+    for dy in 0..out_height {
+        let y_start = vy.starts[dy];
+        let y_count = vy.counts[dy];
+        let y_end = y_start + y_count;
+        let v_weights = &vy.weights[v_offset..v_offset + y_count as usize];
+        v_offset += y_count as usize;
+
+        while let Some((cached_y, _)) = row_cache.front() {
+            if *cached_y < y_start {
+                if let Some((_, buf)) = row_cache.pop_front() {
+                    recycled.push(buf);
+                }
+            } else {
+                break;
+            }
+        }
+
+        let next_needed = row_cache.back().map_or(y_start, |(last_y, _)| last_y + 1);
+        for sy in next_needed..y_end {
+            let mut hbuf = recycled
+                .pop()
+                .unwrap_or_else(|| vec![[0.0f32; 4]; out_width]);
+            let row_base = (crop_y as usize + sy as usize) * stride_bytes + crop_x_bytes;
+            let src_row = &src[row_base..row_base + crop_w as usize * 4];
+            let mut h_offset = 0usize;
+            for dx in 0..out_width {
+                let xs = hx.starts[dx] as usize;
+                let xc = hx.counts[dx] as usize;
+                let ws = &hx.weights[h_offset..h_offset + xc];
+                h_offset += xc;
+                let mut sum = [0.0f32; 4];
+                for (i, &w) in ws.iter().enumerate() {
+                    let p = (xs + i) * 4;
+                    sum[0] += f32::from(src_row[p]) * w;
+                    sum[1] += f32::from(src_row[p + 1]) * w;
+                    sum[2] += f32::from(src_row[p + 2]) * w;
+                    sum[3] += f32::from(src_row[p + 3]) * w;
+                }
+                hbuf[dx] = sum;
+            }
+            row_cache.push_back((sy, hbuf));
+        }
+
+        acc.fill([0.0f32; 4]);
+        let base_cached_y = row_cache.front().map_or(y_start, |(y, _)| *y);
+        for (i, &vw) in v_weights.iter().enumerate() {
+            let sy = y_start + u32::try_from(i).unwrap_or(0);
+            let cache_idx = (sy - base_cached_y) as usize;
+            let hrow = &row_cache[cache_idx].1;
+            for dx in 0..out_width {
+                acc[dx][0] += hrow[dx][0] * vw;
+                acc[dx][1] += hrow[dx][1] * vw;
+                acc[dx][2] += hrow[dx][2] * vw;
+                acc[dx][3] += hrow[dx][3] * vw;
+            }
+        }
+        for px in &acc {
+            out.push((px[0] + 0.5).clamp(0.0, 255.0) as u8);
+            out.push((px[1] + 0.5).clamp(0.0, 255.0) as u8);
+            out.push((px[2] + 0.5).clamp(0.0, 255.0) as u8);
+            out.push((px[3] + 0.5).clamp(0.0, 255.0) as u8);
+        }
+    }
+    out
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "image dimensions <= MAX_DIMENSION fit comfortably in f64/u32"
+)]
+fn fit_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let wratio = f64::from(max_w) / f64::from(src_w);
+    let hratio = f64::from(max_h) / f64::from(src_h);
+    let ratio = wratio.min(hratio);
+    let dst_w = ((f64::from(src_w) * ratio).round() as u32).clamp(1, max_w);
+    let dst_h = ((f64::from(src_h) * ratio).round() as u32).clamp(1, max_h);
+    (dst_w, dst_h)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "crop dimensions bounded by MAX_DIMENSION fit in u32"
+)]
+fn fill_crop_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (u32, u32, u32, u32) {
+    if u64::from(src_w) * u64::from(dst_h) > u64::from(dst_w) * u64::from(src_h) {
+        let crop_w = ((u64::from(src_h) * u64::from(dst_w)) / u64::from(dst_h)).max(1) as u32;
+        let crop_x = (src_w - crop_w) / 2;
+        (crop_x, 0, crop_w, src_h)
+    } else {
+        let crop_h = ((u64::from(src_w) * u64::from(dst_h)) / u64::from(dst_w)).max(1) as u32;
+        let crop_y = (src_h - crop_h) / 2;
+        (0, crop_y, src_w, crop_h)
+    }
+}
+
+/// Decode and size to `shape`, dropping raw compressed bytes before resampling.
+fn decode<P: PixelBuffer>(bytes: Vec<u8>, shape: Shape) -> Option<P> {
+    let mut reader = image::ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
@@ -460,16 +658,30 @@ fn decode<P: PixelBuffer>(bytes: &[u8], shape: Shape) -> Option<P> {
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
     reader.limits(limits);
     let img = reader.decode().ok()?;
-    let rgba = match shape {
-        Shape::Fill(w, h) => img.resize_to_fill(w, h, FilterType::Triangle),
-        Shape::Fit(w, h) if img.width() > w || img.height() > h => {
-            img.resize(w, h, FilterType::Triangle)
-        }
-        Shape::Fit(..) => img,
+    drop(bytes);
+
+    let rgba = img.into_rgba8();
+    let (src_w, src_h) = rgba.dimensions();
+    if src_w == 0 || src_h == 0 {
+        return None;
     }
-    .into_rgba8();
-    let (width, height) = rgba.dimensions();
-    Some(P::from_rgba_vec(width, height, rgba.into_raw()))
+    let raw = rgba.into_raw();
+    match shape {
+        Shape::Fill(dst_w, dst_h) if dst_w > 0 && dst_h > 0 => {
+            if src_w == dst_w && src_h == dst_h {
+                return Some(P::from_rgba_vec(dst_w, dst_h, raw));
+            }
+            let crop = fill_crop_rect(src_w, src_h, dst_w, dst_h);
+            let out = resize_rgba_region(&raw, src_w, crop, (dst_w, dst_h));
+            Some(P::from_rgba_vec(dst_w, dst_h, out))
+        }
+        Shape::Fit(max_w, max_h) if max_w > 0 && max_h > 0 && (src_w > max_w || src_h > max_h) => {
+            let dst = fit_dimensions(src_w, src_h, max_w, max_h);
+            let out = resize_rgba_region(&raw, src_w, (0, 0, src_w, src_h), dst);
+            Some(P::from_rgba_vec(dst.0, dst.1, out))
+        }
+        Shape::Fill(..) | Shape::Fit(..) => Some(P::from_rgba_vec(src_w, src_h, raw)),
+    }
 }
 
 #[cfg(test)]

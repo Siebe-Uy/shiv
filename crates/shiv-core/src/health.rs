@@ -92,8 +92,9 @@ fn name_of(path: &Path) -> String {
 }
 
 fn is_partial(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    PARTIAL_SUFFIXES.iter().any(|s| lower.ends_with(s))
+    PARTIAL_SUFFIXES
+        .iter()
+        .any(|s| name.len() >= s.len() && name[name.len() - s.len()..].eq_ignore_ascii_case(s))
 }
 
 fn check_addons(addons_dir: &Path, findings: &mut Vec<Finding>) {
@@ -408,17 +409,9 @@ fn gameinfo_state_detail(kind: FindingKind) -> &'static str {
     }
 }
 
-/// True when `GameInfo/FileSystem/SearchPaths` holds a `Game` (or `Game+...`)
-/// entry for `citadel/addons` that applies to the Windows client.
-pub(crate) fn mounts_addons(text: &str) -> Result<bool, kv_parser::KvError> {
-    // Source 2 reads backslashes literally in gameinfo.gi.
-    let doc = SourceDocument::parse(
-        text,
-        ParseOptions {
-            allow_escape_sequences: false,
-            ..ParseOptions::default()
-        },
-    )?;
+/// True when `doc` already holds a `Game` (or `Game+...`) `citadel/addons`
+/// search path that applies to the Windows client.
+pub(crate) fn mounts_addons_in(doc: &SourceDocument) -> Result<bool, kv_parser::KvError> {
     for site in &doc.sites {
         let [root, fs_key, sp, role] = site.path.as_slice() else {
             continue;
@@ -440,6 +433,20 @@ pub(crate) fn mounts_addons(text: &str) -> Result<bool, kv_parser::KvError> {
         }
     }
     Ok(false)
+}
+
+/// True when `GameInfo/FileSystem/SearchPaths` holds a `Game` (or `Game+...`)
+/// entry for `citadel/addons` that applies to the Windows client.
+pub(crate) fn mounts_addons(text: &str) -> Result<bool, kv_parser::KvError> {
+    // Source 2 reads backslashes literally in gameinfo.gi.
+    let doc = SourceDocument::parse(
+        text,
+        ParseOptions {
+            allow_escape_sequences: false,
+            ..ParseOptions::default()
+        },
+    )?;
+    mounts_addons_in(&doc)
 }
 
 #[cfg(test)]

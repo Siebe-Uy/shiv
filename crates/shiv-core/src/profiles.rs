@@ -300,7 +300,10 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
         let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if is_safe_id(&id) && entry.path().is_dir() && !index.profiles.iter().any(|p| p.id == id) {
+        let is_dir = entry
+            .file_type()
+            .is_ok_and(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()));
+        if is_safe_id(&id) && is_dir && !index.profiles.iter().any(|p| p.id == id) {
             index.profiles.push(Profile {
                 name: id.clone(),
                 id,
@@ -408,14 +411,22 @@ pub fn create(paths: &GamePaths, name: &str) -> Result<Profile, ProfileError> {
     check_free(&profiles, &name, None)?;
     let id = unique_id(paths, &name);
     fs::create_dir_all(folder(paths, &id))?;
-    add(paths, Profile { id, name })
+    append_profile(paths, profiles.profiles, Profile { id, name })
+}
+
+fn append_profile(
+    paths: &GamePaths,
+    mut list: Vec<Profile>,
+    profile: Profile,
+) -> Result<Profile, ProfileError> {
+    list.push(profile.clone());
+    write_index(paths, &Index { profiles: list })?;
+    Ok(profile)
 }
 
 fn add(paths: &GamePaths, profile: Profile) -> Result<Profile, ProfileError> {
-    let mut index = read_index(paths);
-    index.profiles.push(profile.clone());
-    write_index(paths, &index)?;
-    Ok(profile)
+    let index = read_index(paths);
+    append_profile(paths, index.profiles, profile)
 }
 
 /// A new profile holding a copy of `id`'s mods. Files are copied (on
@@ -437,7 +448,7 @@ pub fn duplicate(paths: &GamePaths, id: &str, name: &str) -> Result<Profile, Pro
         let _ = fs::remove_dir_all(&dest);
         return Err(e.into());
     }
-    add(paths, Profile { id: new_id, name })
+    append_profile(paths, profiles.profiles, Profile { id: new_id, name })
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {

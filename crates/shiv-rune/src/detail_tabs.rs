@@ -1,5 +1,6 @@
 //! Lazy-loaded Mod Detail tabs: Description, Files, Changelog, Comments, and VPK Pak contents.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,9 +15,9 @@ use shiv_api::{
 use shiv_app::describe::{to_plain_text, to_plain_text_limited};
 use shiv_app::format::{fmt_count, fmt_size};
 use shiv_app::game_locator::locate_game;
-use shiv_app::runtime::spawn_worker;
+use shiv_app::runtime::{release_freed_memory, spawn_worker};
 use shiv_core::registry::AddedSource;
-use shiv_core::vpk_inspect::{self, VpkFileEntry, VpkPakContents};
+use shiv_core::vpk_inspect::{self, VpkPakContents};
 
 use crate::i18n;
 use crate::icons;
@@ -63,6 +64,36 @@ pub(crate) enum TabStatus {
     Failed(String),
 }
 
+enum CachedPakRow {
+    Dir {
+        folder_key: String,
+        dir_label: String,
+        collapsed: bool,
+    },
+    File {
+        name: String,
+        size: String,
+    },
+}
+
+struct CachedPakGroup {
+    pak_name: String,
+    enabled: bool,
+    summary: String,
+    error: Option<String>,
+    rows: Vec<CachedPakRow>,
+}
+
+#[derive(Default)]
+struct PakRowsCache {
+    generation: u64,
+    pak_version: u64,
+    query: String,
+    groups: Vec<CachedPakGroup>,
+    total_files: usize,
+    total_bytes: u64,
+}
+
 /// Complete lazy tab state for the open Mod Detail page.
 pub(crate) struct DetailTabsState {
     pub(crate) generation: u64,
@@ -84,6 +115,8 @@ pub(crate) struct DetailTabsState {
     pub(crate) paks: Vec<VpkPakContents>,
     pub(crate) pak_collapsed: BTreeSet<String>,
     pub(crate) pak_filter: TextEdit,
+    pak_version: u64,
+    pak_rows_cache: RefCell<PakRowsCache>,
     gb_client: Arc<GameBananaClient>,
 }
 
@@ -109,6 +142,8 @@ impl DetailTabsState {
             paks: Vec::new(),
             pak_collapsed: BTreeSet::new(),
             pak_filter: TextEdit::new(""),
+            pak_version: 0,
+            pak_rows_cache: RefCell::new(PakRowsCache::default()),
             gb_client: Arc::new(GameBananaClient::default()),
         }
     }
@@ -139,18 +174,38 @@ impl DetailTabsState {
         self.paks.clear();
         self.pak_collapsed.clear();
         self.pak_filter.text.clear();
+        self.pak_version = self.pak_version.wrapping_add(1);
     }
 
     pub(crate) fn close(&mut self) {
+        let had_heavy = !self.files.is_empty()
+            || !self.changes.is_empty()
+            || !self.comments.is_empty()
+            || !self.paks.is_empty()
+            || !self.pak_collapsed.is_empty();
         self.generation = self.generation.wrapping_add(1);
         self.target = None;
         self.description_plain = None;
         self.files.clear();
+        self.files.shrink_to_fit();
         self.changes.clear();
+        self.changes.shrink_to_fit();
         self.comments.clear();
+        self.comments.shrink_to_fit();
         self.paks.clear();
-        self.pak_collapsed.clear();
+        self.paks.shrink_to_fit();
+        self.pak_collapsed = BTreeSet::new();
         self.pak_filter.text.clear();
+        self.pak_version = self.pak_version.wrapping_add(1);
+        {
+            let mut cache = self.pak_rows_cache.borrow_mut();
+            cache.groups.clear();
+            cache.groups.shrink_to_fit();
+            cache.query.clear();
+        }
+        if had_heavy {
+            release_freed_memory();
+        }
     }
 
     pub(crate) fn has_files(&self) -> bool {
@@ -176,6 +231,80 @@ impl DetailTabsState {
         if !self.pak_collapsed.remove(key) {
             self.pak_collapsed.insert(key.to_owned());
         }
+        self.pak_version = self.pak_version.wrapping_add(1);
+    }
+
+    fn ensure_pak_rows(&self, query: &str) {
+        let mut cache = self.pak_rows_cache.borrow_mut();
+        if cache.generation == self.generation
+            && cache.pak_version == self.pak_version
+            && cache.query == query
+        {
+            return;
+        }
+        let mut total_files = 0usize;
+        let mut total_bytes = 0u64;
+        let mut groups = Vec::with_capacity(self.paks.len());
+        for pak in &self.paks {
+            total_files += pak.entries.len();
+            total_bytes += pak.total_size;
+            let summary = format!(
+                "{} files  \u{b7}  {}",
+                pak.entries.len(),
+                fmt_size(Some(pak.total_size))
+            );
+            let mut rows = Vec::new();
+            if pak.error.is_none() {
+                let mut current_dir: Option<&str> = None;
+                let mut count = 0usize;
+                for entry in &pak.entries {
+                    if !query.is_empty() && !entry.full_path.to_ascii_lowercase().contains(query) {
+                        continue;
+                    }
+                    let mut folder_collapsed = false;
+                    if query.is_empty() {
+                        let folder_key = format!("{}/{}", pak.pak_name, entry.dir);
+                        folder_collapsed = self.pak_collapsed.contains(&folder_key);
+                        if current_dir != Some(entry.dir.as_str()) {
+                            current_dir = Some(entry.dir.as_str());
+                            let dir_label = if entry.dir.is_empty() {
+                                "/".to_owned()
+                            } else {
+                                entry.dir.clone()
+                            };
+                            rows.push(CachedPakRow::Dir {
+                                folder_key,
+                                dir_label,
+                                collapsed: folder_collapsed,
+                            });
+                        }
+                    }
+                    if !folder_collapsed {
+                        rows.push(CachedPakRow::File {
+                            name: entry.name.clone(),
+                            size: fmt_size(Some(entry.size)),
+                        });
+                    }
+                    count += 1;
+                    if count >= 350 {
+                        break;
+                    }
+                }
+            }
+            groups.push(CachedPakGroup {
+                pak_name: pak.pak_name.clone(),
+                enabled: pak.enabled,
+                summary,
+                error: pak.error.clone(),
+                rows,
+            });
+        }
+        cache.generation = self.generation;
+        cache.pak_version = self.pak_version;
+        query.clone_into(&mut cache.query);
+        cache.groups = groups;
+        cache.total_files = total_files;
+        cache.total_bytes = total_bytes;
     }
 }
 
@@ -403,6 +532,7 @@ fn fetch_paks_tab<S: 'static>(
                 match res {
                     Ok(Ok(paks)) => {
                         t.paks = paks;
+                        t.pak_version = t.pak_version.wrapping_add(1);
                         t.pak_status = TabStatus::Ready;
                     }
                     Ok(Err(err)) | Err(err) => t.pak_status = TabStatus::Failed(err),
@@ -785,9 +915,7 @@ fn comments_body<S: 'static>(
 }
 
 fn pak_group_rows<S: 'static>(
-    pak: &VpkPakContents,
-    tabs: &DetailTabsState,
-    query: &str,
+    group: &CachedPakGroup,
     p: &Palette,
     write_tabs: fn(&mut S) -> &mut DetailTabsState,
 ) -> Vec<El> {
@@ -799,94 +927,80 @@ fn pak_group_rows<S: 'static>(
         .radius(radius::SM)
         .fill(p.surface_raised)
         .border(1.0, p.border_strong)
-        .child(text(pak.pak_name.clone()).font(MICRO_MONO).color(p.accent))
+        .child(
+            text(group.pak_name.clone())
+                .font(MICRO_MONO)
+                .color(p.accent),
+        )
         .child(ui_kit::pill(
-            if pak.enabled { "Enabled" } else { "Disabled" },
-            if pak.enabled { p.ok_soft } else { p.pill },
+            if group.enabled { "Enabled" } else { "Disabled" },
+            if group.enabled { p.ok_soft } else { p.pill },
             p.border,
-            if pak.enabled { p.ok } else { p.text_muted },
+            if group.enabled { p.ok } else { p.text_muted },
         ))
         .child(spacer())
         .child(
-            text(format!(
-                "{} files  \u{b7}  {}",
-                pak.entries.len(),
-                fmt_size(Some(pak.total_size))
-            ))
-            .font(MICRO_MONO)
-            .color(p.text_muted),
+            text(group.summary.clone())
+                .font(MICRO_MONO)
+                .color(p.text_muted),
         );
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(group.rows.len() + 2);
     out.push(header);
-    if let Some(err) = pak.error.as_deref() {
+    if let Some(err) = group.error.as_deref() {
         out.push(text(err.to_owned()).font(type_::LABEL).color(p.danger));
         return out;
     }
-    let filtered: Vec<&VpkFileEntry> = pak
-        .entries
-        .iter()
-        .filter(|e| query.is_empty() || e.full_path.to_ascii_lowercase().contains(query))
-        .collect();
-    let mut current_dir: Option<&str> = None;
-    for entry in filtered.into_iter().take(350) {
-        if query.is_empty() && current_dir != Some(entry.dir.as_str()) {
-            current_dir = Some(entry.dir.as_str());
-            let folder_key = format!("{}/{}", pak.pak_name, entry.dir);
-            let is_collapsed = tabs.pak_collapsed.contains(&folder_key);
-            let fk = folder_key.clone();
-            let dir_label = if entry.dir.is_empty() {
-                "/"
-            } else {
-                &entry.dir
-            };
-            out.push(
-                row()
-                    .key(format!("pdir-{folder_key}"))
-                    .w_full()
-                    .px(8.0)
-                    .py(4.0)
-                    .gap(6.0)
-                    .center_y()
-                    .cursor(Cursor::Pointer)
-                    .hover_fill(p.pill)
-                    .radius(4.0)
-                    .child(icon(&icons::FOLDER, 12.0).color(p.accent))
-                    .child(text(dir_label.to_owned()).font(MICRO_MONO).color(p.text))
-                    .child(spacer())
-                    .child(
-                        text(if is_collapsed { "Collapsed" } else { "Open" })
-                            .font(type_::LABEL)
-                            .color(p.text_subtle),
-                    )
-                    .on_press(move |s: &mut S| write_tabs(s).toggle_pak_folder(&fk)),
-            );
+    for row_item in &group.rows {
+        match row_item {
+            CachedPakRow::Dir {
+                folder_key,
+                dir_label,
+                collapsed,
+            } => {
+                let fk = folder_key.clone();
+                out.push(
+                    row()
+                        .key(format!("pdir-{folder_key}"))
+                        .w_full()
+                        .px(8.0)
+                        .py(4.0)
+                        .gap(6.0)
+                        .center_y()
+                        .cursor(Cursor::Pointer)
+                        .hover_fill(p.pill)
+                        .radius(4.0)
+                        .child(icon(&icons::FOLDER, 12.0).color(p.accent))
+                        .child(text(dir_label.clone()).font(MICRO_MONO).color(p.text))
+                        .child(spacer())
+                        .child(
+                            text(if *collapsed { "Collapsed" } else { "Open" })
+                                .font(type_::LABEL)
+                                .color(p.text_subtle),
+                        )
+                        .on_press(move |s: &mut S| write_tabs(s).toggle_pak_folder(&fk)),
+                );
+            }
+            CachedPakRow::File { name, size } => {
+                out.push(
+                    row()
+                        .w_full()
+                        .px(16.0)
+                        .py(2.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            text(name.clone())
+                                .font(type_::LABEL.mono())
+                                .color(p.text_muted)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .shrink()
+                                .truncate(),
+                        )
+                        .child(text(size.clone()).font(MICRO_MONO).color(p.text_subtle)),
+                );
+            }
         }
-        let folder_key = format!("{}/{}", pak.pak_name, entry.dir);
-        if query.is_empty() && tabs.pak_collapsed.contains(&folder_key) {
-            continue;
-        }
-        out.push(
-            row()
-                .w_full()
-                .px(16.0)
-                .py(2.0)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(entry.name.clone())
-                        .font(type_::LABEL.mono())
-                        .color(p.text_muted)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .shrink()
-                        .truncate(),
-                )
-                .child(
-                    text(fmt_size(Some(entry.size)))
-                        .font(MICRO_MONO)
-                        .color(p.text_subtle),
-                ),
-        );
     }
     out
 }
@@ -910,9 +1024,11 @@ fn pak_contents_body<S: 'static>(
     }
 
     let query = tabs.pak_filter.text.trim().to_ascii_lowercase();
-    let total_paks = tabs.paks.len();
-    let total_files: usize = tabs.paks.iter().map(|pk| pk.entries.len()).sum();
-    let total_bytes: u64 = tabs.paks.iter().map(|pk| pk.total_size).sum();
+    tabs.ensure_pak_rows(&query);
+    let cache = tabs.pak_rows_cache.borrow();
+    let total_paks = cache.groups.len();
+    let total_files = cache.total_files;
+    let total_bytes = cache.total_bytes;
 
     let filter_box = ui_kit::InputSpec::new(
         "pak-filter-input",
@@ -927,9 +1043,10 @@ fn pak_contents_body<S: 'static>(
     .build(p, kit);
 
     let mut list = col().w_full().gap(8.0).pr(14.0);
-    for pak in &tabs.paks {
-        list = list.children(pak_group_rows(pak, tabs, &query, p, write_tabs));
+    for group in &cache.groups {
+        list = list.children(pak_group_rows(group, p, write_tabs));
     }
+    drop(cache);
 
     let _ = read_tabs;
     col()

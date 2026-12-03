@@ -3,7 +3,9 @@
 mod view;
 mod worker;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,6 +21,35 @@ use crate::ui_kit::Tone;
 
 pub(super) const API_BASE: &str = "https://api.deadlockmods.app/api";
 pub(super) const SHOWCASE_CATALOG_JSON: &[u8] = br#"{"schemaVersion":1,"version":"6860","generatedAt":"2026-11-27T00:00:00Z","categories":[{"id":"render","label":"Rendering","weight":1}],"convars":[{"name":"r_aspectratio","kind":"float","default":"0","min":0.0,"max":2.6,"step":0.05,"category":"render","help":"Field of view aspect scale."},{"name":"r_shadows","kind":"bool","default":"1","category":"render","help":"Enable dynamic scene shadows."},{"name":"cl_disable_ragdolls","kind":"bool","default":"false","category":"render","help":"Disable ragdoll simulation."}],"stock":[],"community":[],"presets":[{"id":"sweaty-sample","name":"Sweaty","author":"Shiv","tier":"sweaty","blurb":"Sample sweaty preset","recommended":true,"source":{"kind":"bundled"},"entries":[{"path":["ConVars","r_shadows"],"value":"0"},{"path":["ConVars","cl_disable_ragdolls"],"value":"true"}]}],"rules":{"excludedSections":[],"guardedSections":[],"denied":[]}}"#;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CachedPending {
+    Unchanged,
+    Commented,
+    Value,
+}
+
+impl CachedPending {
+    pub(super) const fn is_pending(self) -> bool {
+        !matches!(self, Self::Unchanged)
+    }
+}
+
+pub(super) struct CachedConvarRow {
+    pub(super) name: String,
+    pub(super) help: Option<String>,
+    pub(super) current: Option<String>,
+    pub(super) pending_kind: CachedPending,
+    pub(super) pending_value: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct ConvarListCache {
+    pub(super) data_version: u64,
+    pub(super) query: String,
+    pub(super) rows: Vec<CachedConvarRow>,
+    pub(super) build_seq: u64,
+}
 
 /// Metadata about an installed CompLock pak on disk.
 #[derive(Clone, Debug)]
@@ -59,6 +90,11 @@ pub(crate) struct PerfState {
     pub(crate) review_open: bool,
     pub(crate) applying: bool,
     pub(crate) apply_banner: Option<(Tone, String, Option<String>)>,
+    current_map: HashMap<String, Option<String>>,
+    pending_map: HashMap<String, Option<String>>,
+    data_version: u64,
+    selection_version: u64,
+    pub(super) list_cache: RefCell<ConvarListCache>,
 }
 
 impl PerfState {
@@ -84,6 +120,11 @@ impl PerfState {
             review_open: false,
             applying: false,
             apply_banner: None,
+            current_map: HashMap::new(),
+            pending_map: HashMap::new(),
+            data_version: 0,
+            selection_version: 0,
+            list_cache: RefCell::new(ConvarListCache::default()),
         }
     }
 
@@ -92,51 +133,96 @@ impl PerfState {
     }
 
     pub(crate) fn drop_heavy_caches(&mut self) {
+        let mut cache = self.list_cache.borrow_mut();
+        cache.rows.clear();
+        cache.rows.shrink_to_fit();
+        cache.query.clear();
+        drop(cache);
         if self.catalog.is_some() {
             self.catalog = None;
+            self.data_version = self.data_version.wrapping_add(1);
             release_freed_memory();
         }
     }
 
+    fn rebuild_current_map(&mut self) {
+        self.current_map.clear();
+        self.current_map.reserve(self.current_entries.len());
+        for entry in &self.current_entries {
+            if entry.path.len() == 2 && entry.path[0].eq_ignore_ascii_case("ConVars") {
+                self.current_map
+                    .insert(entry.path[1].clone(), entry.value.clone());
+            }
+        }
+        self.data_version = self.data_version.wrapping_add(1);
+    }
+
+    pub(crate) fn set_current_entries(&mut self, entries: Vec<ConfigEntry>) {
+        self.current_entries = entries;
+        self.rebuild_current_map();
+    }
+
+    pub(crate) fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.pending_map.clear();
+        self.data_version = self.data_version.wrapping_add(1);
+    }
+
+    pub(crate) fn set_catalog(&mut self, cat: Option<Catalog>) {
+        self.catalog = cat;
+        self.data_version = self.data_version.wrapping_add(1);
+    }
+
     pub(crate) fn stage_entry(&mut self, path: Vec<String>, value: Option<String>) {
         self.apply_banner = None;
-        let current = self
-            .current_entries
-            .iter()
-            .find(|e| e.path == path)
-            .and_then(|e| e.value.as_ref());
+        let current = if path.len() == 2 && path[0].eq_ignore_ascii_case("ConVars") {
+            self.current_map.get(&path[1]).and_then(Option::as_ref)
+        } else {
+            self.current_entries
+                .iter()
+                .find(|e| e.path == path)
+                .and_then(|e| e.value.as_ref())
+        };
         let matches_disk = match (&current, &value) {
             (Some(a), Some(b)) => values_equal(a, b),
             _ => false,
         };
         self.pending.retain(|e| e.path != path);
-        if !matches_disk {
+        let is_convar = path.len() == 2 && path[0].eq_ignore_ascii_case("ConVars");
+        if matches_disk {
+            if is_convar {
+                self.pending_map.remove(&path[1]);
+            }
+        } else {
+            if is_convar {
+                self.pending_map.insert(path[1].clone(), value.clone());
+            }
             self.pending.push(ConfigEntry { path, value });
         }
+        self.data_version = self.data_version.wrapping_add(1);
     }
 
     pub(crate) fn revert_path(&mut self, path: &[String]) {
         self.pending.retain(|e| e.path != path);
+        if path.len() == 2 && path[0].eq_ignore_ascii_case("ConVars") {
+            self.pending_map.remove(&path[1]);
+        }
+        self.data_version = self.data_version.wrapping_add(1);
     }
 
     pub(crate) fn discard_all(&mut self) {
-        self.pending.clear();
+        self.clear_pending();
         self.review_open = false;
     }
 
     pub(crate) fn stage_complock_profile(&mut self, pack: &PackLoad, fov: &str) {
-        let mut seen = BTreeSet::new();
-        for mut e in complock::entries() {
-            if let Some(name) = e.path.last()
-                && name == "r_aspectratio"
-                && !fov.is_empty()
-            {
-                e.value = Some(fov.to_owned());
+        for e in pack.entries_slice() {
+            let mut value = e.value.clone();
+            if e.path.last().is_some_and(|name| name == "r_aspectratio") && !fov.is_empty() {
+                value = Some(fov.to_owned());
             }
-            seen.insert(e.path.clone());
-            self.stage_entry(e.path, e.value);
+            self.stage_entry(e.path.clone(), value);
         }
-        let _ = pack;
         self.apply_banner = if self.pending.is_empty() {
             Some((
                 Tone::Ok,
@@ -186,25 +272,100 @@ impl PerfState {
     }
 
     #[allow(clippy::option_option)]
-    pub(crate) fn effective_value(&self, path: &[String]) -> Option<Option<&str>> {
-        if let Some(p) = self.pending.iter().find(|e| e.path == path) {
-            return Some(p.value.as_deref());
-        }
-        self.current_entries
-            .iter()
-            .find(|e| e.path == path)
-            .map(|e| e.value.as_deref())
+    pub(super) fn convar_state(&self, name: &str) -> (Option<&str>, Option<Option<&str>>) {
+        let current = self.current_map.get(name).and_then(Option::as_deref);
+        let pending = self.pending_map.get(name).map(Option::as_deref);
+        (current, pending)
     }
 
     pub(crate) fn select_convar(&mut self, name: String) {
-        let path = vec!["ConVars".to_owned(), name.clone()];
-        let val = self
-            .effective_value(&path)
-            .flatten()
-            .unwrap_or("")
-            .to_owned();
+        let (cur, pend) = self.convar_state(&name);
+        let val = pend.flatten().or(cur).unwrap_or("").to_owned();
         self.selected_convar = Some(name);
         self.editor_value_input.text = val;
+        self.selection_version = self.selection_version.wrapping_add(1);
+    }
+
+    pub(super) fn prepare_convar_rows(&self) -> (usize, u64) {
+        let q = self.search.text.trim().to_ascii_lowercase();
+        let mut cache = self.list_cache.borrow_mut();
+        if cache.data_version != self.data_version || cache.query != q {
+            let mut scored: Vec<(u8, CachedConvarRow)> = Vec::new();
+            let mut known_names = std::collections::HashSet::new();
+            if let Some(cat) = &self.catalog {
+                scored.reserve(cat.convars().len());
+                for meta in cat.convars() {
+                    known_names.insert(meta.name.as_str());
+                    if let Some(score) = match_convar_score(&q, &meta.name, meta.help_text()) {
+                        let (cur, pend) = self.convar_state(&meta.name);
+                        let (pending_kind, pending_value) = match pend {
+                            None => (CachedPending::Unchanged, None),
+                            Some(Some(v)) => (CachedPending::Value, Some(v.to_owned())),
+                            Some(None) => (CachedPending::Commented, None),
+                        };
+                        scored.push((
+                            score,
+                            CachedConvarRow {
+                                name: meta.name.clone(),
+                                help: meta.help_text().map(ToOwned::to_owned),
+                                current: cur.map(ToOwned::to_owned),
+                                pending_kind,
+                                pending_value,
+                            },
+                        ));
+                    }
+                }
+            }
+            for cur in &self.current_entries {
+                if cur.path.len() == 2
+                    && cur.path[0].eq_ignore_ascii_case("ConVars")
+                    && !known_names.contains(cur.path[1].as_str())
+                    && let Some(score) = match_convar_score(&q, &cur.path[1], None)
+                {
+                    let name = &cur.path[1];
+                    let pend = self.pending_map.get(name).map(Option::as_deref);
+                    let (pending_kind, pending_value) = match pend {
+                        None => (CachedPending::Unchanged, None),
+                        Some(Some(v)) => (CachedPending::Value, Some(v.to_owned())),
+                        Some(None) => (CachedPending::Commented, None),
+                    };
+                    scored.push((
+                        score,
+                        CachedConvarRow {
+                            name: name.clone(),
+                            help: None,
+                            current: cur.value.clone(),
+                            pending_kind,
+                            pending_value,
+                        },
+                    ));
+                }
+            }
+            scored.sort_by(|(sa, a), (sb, b)| {
+                if q.is_empty() {
+                    let a_active = a.pending_kind.is_pending() || a.current.is_some();
+                    let b_active = b.pending_kind.is_pending() || b.current.is_some();
+                    b_active.cmp(&a_active).then_with(|| a.name.cmp(&b.name))
+                } else {
+                    sb.cmp(sa).then_with(|| a.name.cmp(&b.name))
+                }
+            });
+            cache.rows = scored.into_iter().map(|(_, r)| r).collect();
+            cache.data_version = self.data_version;
+            cache.query = q;
+            cache.build_seq = cache.build_seq.wrapping_add(1);
+        }
+        (cache.rows.len(), cache.build_seq ^ self.selection_version)
+    }
+
+    pub(super) fn convar_row_key(&self, idx: usize) -> Cow<'_, str> {
+        self.list_cache
+            .borrow()
+            .rows
+            .get(idx)
+            .map_or(Cow::Borrowed("cv-missing"), |r| {
+                Cow::Owned(format!("cv-{}", r.name))
+            })
     }
 
     pub(crate) fn cancel_pack(&mut self, pack_id: &str) {
@@ -236,22 +397,41 @@ impl PerfState {
                 value: Some("true".into()),
             },
         ];
-        self.pending = vec![ConfigEntry {
-            path: vec!["ConVars".into(), "r_shadows".into()],
-            value: Some("0".into()),
-        }];
-        self.catalog = CatalogCache::default_dir()
+        self.rebuild_current_map();
+        self.clear_pending();
+        self.stage_entry(vec!["ConVars".into(), "r_shadows".into()], Some("0".into()));
+        let cat = CatalogCache::default_dir()
             .and_then(|d| CatalogCache::new(d).load())
             .map(|(_, c)| c)
             .or_else(|| Catalog::parse(SHOWCASE_CATALOG_JSON).ok());
+        self.set_catalog(cat);
         if self.selected_convar.is_none() {
             self.select_convar("r_shadows".into());
         }
     }
 }
 
+fn match_convar_score(query: &str, name: &str, help: Option<&str>) -> Option<u8> {
+    if query.is_empty() {
+        return Some(1);
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower == query {
+        Some(5)
+    } else if lower.starts_with(query) {
+        Some(4)
+    } else if lower.contains(query) {
+        Some(3)
+    } else if help.is_some_and(|h| h.to_ascii_lowercase().contains(query)) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
 /// Host hooks wiring CompLock & `Gameinfo.gi` to Activity, Conflict/Slots, and Launch.
 pub(crate) struct Hooks<S: 'static> {
+    pub(crate) read: fn(&S) -> &PerfState,
     pub(crate) write: fn(&mut S) -> &mut PerfState,
     pub(crate) write_activity: fn(&mut S) -> &mut ActivityState,
     pub(crate) write_conflict: fn(&mut S) -> &mut ConflictState,
@@ -267,7 +447,7 @@ impl<S: 'static> Clone for Hooks<S> {
 
 impl<S: 'static> Copy for Hooks<S> {}
 
-pub(crate) use view::{pack_action_button, pending_footer, view};
+pub(crate) use view::{PackSource, pack_action_button, pending_footer, view};
 pub(crate) use worker::{refresh_disk_state, remove_all_complock, restore_gameinfo};
 
 pub(super) fn is_complock_or_builder_mod(m: &sidecar::InstalledMod) -> bool {

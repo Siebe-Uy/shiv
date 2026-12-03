@@ -8,6 +8,8 @@
 //! detail or history URL outside the declared origins is rejected.
 
 use std::collections::HashSet;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
@@ -20,6 +22,7 @@ const MAX_CATALOG_PAGES: usize = 100;
 const HISTORY_PAGE_LIMIT: usize = 20;
 const HISTORY_RELEASE_LIMIT: usize = 500;
 const API_PAGE_SIZE: u32 = 100;
+const MAX_RESOLVE_WORKERS: usize = 6;
 
 /// Client for native `dmm-source` (protocol 1.0) mod registries.
 pub struct NativeSourceClient {
@@ -210,6 +213,7 @@ impl NativeSourceClient {
                     "the catalog pages describe different snapshots: {snapshot} and {page_snapshot}"
                 )));
             }
+            let mut page_items = Vec::with_capacity(page.items.len());
             for item in page.items {
                 let id = item.identity()?.to_owned();
                 if !seen_ids.insert(id) {
@@ -218,8 +222,9 @@ impl NativeSourceClient {
                         item.identity()?
                     )));
                 }
-                listings.push(self.resolve_or_refuse(item, &url, source)?);
+                page_items.push(item);
             }
+            listings.extend(self.resolve_page_items(page_items, &url, source)?);
             next = next_page;
         }
         Ok(listings)
@@ -257,6 +262,7 @@ impl NativeSourceClient {
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
                 .map(|c| with_cursor(list_url, c));
+            let mut page_items = Vec::with_capacity(page.items.len());
             for item in page.items {
                 let id = item.identity()?.to_owned();
                 if !seen_ids.insert(id) {
@@ -265,9 +271,71 @@ impl NativeSourceClient {
                         item.identity()?
                     )));
                 }
-                listings.push(self.resolve_or_refuse(item, &url, source)?);
+                page_items.push(item);
             }
+            listings.extend(self.resolve_page_items(page_items, &url, source)?);
             next = next_cursor;
+        }
+        Ok(listings)
+    }
+
+    fn resolve_page_items(
+        &self,
+        items: Vec<PageItem>,
+        page_url: &str,
+        source: &SourceDescriptor,
+    ) -> Result<Vec<NativeListing>, ApiError> {
+        let count = items.len();
+        if count <= 1 {
+            return items
+                .into_iter()
+                .map(|item| self.resolve_or_refuse(item, page_url, source))
+                .collect();
+        }
+        let workers = count.min(MAX_RESOLVE_WORKERS);
+        let work = Mutex::new(items.into_iter().enumerate());
+        let slots: Vec<Mutex<Option<Result<NativeListing, ApiError>>>> =
+            std::iter::repeat_with(|| Mutex::new(None))
+                .take(count)
+                .collect();
+        let abort = AtomicBool::new(false);
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        if abort.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let next = {
+                            let Ok(mut guard) = work.lock() else {
+                                break;
+                            };
+                            guard.next()
+                        };
+                        let Some((idx, item)) = next else {
+                            break;
+                        };
+                        let res = self.resolve_or_refuse(item, page_url, source);
+                        if res.is_err() {
+                            abort.store(true, Ordering::Relaxed);
+                        }
+                        if let Ok(mut slot) = slots[idx].lock() {
+                            *slot = Some(res);
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut listings = Vec::with_capacity(count);
+        for slot in slots {
+            let entry = slot
+                .into_inner()
+                .map_err(|_| ApiError::Network("worker panicked resolving listing".into()))?;
+            if let Some(res) = entry {
+                listings.push(res?);
+            }
         }
         Ok(listings)
     }
@@ -1067,16 +1135,15 @@ fn normalize_path(path: &str) -> String {
     format!("/{}{trailing}", segments.join("/"))
 }
 
-/// Canonical `scheme://host[:port]` origin of an `http`/`https` URL.
-/// Rejects userinfo (`@`), backslashes, whitespace, control characters, and
-/// malformed host/port authorities.
-#[must_use]
-pub fn origin_of(url: &str) -> Option<String> {
+fn origin_parts(url: &str) -> Option<(&'static str, &str, Option<&str>)> {
     let (scheme, rest) = url.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    if !matches!(scheme.as_str(), "http" | "https") {
+    let canon_scheme = if scheme.eq_ignore_ascii_case("https") {
+        "https"
+    } else if scheme.eq_ignore_ascii_case("http") {
+        "http"
+    } else {
         return None;
-    }
+    };
     let authority = rest.split(['/', '?', '#']).next()?;
     if authority.is_empty()
         || authority.contains(['@', '\\'])
@@ -1090,6 +1157,15 @@ pub fn origin_of(url: &str) -> Option<String> {
     if host.is_empty() {
         return None;
     }
+    Some((canon_scheme, host, port))
+}
+
+/// Canonical `scheme://host[:port]` origin of an `http`/`https` URL.
+/// Rejects userinfo (`@`), backslashes, whitespace, control characters, and
+/// malformed host/port authorities.
+#[must_use]
+pub fn origin_of(url: &str) -> Option<String> {
+    let (scheme, host, port) = origin_parts(url)?;
     let host = host.to_ascii_lowercase();
     match port {
         Some(p) => Some(format!("{scheme}://{host}:{p}")),
@@ -1125,10 +1201,12 @@ fn split_authority(authority: &str) -> Option<(&str, Option<&str>)> {
 /// True when `url`'s canonical origin matches one of `origins`.
 #[must_use]
 pub fn origin_allowed(url: &str, origins: &[String]) -> bool {
-    origin_of(url).is_some_and(|origin| {
-        origins
-            .iter()
-            .any(|o| origin_of(o).as_deref() == Some(origin.as_str()))
+    let Some((scheme, host, port)) = origin_parts(url) else {
+        return false;
+    };
+    origins.iter().any(|o| {
+        origin_parts(o)
+            .is_some_and(|(os, oh, op)| scheme == os && port == op && host.eq_ignore_ascii_case(oh))
     })
 }
 
@@ -1136,19 +1214,13 @@ pub fn origin_allowed(url: &str, origins: &[String]) -> bool {
 /// loopback (`localhost`, `127.0.0.1`, `[::1]`).
 #[must_use]
 pub fn is_https_or_loopback(url: &str) -> bool {
-    let Some(origin) = origin_of(url) else {
+    let Some((scheme, host, _)) = origin_parts(url) else {
         return false;
     };
-    if origin.starts_with("https://") {
-        return true;
-    }
-    let Some(authority) = origin.strip_prefix("http://") else {
-        return false;
-    };
-    let Some((host, _)) = split_authority(authority) else {
-        return false;
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+    scheme == "https"
+        || host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host == "[::1]"
 }
 
 /// True for a single safe cross-platform filename without path separators,

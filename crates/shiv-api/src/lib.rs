@@ -33,3 +33,9 @@ pub use native::{
 pub use query::{
     CatalogIndex, ModPage, ModQuery, ModQueryRef, SortKey, apply_query, query_indices,
 };
+
+/// Shared HTTP agent with bounded idle pool and transport buffers.
+#[must_use]
+pub fn shared_http_agent() -> ureq::Agent {
+    http::shared_api_agent()
+}

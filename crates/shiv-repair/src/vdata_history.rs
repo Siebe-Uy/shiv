@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufReader, Read};
 use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::{Mutex, PoisonError, Weak};
@@ -168,19 +171,18 @@ enum FingerprintMode {
     reason = "vdata-history.bin.lzma2 is a compile-time asset verified by tests"
 )]
 fn decode_embedded_vdata_history() -> VdataHistoryIndex {
-    use std::io::Read as _;
-
     let packed: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vdata-history.bin.lzma2"));
     let (header, stream) = packed
         .split_at_checked(8)
         .expect("embedded compressed VData history must carry an 8-byte header");
     let raw_len = u32::from_le_bytes(header[..4].try_into().expect("4-byte len")) as usize;
     let dict_size = u32::from_le_bytes(header[4..8].try_into().expect("4-byte dict"));
-    let mut raw = Vec::with_capacity(raw_len);
-    lzma_rust2::Lzma2Reader::new(stream, dict_size, None)
-        .read_to_end(&mut raw)
-        .expect("embedded compressed VData history index must decompress");
-    VdataHistoryIndex::from_bytes(&raw).expect("embedded VData history index must be valid")
+    let decoder = BufReader::with_capacity(
+        64 * 1024,
+        lzma_rust2::Lzma2Reader::new(stream, dict_size, None),
+    );
+    VdataHistoryIndex::from_reader(decoder, raw_len)
+        .expect("embedded VData history index must be valid")
 }
 
 impl VdataHistoryIndex {
@@ -230,38 +232,46 @@ impl VdataHistoryIndex {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let mut reader = Reader::new(bytes);
-        let magic = reader.take(MAGIC.len())?;
-        if magic != MAGIC && magic != EXACT_MAGIC && magic != LEGACY_MAGIC {
+        Self::parse_from(Reader::new(bytes))
+    }
+
+    fn from_reader<R: Read>(reader: R, total_len: usize) -> Result<Self, String> {
+        Self::parse_from(StreamReader::new(reader, total_len))
+    }
+
+    fn parse_from<S: HistoryBytes>(mut reader: S) -> Result<Self, String> {
+        let magic = reader.magic()?;
+        if &magic != MAGIC && &magic != EXACT_MAGIC && &magic != LEGACY_MAGIC {
             return Err("VData history index has an invalid magic header".to_string());
         }
-        let exact = magic != LEGACY_MAGIC;
+        let exact = &magic != LEGACY_MAGIC;
         let table_count = reader.u32()? as usize;
         let mut tables = BTreeMap::new();
         let mut observed_strings = StringBindings::new();
-        if magic == LEGACY_MAGIC || magic == EXACT_MAGIC {
+        if &magic == LEGACY_MAGIC || &magic == EXACT_MAGIC {
             // Each carried field value takes 65 input bytes and 64 here, so this
             // bounds the list without regrowing it (trimmed below).
-            observed_strings.reserve(bytes.len() / (2 * FINGERPRINT_SIZE + 1));
+            observed_strings.reserve(reader.remaining_len() / (2 * FINGERPRINT_SIZE + 1));
         }
         for _ in 0..table_count {
             let path = reader.string()?;
             let build_count = reader.u32()? as usize;
-            if build_count > reader.remaining.len() / 12 {
+            if build_count > reader.remaining_len() / 12 {
                 return Err("VData history build count exceeds its payload".into());
             }
+            let prefix = (&magic != MAGIC).then(|| table_binding_hasher(&path));
             let mut builds = Vec::with_capacity(build_count);
             for _ in 0..build_count {
                 let version = reader.u32()?;
                 let rows = reader.changes()?;
                 let exact_rows = if exact { reader.changes()? } else { Vec::new() };
                 let fields = reader.changes()?;
-                if magic != MAGIC {
+                if let Some(prefix) = prefix.as_ref() {
                     // Older files only retain fingerprints, so carry all known field values forward.
                     observed_strings.extend(fields.iter().filter_map(|field| {
                         field
                             .value
-                            .map(|value| (string_binding_key(&path, field.key), value))
+                            .map(|value| (binding_key_with_prefix(prefix, field.key), value))
                     }));
                 }
                 builds.push(BuildDelta {
@@ -271,43 +281,52 @@ impl VdataHistoryIndex {
                     fields,
                 });
             }
-            tables.insert(normalize_path(&path), TableHistory { exact, builds });
+            tables.insert(
+                normalize_path(&path).into_owned(),
+                TableHistory { exact, builds },
+            );
         }
-        if magic == MAGIC {
+        if &magic == MAGIC {
             let count = reader.u32()? as usize;
-            if count > reader.remaining.len() / 36 {
+            if count > reader.remaining_len() / 36 {
                 return Err("String binding count exceeds its payload".into());
             }
-            let bindings_start = reader.remaining;
-            observed_strings.reserve(reader.remaining.len() / FINGERPRINT_SIZE);
+            observed_strings.reserve(reader.remaining_len() / FINGERPRINT_SIZE);
             let mut prev_key: Option<Fingerprint> = None;
-            let mut strictly_increasing = true;
+            let mut deduped: Option<BTreeMap<Fingerprint, BTreeSet<Fingerprint>>> = None;
             for _ in 0..count {
                 let key = reader.fingerprint()?;
-                strictly_increasing &= prev_key.is_none_or(|prev| key > prev);
-                prev_key = Some(key);
                 let value_count = reader.u32()? as usize;
-                if value_count > reader.remaining.len() / FINGERPRINT_SIZE {
+                if value_count > reader.remaining_len() / FINGERPRINT_SIZE {
                     return Err("String binding value count exceeds its payload".into());
                 }
-                for _ in 0..value_count {
-                    observed_strings.push((key, reader.fingerprint()?));
-                }
-            }
-            if !strictly_increasing {
-                // Unsorted or duplicate keys keep last-key-wins map semantics.
-                reader.remaining = bindings_start;
-                observed_strings.clear();
-                let mut deduped: BTreeMap<Fingerprint, BTreeSet<Fingerprint>> = BTreeMap::new();
-                for _ in 0..count {
-                    let key = reader.fingerprint()?;
-                    let value_count = reader.u32()? as usize;
+                if let Some(map) = deduped.as_mut() {
                     let mut values = BTreeSet::new();
                     for _ in 0..value_count {
                         values.insert(reader.fingerprint()?);
                     }
-                    deduped.insert(key, values);
+                    map.insert(key, values);
+                } else if prev_key.is_some_and(|prev| key <= prev) {
+                    // Unsorted or duplicate keys keep last-key-wins map semantics;
+                    // all prior keys were strictly increasing so none repeat yet.
+                    let mut map: BTreeMap<Fingerprint, BTreeSet<Fingerprint>> = BTreeMap::new();
+                    for (prev_k, prev_v) in observed_strings.drain(..) {
+                        map.entry(prev_k).or_default().insert(prev_v);
+                    }
+                    let mut values = BTreeSet::new();
+                    for _ in 0..value_count {
+                        values.insert(reader.fingerprint()?);
+                    }
+                    map.insert(key, values);
+                    deduped = Some(map);
+                } else {
+                    prev_key = Some(key);
+                    for _ in 0..value_count {
+                        observed_strings.push((key, reader.fingerprint()?));
+                    }
                 }
+            }
+            if let Some(deduped) = deduped {
                 for (key, values) in deduped {
                     for value in values {
                         observed_strings.push((key, value));
@@ -315,7 +334,7 @@ impl VdataHistoryIndex {
                 }
             }
         }
-        if !reader.is_empty() {
+        if !reader.finish_empty()? {
             return Err("VData history index has trailing bytes".to_string());
         }
         observed_strings.sort_unstable();
@@ -345,12 +364,9 @@ impl VdataHistoryIndex {
         file_path: &str,
         candidate_root: &Kv3Value,
     ) -> (Option<VdataBaselineMatch>, BaselineEvidence) {
-        let mut primary =
-            self.match_table(self.tables.get(&normalize_path(file_path)), candidate_root);
-        let fallback = self.match_table(
-            self.fallback.get(&normalize_path(file_path)),
-            candidate_root,
-        );
+        let normalized = normalize_path(file_path);
+        let mut primary = self.match_table(self.tables.get(normalized.as_ref()), candidate_root);
+        let fallback = self.match_table(self.fallback.get(normalized.as_ref()), candidate_root);
         if primary.1.status == BaselineStatus::Unavailable {
             return fallback;
         }
@@ -562,7 +578,7 @@ impl VdataHistoryIndex {
             strings.sort_unstable();
         }
         let table = Arc::make_mut(&mut self.tables)
-            .entry(normalize_path(file_path))
+            .entry(normalize_path(file_path).into_owned())
             .or_insert_with(|| TableHistory {
                 exact: true,
                 builds: Vec::new(),
@@ -721,13 +737,25 @@ pub fn encode_history_index(tables: &[(String, Vec<(u32, Kv3Value)>)]) -> Result
     Ok(output)
 }
 
+fn table_binding_hasher(file_path: &str) -> Sha256 {
+    let mut hasher = Sha256::new();
+    hash_part(&mut hasher, normalize_path(file_path).as_bytes());
+    hasher
+}
+
+fn binding_key_with_prefix(prefix: &Sha256, field: Fingerprint) -> Fingerprint {
+    let mut hasher = prefix.clone();
+    hash_part(&mut hasher, &field);
+    hasher.finalize().into()
+}
+
 fn string_binding_key(file_path: &str, field: Fingerprint) -> Fingerprint {
-    hash_parts(&[normalize_path(file_path).as_bytes(), &field])
+    binding_key_with_prefix(&table_binding_hasher(file_path), field)
 }
 
 fn string_bindings(file_path: &str, root: &Kv3Value) -> BTreeMap<Fingerprint, Fingerprint> {
     fn visit(
-        file: &str,
+        prefix: &Sha256,
         row: &str,
         value: &Kv3Value,
         path: &mut Vec<Kv3Seg>,
@@ -740,13 +768,13 @@ fn string_bindings(file_path: &str, root: &Kv3Value) -> BTreeMap<Fingerprint, Fi
                         continue;
                     }
                     path.push(Kv3Seg::Key(key.clone()));
-                    visit(file, row, value, path, output);
+                    visit(prefix, row, value, path, output);
                     path.pop();
                 }
             }
             Kv3Value::String(_) => {
                 output.insert(
-                    string_binding_key(file, field_key(row, path)),
+                    binding_key_with_prefix(prefix, field_key(row, path)),
                     value_fingerprint(value, FingerprintMode::Exact),
                 );
             }
@@ -755,8 +783,11 @@ fn string_bindings(file_path: &str, root: &Kv3Value) -> BTreeMap<Fingerprint, Fi
     }
     let mut output = BTreeMap::new();
     if let Kv3Value::Object(rows) = root {
+        let prefix = table_binding_hasher(file_path);
+        let mut path = Vec::new();
         for (row, value) in rows {
-            visit(file_path, row, value, &mut Vec::new(), &mut output);
+            path.clear();
+            visit(&prefix, row, value, &mut path, &mut output);
         }
     }
     output
@@ -807,8 +838,10 @@ fn field_fingerprints(
         return None;
     };
     let mut fields = BTreeMap::new();
+    let mut path = Vec::new();
     for (row_name, row) in rows {
-        collect_field_fingerprints(row_name, row, &mut Vec::new(), &mut fields, mode);
+        path.clear();
+        collect_field_fingerprints(row_name, row, &mut path, &mut fields, mode);
     }
     Some(fields)
 }
@@ -835,18 +868,21 @@ fn collect_field_fingerprints(
 }
 
 fn row_key(row_name: &str) -> Fingerprint {
-    hash_parts(&[b"row", row_name.to_ascii_lowercase().as_bytes()])
+    let mut hasher = Sha256::new();
+    hash_part(&mut hasher, b"row");
+    hash_part_ascii_lower(&mut hasher, row_name);
+    hasher.finalize().into()
 }
 
 fn field_key(row_name: &str, path: &[Kv3Seg]) -> Fingerprint {
     let mut hasher = Sha256::new();
     hash_part(&mut hasher, b"field");
-    hash_part(&mut hasher, row_name.to_ascii_lowercase().as_bytes());
+    hash_part_ascii_lower(&mut hasher, row_name);
     for segment in path {
         match segment {
             Kv3Seg::Key(key) => {
                 hash_part(&mut hasher, b"key");
-                hash_part(&mut hasher, key.to_ascii_lowercase().as_bytes());
+                hash_part_ascii_lower(&mut hasher, key);
             }
             Kv3Seg::Index(index) => {
                 hash_part(&mut hasher, b"index");
@@ -892,10 +928,10 @@ fn hash_value(hasher: &mut Sha256, value: &Kv3Value, mode: FingerprintMode) {
                 .iter()
                 .filter(|(key, _)| !key.eq_ignore_ascii_case("_editor"))
                 .collect::<Vec<_>>();
-            fields.sort_by_cached_key(|(key, _)| key.to_ascii_lowercase());
+            fields.sort_by(|(left, _), (right, _)| cmp_ascii_ci(left, right));
             hash_part(hasher, &fields.len().to_le_bytes());
             for (key, value) in fields {
-                hash_part(hasher, key.to_ascii_lowercase().as_bytes());
+                hash_part_ascii_lower(hasher, key);
                 hash_value(hasher, value, mode);
             }
         }
@@ -911,12 +947,6 @@ fn canonical_double(value: f64) -> f64 {
     (value * scale).round() / scale
 }
 
-fn hash_parts(parts: &[&[u8]]) -> Fingerprint {
-    let mut hasher = Sha256::new();
-    hash_parts_into(&mut hasher, parts);
-    hasher.finalize().into()
-}
-
 fn hash_parts_into(hasher: &mut Sha256, parts: &[&[u8]]) {
     for part in parts {
         hash_part(hasher, part);
@@ -926,6 +956,28 @@ fn hash_parts_into(hasher: &mut Sha256, parts: &[&[u8]]) {
 fn hash_part(hasher: &mut Sha256, part: &[u8]) {
     hasher.update(part.len().to_le_bytes());
     hasher.update(part);
+}
+
+fn hash_part_ascii_lower(hasher: &mut Sha256, value: &str) {
+    let bytes = value.as_bytes();
+    hasher.update(bytes.len().to_le_bytes());
+    if !bytes.iter().any(u8::is_ascii_uppercase) {
+        hasher.update(bytes);
+        return;
+    }
+    let mut buf = [0u8; 128];
+    for chunk in bytes.chunks(buf.len()) {
+        for (dst, &src) in buf[..chunk.len()].iter_mut().zip(chunk) {
+            *dst = src.to_ascii_lowercase();
+        }
+        hasher.update(&buf[..chunk.len()]);
+    }
+}
+
+fn cmp_ascii_ci(left: &str, right: &str) -> Ordering {
+    left.bytes()
+        .map(|b| b.to_ascii_lowercase())
+        .cmp(right.bytes().map(|b| b.to_ascii_lowercase()))
 }
 
 fn map_changes(
@@ -987,8 +1039,39 @@ fn push_u32_value(output: &mut Vec<u8>, value: u32) {
     output.extend_from_slice(&value.to_le_bytes());
 }
 
-fn normalize_path(path: &str) -> String {
-    path.replace('\\', "/").to_ascii_lowercase()
+fn normalize_path(path: &str) -> Cow<'_, str> {
+    if !path.bytes().any(|b| b == b'\\' || b.is_ascii_uppercase()) {
+        return Cow::Borrowed(path);
+    }
+    Cow::Owned(path.replace('\\', "/").to_ascii_lowercase())
+}
+
+trait HistoryBytes {
+    fn remaining_len(&self) -> usize;
+    fn magic(&mut self) -> Result<[u8; 8], String>;
+    fn u32(&mut self) -> Result<u32, String>;
+    fn fingerprint(&mut self) -> Result<Fingerprint, String>;
+    fn take_u8(&mut self) -> Result<u8, String>;
+    fn string(&mut self) -> Result<String, String>;
+    fn finish_empty(self) -> Result<bool, String>;
+
+    fn changes(&mut self) -> Result<Vec<FingerprintChange>, String> {
+        let count = self.u32()? as usize;
+        if count > self.remaining_len() / (FINGERPRINT_SIZE + 1) {
+            return Err("VData history change count exceeds its payload".into());
+        }
+        let mut changes = Vec::with_capacity(count);
+        for _ in 0..count {
+            let key = self.fingerprint()?;
+            let value = match self.take_u8()? {
+                0 => None,
+                1 => Some(self.fingerprint()?),
+                _ => return Err("VData history index contains an invalid change tag".to_string()),
+            };
+            changes.push(FingerprintChange { key, value });
+        }
+        Ok(changes)
+    }
 }
 
 struct Reader<'a> {
@@ -1008,6 +1091,18 @@ impl<'a> Reader<'a> {
         self.remaining = remaining;
         Ok(value)
     }
+}
+
+impl HistoryBytes for Reader<'_> {
+    fn remaining_len(&self) -> usize {
+        self.remaining.len()
+    }
+
+    fn magic(&mut self) -> Result<[u8; 8], String> {
+        self.take(MAGIC.len())?
+            .try_into()
+            .map_err(|_| "VData history index is truncated".to_string())
+    }
 
     fn u32(&mut self) -> Result<u32, String> {
         let bytes: [u8; 4] = self
@@ -1023,32 +1118,94 @@ impl<'a> Reader<'a> {
             .map_err(|_| "VData history index is truncated".to_string())
     }
 
+    fn take_u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+
     fn string(&mut self) -> Result<String, String> {
         let length = self.u32()? as usize;
         String::from_utf8(self.take(length)?.to_vec())
             .map_err(|_| "VData history index contains invalid UTF-8".to_string())
     }
 
-    fn changes(&mut self) -> Result<Vec<FingerprintChange>, String> {
-        let count = self.u32()? as usize;
-        if count > self.remaining.len() / (FINGERPRINT_SIZE + 1) {
-            return Err("VData history change count exceeds its payload".into());
-        }
-        let mut changes = Vec::with_capacity(count);
-        for _ in 0..count {
-            let key = self.fingerprint()?;
-            let value = match self.take(1)?[0] {
-                0 => None,
-                1 => Some(self.fingerprint()?),
-                _ => return Err("VData history index contains an invalid change tag".to_string()),
-            };
-            changes.push(FingerprintChange { key, value });
-        }
-        Ok(changes)
+    fn finish_empty(self) -> Result<bool, String> {
+        Ok(self.remaining.is_empty())
+    }
+}
+
+struct StreamReader<R> {
+    inner: R,
+    remaining: usize,
+}
+
+impl<R: Read> StreamReader<R> {
+    fn new(inner: R, remaining: usize) -> Self {
+        Self { inner, remaining }
     }
 
-    fn is_empty(&self) -> bool {
-        self.remaining.is_empty()
+    fn read_exact_buf(&mut self, buf: &mut [u8]) -> Result<(), String> {
+        if self.remaining < buf.len() {
+            return Err("VData history index is truncated".to_string());
+        }
+        self.inner
+            .read_exact(buf)
+            .map_err(|_| "VData history index is truncated".to_string())?;
+        self.remaining -= buf.len();
+        Ok(())
+    }
+}
+
+impl<R: Read> HistoryBytes for StreamReader<R> {
+    fn remaining_len(&self) -> usize {
+        self.remaining
+    }
+
+    fn magic(&mut self) -> Result<[u8; 8], String> {
+        let mut buf = [0u8; 8];
+        self.read_exact_buf(&mut buf)?;
+        Ok(buf)
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        let mut buf = [0u8; 4];
+        self.read_exact_buf(&mut buf)?;
+        Ok(u32::from_le_bytes(buf))
+    }
+
+    fn fingerprint(&mut self) -> Result<Fingerprint, String> {
+        let mut buf = [0u8; FINGERPRINT_SIZE];
+        self.read_exact_buf(&mut buf)?;
+        Ok(buf)
+    }
+
+    fn take_u8(&mut self) -> Result<u8, String> {
+        let mut buf = [0u8; 1];
+        self.read_exact_buf(&mut buf)?;
+        Ok(buf[0])
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        let length = self.u32()? as usize;
+        if length > self.remaining {
+            return Err("VData history index is truncated".to_string());
+        }
+        let mut buf = vec![0u8; length];
+        self.read_exact_buf(&mut buf)?;
+        String::from_utf8(buf).map_err(|_| "VData history index contains invalid UTF-8".to_string())
+    }
+
+    fn finish_empty(mut self) -> Result<bool, String> {
+        if self.remaining != 0 {
+            return Ok(false);
+        }
+        let mut extra = [0u8; 1];
+        match self.inner.read(&mut extra) {
+            Ok(0) => Ok(true),
+            Ok(_) => Ok(false),
+            Err(err) => Err(format!(
+                "VData history index decompression failed at tail: {err}"
+            )),
+        }
     }
 }
 

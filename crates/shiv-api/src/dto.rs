@@ -3,10 +3,12 @@
 //! addition or a null never breaks parsing. Unknown fields are ignored.
 
 use std::fmt;
+use std::io;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
+use crate::error::ApiError;
 use crate::http::deserialize_null_default;
 
 /// One mod from `GET /v2/mods`. `id`, `remote_id` and `name` are required: a row
@@ -15,10 +17,6 @@ use crate::http::deserialize_null_default;
 /// sends: they sort correctly as text and avoid a date dependency.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "mirrors the Deadlock Mods API JSON schema"
-)]
 pub struct ModDto {
     /// Remote (`GameBanana`) id; this is what `/v2/mods/{id}/downloads` takes.
     pub remote_id: String,
@@ -39,8 +37,6 @@ pub struct ModDto {
     #[serde(default)]
     pub downloadable: bool,
     #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
     pub images: Vec<String>,
     #[serde(default)]
     pub thumbnail_url: Option<String>,
@@ -48,8 +44,6 @@ pub struct ModDto {
     pub hero: Option<String>,
     #[serde(default)]
     pub is_audio: bool,
-    #[serde(default)]
-    pub is_map: bool,
     #[serde(default, rename = "isNSFW")]
     pub is_nsfw: bool,
     #[serde(default)]
@@ -62,7 +56,7 @@ pub struct ModDto {
     #[serde(default)]
     pub mod_author_id: Option<String>,
     #[serde(default)]
-    pub metadata: Option<ModMetadata>,
+    pub metadata: Option<Box<ModMetadata>>,
 }
 
 /// Extra per-mod data. Every part is optional and lenient: a bad entry here
@@ -158,7 +152,6 @@ impl ModDto {
         shrink_opt(&mut self.remote_url);
         shrink_opt(&mut self.category);
         shrink_opt(&mut self.author);
-        shrink_str_vec(&mut self.tags);
         shrink_str_vec(&mut self.images);
         shrink_opt(&mut self.thumbnail_url);
         shrink_opt(&mut self.hero);
@@ -169,6 +162,16 @@ impl ModDto {
         if let Some(meta) = &mut self.metadata {
             meta.shrink_to_fit();
         }
+    }
+
+    /// Preferred thumbnail URL, falling back to the first gallery image when identical or omitted.
+    #[must_use]
+    pub fn effective_thumbnail_url(&self) -> Option<&str> {
+        self.thumbnail_url
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.images.first().map(String::as_str))
+            .filter(|s| !s.is_empty())
     }
 
     /// The first donation link the author offers on a known host, as
@@ -227,6 +230,237 @@ pub(crate) struct DownloadsResponse {
     pub downloads: Vec<DownloadFile>,
 }
 
+/// Stream-parse a JSON catalog array (`GET /v2/mods`) from `reader`, skipping invalid elements.
+pub(crate) fn parse_catalog_reader(
+    reader: impl io::Read,
+    capacity_hint: usize,
+) -> Result<Vec<ModDto>, ApiError> {
+    let mut stream = ChunkReader::new(reader);
+    match stream.next_non_ws()? {
+        Some(b'[') => stream.cursor += 1,
+        _ => {
+            return Err(ApiError::Parse(
+                "expected a JSON array of catalog mods".into(),
+            ));
+        }
+    }
+    if matches!(stream.next_non_ws()?, Some(b']')) {
+        stream.cursor += 1;
+        stream.ensure_trailing_ws_only()?;
+        return Ok(Vec::new());
+    }
+
+    let mut mods = Vec::with_capacity(capacity_hint);
+    loop {
+        let Some(first) = stream.next_non_ws()? else {
+            return Err(ApiError::Parse("unexpected EOF in catalog array".into()));
+        };
+        if first == b']' {
+            return Err(ApiError::Parse("trailing comma in catalog array".into()));
+        }
+        let mut elem_start = stream.cursor;
+        let elem_end = match first {
+            b'{' | b'[' => stream.scan_container(&mut elem_start)?,
+            b'"' => stream.scan_quoted(&mut elem_start)?,
+            _ => stream.scan_primitive(&mut elem_start)?,
+        };
+        let row: StreamingRow = serde_json::from_slice(&stream.buf[elem_start..elem_end])
+            .map_err(|e| ApiError::Parse(e.to_string()))?;
+        if let Some(m) = row.0 {
+            mods.push(m);
+        }
+        match stream.next_non_ws()? {
+            Some(b',') => stream.cursor += 1,
+            Some(b']') => {
+                stream.cursor += 1;
+                stream.ensure_trailing_ws_only()?;
+                return Ok(mods);
+            }
+            _ => {
+                return Err(ApiError::Parse(
+                    "expected ',' or ']' after catalog array entry".into(),
+                ));
+            }
+        }
+    }
+}
+
+const CATALOG_CHUNK: usize = 256 * 1024;
+
+struct ChunkReader<R> {
+    reader: R,
+    buf: Vec<u8>,
+    cursor: usize,
+    filled: usize,
+    eof: bool,
+}
+
+impl<R: io::Read> ChunkReader<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: vec![0u8; CATALOG_CHUNK],
+            cursor: 0,
+            filled: 0,
+            eof: false,
+        }
+    }
+
+    fn compact_and_fill(&mut self, keep_from: &mut usize) -> Result<bool, ApiError> {
+        if self.eof {
+            return Ok(false);
+        }
+        let keep = *keep_from;
+        if keep > 0 {
+            let unread = self.filled - keep;
+            self.buf.copy_within(keep..self.filled, 0);
+            self.cursor -= keep;
+            self.filled = unread;
+            *keep_from = 0;
+        }
+        if self.filled == self.buf.len() {
+            let new_len = self.buf.len().saturating_mul(2);
+            self.buf.resize(new_len, 0);
+        }
+        loop {
+            match self.reader.read(&mut self.buf[self.filled..]) {
+                Ok(0) => {
+                    self.eof = true;
+                    return Ok(false);
+                }
+                Ok(n) => {
+                    self.filled += n;
+                    return Ok(true);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(ApiError::Network(e.to_string())),
+            }
+        }
+    }
+
+    fn next_non_ws(&mut self) -> Result<Option<u8>, ApiError> {
+        loop {
+            while self.cursor < self.filled {
+                let b = self.buf[self.cursor];
+                if !matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                    return Ok(Some(b));
+                }
+                self.cursor += 1;
+            }
+            let mut keep = self.cursor;
+            if !self.compact_and_fill(&mut keep)? {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn scan_quoted(&mut self, elem_start: &mut usize) -> Result<usize, ApiError> {
+        self.cursor += 1;
+        loop {
+            if self.cursor == self.filled && !self.compact_and_fill(elem_start)? {
+                return Err(ApiError::Parse("unterminated JSON string".into()));
+            }
+            if let Some(rel) = memchr::memchr2(b'"', b'\\', &self.buf[self.cursor..self.filled]) {
+                self.cursor += rel;
+                let hit = self.buf[self.cursor];
+                self.cursor += 1;
+                if hit == b'"' {
+                    return Ok(self.cursor);
+                }
+                if self.cursor == self.filled && !self.compact_and_fill(elem_start)? {
+                    return Err(ApiError::Parse("unterminated string escape".into()));
+                }
+                self.cursor += 1;
+            } else {
+                self.cursor = self.filled;
+            }
+        }
+    }
+
+    fn scan_container(&mut self, elem_start: &mut usize) -> Result<usize, ApiError> {
+        let mut depth: usize = 0;
+        let mut in_str = false;
+        loop {
+            if self.cursor == self.filled && !self.compact_and_fill(elem_start)? {
+                return Err(ApiError::Parse("unexpected EOF in catalog entry".into()));
+            }
+            if in_str {
+                if let Some(rel) = memchr::memchr2(b'"', b'\\', &self.buf[self.cursor..self.filled])
+                {
+                    self.cursor += rel;
+                    let hit = self.buf[self.cursor];
+                    self.cursor += 1;
+                    if hit == b'"' {
+                        in_str = false;
+                    } else {
+                        if self.cursor == self.filled && !self.compact_and_fill(elem_start)? {
+                            return Err(ApiError::Parse("unterminated string escape".into()));
+                        }
+                        self.cursor += 1;
+                    }
+                } else {
+                    self.cursor = self.filled;
+                }
+                continue;
+            }
+            let end = self.filled;
+            let mut i = self.cursor;
+            while i < end {
+                match self.buf[i] {
+                    b'"' => {
+                        self.cursor = i + 1;
+                        in_str = true;
+                        break;
+                    }
+                    b'{' | b'[' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' | b']' => {
+                        depth -= 1;
+                        i += 1;
+                        if depth == 0 {
+                            self.cursor = i;
+                            return Ok(i);
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            if !in_str {
+                self.cursor = end;
+            }
+        }
+    }
+
+    fn scan_primitive(&mut self, elem_start: &mut usize) -> Result<usize, ApiError> {
+        loop {
+            if self.cursor == self.filled && !self.compact_and_fill(elem_start)? {
+                return Ok(self.cursor);
+            }
+            while self.cursor < self.filled {
+                if matches!(
+                    self.buf[self.cursor],
+                    b' ' | b'\t' | b'\r' | b'\n' | b',' | b']'
+                ) {
+                    return Ok(self.cursor);
+                }
+                self.cursor += 1;
+            }
+        }
+    }
+
+    fn ensure_trailing_ws_only(&mut self) -> Result<(), ApiError> {
+        if self.next_non_ws()?.is_some() {
+            return Err(ApiError::Parse(
+                "trailing characters after catalog array".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct CatalogRows(pub Vec<ModDto>);
 
 impl<'de> Deserialize<'de> for CatalogRows {
@@ -324,6 +558,13 @@ impl<'de> Visitor<'de> for StreamingRowVisitor {
         }
 
         if valid && has_id && has_remote_id && has_name {
+            if let (Some(thumb), Some(first)) = (
+                dto.thumbnail_url.as_deref(),
+                dto.images.first().map(String::as_str),
+            ) && thumb == first
+            {
+                dto.thumbnail_url = None;
+            }
             Ok(StreamingRow(Some(dto)))
         } else {
             Ok(StreamingRow(None))
@@ -409,12 +650,10 @@ enum ModField {
     Likes,
     DownloadCount,
     Downloadable,
-    Tags,
     Images,
     ThumbnailUrl,
     Hero,
     IsAudio,
-    IsMap,
     IsNsfw,
     RemoteAddedAt,
     RemoteUpdatedAt,
@@ -444,12 +683,10 @@ impl<'de> Deserialize<'de> for ModField {
                     "likes" => ModField::Likes,
                     "downloadCount" => ModField::DownloadCount,
                     "downloadable" => ModField::Downloadable,
-                    "tags" => ModField::Tags,
                     "images" => ModField::Images,
                     "thumbnailUrl" => ModField::ThumbnailUrl,
                     "hero" => ModField::Hero,
                     "isAudio" => ModField::IsAudio,
-                    "isMap" => ModField::IsMap,
                     "isNSFW" => ModField::IsNsfw,
                     "remoteAddedAt" => ModField::RemoteAddedAt,
                     "remoteUpdatedAt" => ModField::RemoteUpdatedAt,
@@ -484,12 +721,10 @@ fn apply_mod_field<'de, A: MapAccess<'de>>(
         ModField::Likes => set_u64(map, &mut dto.likes),
         ModField::DownloadCount => set_u64(map, &mut dto.download_count),
         ModField::Downloadable => set_bool(map, &mut dto.downloadable),
-        ModField::Tags => set_str_vec(map, &mut dto.tags),
         ModField::Images => set_str_vec(map, &mut dto.images),
         ModField::ThumbnailUrl => set_opt_str(map, &mut dto.thumbnail_url),
         ModField::Hero => set_opt_str(map, &mut dto.hero),
         ModField::IsAudio => set_bool(map, &mut dto.is_audio),
-        ModField::IsMap => set_bool(map, &mut dto.is_map),
         ModField::IsNsfw => set_bool(map, &mut dto.is_nsfw),
         ModField::RemoteAddedAt => set_opt_str(map, &mut dto.remote_added_at),
         ModField::RemoteUpdatedAt => set_opt_str(map, &mut dto.remote_updated_at),
@@ -790,7 +1025,7 @@ impl<'de> Deserialize<'de> for StrictStringVec {
     }
 }
 
-struct OptMetadata(FieldValue<ModMetadata>);
+struct OptMetadata(FieldValue<Box<ModMetadata>>);
 impl<'de> Deserialize<'de> for OptMetadata {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct V;
@@ -823,7 +1058,11 @@ impl<'de> Deserialize<'de> for OptMetadata {
                     }
                 }
                 Ok(OptMetadata(if valid {
-                    FieldValue::Valid(Some(ModMetadata { donation_links }))
+                    FieldValue::Valid(donation_links.map(|links| {
+                        Box::new(ModMetadata {
+                            donation_links: Some(links),
+                        })
+                    }))
                 } else {
                     FieldValue::Invalid
                 }))
@@ -865,16 +1104,26 @@ impl<'de> Deserialize<'de> for OptDonationLinks {
                 Ok(OptDonationLinks(FieldValue::Valid(None)))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut links = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                let mut first_valid: Option<DonationLink> = None;
                 let mut valid = true;
                 while let Some(item) = seq.next_element::<StrictDonationLink>()? {
                     match item.0 {
-                        Some(link) if valid => links.push(link),
+                        Some(link) if valid => {
+                            if first_valid.is_none()
+                                && link
+                                    .url
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .is_some_and(is_donation_url)
+                            {
+                                first_valid = Some(link);
+                            }
+                        }
                         _ => valid = false,
                     }
                 }
                 Ok(OptDonationLinks(if valid {
-                    FieldValue::Valid(Some(links))
+                    FieldValue::Valid(first_valid.map(|link| vec![link]))
                 } else {
                     FieldValue::Invalid
                 }))
@@ -1022,16 +1271,12 @@ mod tests {
     fn shrink_to_fit_trims_spare_capacity_without_altering_values() {
         let mut s = String::with_capacity(256);
         s.push_str("abc");
-        let mut tags = Vec::with_capacity(16);
-        tags.push(String::with_capacity(64));
-        tags[0].push_str("tag");
         let mut dto = ModDto {
             id: s.clone(),
             remote_id: "1".into(),
             name: "Mod".into(),
             description: Some(s.clone()),
-            tags,
-            metadata: Some(ModMetadata {
+            metadata: Some(Box::new(ModMetadata {
                 donation_links: Some({
                     let mut v = Vec::with_capacity(8);
                     let mut url = String::with_capacity(128);
@@ -1042,15 +1287,13 @@ mod tests {
                     });
                     v
                 }),
-            }),
+            })),
             ..ModDto::default()
         };
         dto.shrink_to_fit();
         assert_eq!(dto.id, "abc");
         assert_eq!(dto.id.capacity(), dto.id.len());
         assert_eq!(dto.description.as_ref().unwrap().capacity(), 3);
-        assert_eq!(dto.tags.capacity(), dto.tags.len());
-        assert_eq!(dto.tags[0].capacity(), dto.tags[0].len());
         let links = dto
             .metadata
             .as_ref()
@@ -1060,5 +1303,64 @@ mod tests {
             .unwrap();
         assert_eq!(links.capacity(), links.len());
         assert_eq!(links[0].url.as_ref().unwrap().capacity(), 19);
+    }
+
+    #[test]
+    fn parse_catalog_reader_handles_chunk_boundaries_and_dedups_fields() {
+        struct TinyReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            step: usize,
+        }
+        impl io::Read for TinyReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = (self.data.len() - self.pos).min(self.step).min(buf.len());
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let empty = parse_catalog_reader(io::Cursor::new(b"  [] \n"), 4).unwrap();
+        assert!(empty.is_empty());
+
+        let payload = br#"[
+            {"id":"a","remoteId":"1","name":"One","description":"Line \\\"quoted\\\" \\\\ end","images":["https://cdn.example/1.webp"],"thumbnailUrl":"https://cdn.example/1.webp","metadata":{"donationLinks":[{"url":"https://evil.test/x"}]}},
+            {"id":"bad","name":"MissingRemote"},
+            {"id":"b","remoteId":"2","name":"Two","metadata":{}}
+        ]"#;
+        let mods = parse_catalog_reader(
+            TinyReader {
+                data: payload,
+                pos: 0,
+                step: 7,
+            },
+            2,
+        )
+        .unwrap();
+        assert_eq!(mods.len(), 2);
+        assert_eq!(mods[0].thumbnail_url, None);
+        assert_eq!(
+            mods[0].effective_thumbnail_url(),
+            Some("https://cdn.example/1.webp")
+        );
+        assert!(mods[0].metadata.is_none());
+        assert!(mods[1].metadata.is_none());
+
+        assert!(matches!(
+            parse_catalog_reader(
+                io::Cursor::new(br#"[{"id":"a","remoteId":"1","name":"A"},]"#),
+                1
+            ),
+            Err(ApiError::Parse(_))
+        ));
+        assert!(matches!(
+            parse_catalog_reader(io::Cursor::new(b"[] trailing"), 1),
+            Err(ApiError::Parse(_))
+        ));
+        assert!(matches!(
+            parse_catalog_reader(io::Cursor::new(br#"{"not":"an array"}"#), 1),
+            Err(ApiError::Parse(_))
+        ));
     }
 }

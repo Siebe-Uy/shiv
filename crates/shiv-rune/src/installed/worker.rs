@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use rune::{AppHandle, TextEdit};
 use shiv_api::{Client, DeadlockerClient};
@@ -78,8 +79,7 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
                             st.pak_inputs
                                 .insert(r.id.clone(), TextEdit::new(format!("{}", idx + 1)));
                         }
-                        st.raw_mods = raw;
-                        st.rows = rows;
+                        st.set_rows(rows, raw);
                     }
                     Ok(Err(err)) | Err(err) => st.error = Some(err),
                 }
@@ -119,12 +119,12 @@ pub(crate) fn toggle_mod<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<S>)
     };
     let catalog = (hooks.catalog_snapshot)(s);
     let st = write(s);
-    let Some(row_item) = st.rows.iter().find(|r| r.id == mod_id).cloned() else {
+    let Some(idx) = st.index_of(&mod_id) else {
         return;
     };
+    let row_item = st.rows[idx].clone();
     let target_enable = !row_item.enabled;
-    let idx = st.rows.iter().position(|r| r.id == mod_id);
-    let raw_match = idx.and_then(|i| st.raw_mods.get(i).cloned());
+    let raw_match = st.raw_mods.get(idx).cloned();
     let Some(installed) = raw_match else {
         return;
     };
@@ -183,7 +183,7 @@ pub(crate) fn move_order<S: 'static>(s: &mut S, mod_id: &str, mv: Move, hooks: H
         return;
     };
     let st = write(s);
-    let Some(idx) = st.rows.iter().position(|r| r.id == mod_id) else {
+    let Some(idx) = st.index_of(mod_id) else {
         return;
     };
     let raw_mods = st.raw_mods.clone();
@@ -232,7 +232,7 @@ pub(super) fn confirm_uninstall<S: 'static>(s: &mut S, mod_id: String, hooks: Ho
         return;
     };
     let st = write(s);
-    let Some(idx) = st.rows.iter().position(|r| r.id == mod_id) else {
+    let Some(idx) = st.index_of(&mod_id) else {
         return;
     };
     let Some(raw_mod) = st.raw_mods.get(idx).cloned() else {
@@ -240,7 +240,7 @@ pub(super) fn confirm_uninstall<S: 'static>(s: &mut S, mod_id: String, hooks: Ho
     };
     let title = st.rows[idx].name.clone();
     let src = st.rows[idx].source_label.clone();
-    st.uninstall_confirm = None;
+    st.set_uninstall_confirm(None);
     let on_changed = hooks.on_mods_changed;
 
     spawn_worker(
@@ -280,9 +280,11 @@ pub(super) fn open_restore_modal<S: 'static>(s: &mut S, mod_id: String, hooks: H
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    let Some(row_item) = write(s).rows.iter().find(|r| r.id == mod_id).cloned() else {
+    let st = write(s);
+    let Some(idx) = st.index_of(&mod_id) else {
         return;
     };
+    let row_item = st.rows[idx].clone();
     spawn_worker(
         "shiv-rune-backup-peek",
         move || -> Option<Backup> {
@@ -368,7 +370,7 @@ pub(super) fn run_edit_save<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let new_notes = (!st.edit_notes_input.text.trim().is_empty())
         .then(|| st.edit_notes_input.text.trim().to_owned());
     let pak_num = parse_pak_input(&st.edit_pak_input.text);
-    let raw_idx = st.rows.iter().position(|r| r.id == modal.mod_id);
+    let raw_idx = st.index_of(&modal.mod_id);
     let raw_mod = raw_idx.and_then(|i| st.raw_mods.get(i).cloned());
     let raw_all = st.raw_mods.clone();
     let on_changed = hooks.on_mods_changed;
@@ -477,12 +479,20 @@ fn submit_url_install<S: 'static>(
             let dest = tempdir.path().join(fname);
             let h = handle.clone();
             let tk = key;
+            let mut last_emit: Option<Instant> = None;
             Client::new("https://gamebanana.com")
                 .fetch_cancellable(
                     &url,
                     &dest,
                     &cancel,
                     move |done, total| {
+                        let finished = total.is_some_and(|t| done >= t);
+                        if !finished
+                            && last_emit.is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+                        {
+                            return;
+                        }
+                        last_emit = Some(Instant::now());
                         let tk2 = tk.clone();
                         h.update(move |app, _| {
                             write_act(app).update_progress(&tk2, done, total);

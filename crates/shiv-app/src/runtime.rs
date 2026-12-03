@@ -2,13 +2,11 @@
 //! and verified link/folder opening shared across Shiv frontends.
 
 use std::any::Any;
-use std::cell::Cell;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Lower glibc's mmap and trim thresholds to 64 KiB before spawning workers
-/// so freed decoded thumbnails and repair buffers return directly to the OS.
+/// Lower glibc's mmap/trim thresholds to 64 KiB and bound arenas before spawning
+/// workers so freed decoded thumbnails and repair buffers return promptly to the OS.
 pub fn tune_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: mallopt only changes allocator tuning; it is called before any
@@ -16,6 +14,7 @@ pub fn tune_allocator() {
     unsafe {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 64 * 1024);
         libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
+        libc::mallopt(libc::M_ARENA_MAX, 2);
     }
 }
 
@@ -61,58 +60,128 @@ pub fn panic_text(payload: &(dyn Any + Send)) -> String {
     )
 }
 
-/// Serializes background disk writes by generation so older queued writes
-/// skip cleanly and never overwrite a newer state snapshot.
+type SaveJob = (
+    Box<dyn FnOnce() -> Result<(), String> + Send>,
+    Box<dyn FnOnce(String) + Send>,
+);
+
+#[derive(Default)]
+struct WriterSlot {
+    pending: Option<SaveJob>,
+    running: bool,
+}
+
+/// Serializes and coalesces background disk writes into a single pending slot
+/// and at most one active writer thread so rapid edits never spawn a thread
+/// per save or overwrite newer state.
 pub struct SerialWriter {
-    generation: Cell<u64>,
-    latest: Arc<AtomicU64>,
-    lock: Arc<Mutex<u64>>,
+    slot: Arc<Mutex<WriterSlot>>,
 }
 
 impl SerialWriter {
-    /// Create a new generation-ordered background writer.
+    /// Create a new coalesced background writer.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            generation: Cell::new(0),
-            latest: Arc::new(AtomicU64::new(0)),
-            lock: Arc::new(Mutex::new(0)),
+            slot: Arc::new(Mutex::new(WriterSlot::default())),
         }
     }
 
-    /// Queue `work` on a named worker thread, skipping superseded snapshots and
-    /// forwarding any error to `on_err`.
+    /// Queue `work` to run on the writer thread, replacing any unstarted queued
+    /// save and forwarding any error to `on_err`.
     pub fn spawn_save(
         &self,
         worker_name: &str,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
         on_err: impl FnOnce(String) + Send + 'static,
     ) -> bool {
-        let generation = self.generation.get().wrapping_add(1);
-        self.generation.set(generation);
-        self.latest.store(generation, Ordering::Release);
-        let latest = Arc::clone(&self.latest);
-        let lock = Arc::clone(&self.lock);
-        spawn_worker(
+        let mut guard = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.pending = Some((Box::new(work), Box::new(on_err)));
+        if guard.running {
+            return true;
+        }
+        guard.running = true;
+        drop(guard);
+
+        let slot = Arc::clone(&self.slot);
+        let started = spawn_worker(
             worker_name,
             move || {
-                if generation < latest.load(Ordering::Acquire) {
-                    return Ok(());
+                loop {
+                    let next = {
+                        let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                        let Some(job) = guard.pending.take() else {
+                            guard.running = false;
+                            return;
+                        };
+                        job
+                    };
+                    let (work, on_err) = next;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                        .map_err(|payload| panic_text(payload.as_ref()))
+                        .and_then(|r| r);
+                    if let Err(err) = result {
+                        on_err(err);
+                    }
                 }
-                let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                if generation < *done || generation < latest.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                let result = work();
-                *done = generation;
-                result
             },
-            move |result| {
-                if let Err(err) = result.and_then(|r| r) {
-                    on_err(err);
+            |_| {},
+        );
+        if !started {
+            let mut guard = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.running = false;
+            guard.pending = None;
+        }
+        started
+    }
+}
+
+/// Block until process `pid` exits using Linux `pidfd_open` + `poll`, returning
+/// `true` once `pid` has exited or `false` if kernel pidfd watching is unavailable.
+///
+/// Worker body: blocks on an external process handle, never holding any lock.
+#[must_use]
+pub fn wait_pid_exit(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+        let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if raw_pid <= 0 {
+            return false;
+        }
+        // SAFETY: `SYS_pidfd_open` takes valid scalar pid and flags `0`, returning
+        // a fresh owned file descriptor on success or `-1` on error.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0 as libc::c_uint) };
+        if fd < 0 {
+            return false;
+        }
+        // SAFETY: `fd` is a newly created valid file descriptor from `pidfd_open`.
+        let owned = unsafe { OwnedFd::from_raw_fd(fd as std::os::fd::RawFd) };
+        let mut pfd = libc::pollfd {
+            fd: owned.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: `pfd` points to a single initialized `pollfd` struct.
+            let rc = unsafe { libc::poll(&raw mut pfd, 1, -1) };
+            if rc < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
                 }
-            },
-        )
+                return false;
+            }
+            return true;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
     }
 }
 
@@ -167,6 +236,7 @@ pub fn open_system_folder(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::time::Duration;
 

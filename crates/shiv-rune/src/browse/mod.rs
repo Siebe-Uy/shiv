@@ -186,15 +186,59 @@ impl Default for CatalogBundle {
     }
 }
 
+fn compute_row_meta(m: &mut ModDto) -> RowMeta {
+    m.shrink_to_fit();
+    RowMeta {
+        blurb: m
+            .description
+            .as_deref()
+            .and_then(|d| describe::compact_blurb(d, BROWSE_BLURB_MAX_CHARS))
+            .map(String::into_boxed_str),
+        thumb_url: thumb_url(m).map(String::into_boxed_str),
+    }
+}
+
 impl CatalogBundle {
     /// Worker body: replaces custom-source mods on top of the existing base catalog off the UI thread.
     pub(crate) fn with_replaced_sources(
-        base: &[ModDto],
+        base_mods: &[ModDto],
+        base_meta: &[RowMeta],
         catalog_len: usize,
         sources: Vec<(AddedSource, Vec<ModDto>)>,
     ) -> Self {
-        let head = base.get(..catalog_len).unwrap_or(base).to_vec();
-        let bundle = build_catalog_bundle(head, sources);
+        let catalog_len = catalog_len.min(base_mods.len());
+        let extra: usize = sources.iter().map(|(_, list)| list.len()).sum();
+        let mut catalog = Vec::with_capacity(catalog_len + extra);
+        catalog.extend_from_slice(&base_mods[..catalog_len]);
+        let mut source_spans = Vec::with_capacity(sources.len());
+        for (source, list) in sources {
+            let start = catalog.len();
+            catalog.extend(list);
+            let end = catalog.len();
+            source_spans.push(SourceSpan {
+                source,
+                range: start..end,
+            });
+        }
+        let mut row_meta = Vec::with_capacity(catalog.len());
+        row_meta.extend(base_meta.iter().take(catalog_len).cloned());
+        for m in &mut catalog[catalog_len..] {
+            row_meta.push(compute_row_meta(m));
+        }
+        let mut id_to_index: HashMap<Box<str>, usize> = HashMap::with_capacity(catalog.len());
+        for (idx, m) in catalog.iter().enumerate() {
+            id_to_index.entry(m.id.as_str().into()).or_insert(idx);
+        }
+        catalog.shrink_to_fit();
+        let index = CatalogIndex::build(&catalog);
+        let bundle = Self {
+            mods: Arc::new(catalog),
+            row_meta: Arc::from(row_meta),
+            id_to_index: Arc::new(id_to_index),
+            catalog_len,
+            source_spans,
+            index,
+        };
         release_freed_memory();
         bundle
     }
@@ -221,15 +265,7 @@ pub(crate) fn build_catalog_bundle(
     let mut row_meta = Vec::with_capacity(catalog.len());
     let mut id_to_index: HashMap<Box<str>, usize> = HashMap::with_capacity(catalog.len());
     for (idx, m) in catalog.iter_mut().enumerate() {
-        m.shrink_to_fit();
-        row_meta.push(RowMeta {
-            blurb: m
-                .description
-                .as_deref()
-                .and_then(|d| describe::compact_blurb(d, BROWSE_BLURB_MAX_CHARS))
-                .map(String::into_boxed_str),
-            thumb_url: thumb_url(m).map(String::into_boxed_str),
-        });
+        row_meta.push(compute_row_meta(m));
         id_to_index.entry(m.id.as_str().into()).or_insert(idx);
     }
     catalog.shrink_to_fit();
@@ -886,8 +922,6 @@ impl<S: 'static> Copy for Hooks<S> {}
 
 /// Converts a native `dmm-source` listing into a [`ModDto`] for Browse & Detail views.
 pub(crate) fn native_listing_to_mod_dto(source: &AddedSource, listing: &NativeListing) -> ModDto {
-    let mut tags = listing.tags.clone();
-    tags.insert(0, source.name.clone());
     ModDto {
         id: source.mod_id_of(&listing.id),
         remote_id: listing.id.clone(),
@@ -903,9 +937,7 @@ pub(crate) fn native_listing_to_mod_dto(source: &AddedSource, listing: &NativeLi
         author: listing.author.clone(),
         category: listing.content_type.clone(),
         hero: listing.hero.clone(),
-        tags,
         images: listing.images.clone(),
-        thumbnail_url: listing.images.first().cloned(),
         remote_url: listing.homepage_url.clone(),
         is_nsfw: listing.nsfw.unwrap_or(false),
         remote_updated_at: listing.updated_at.clone().or_else(|| {

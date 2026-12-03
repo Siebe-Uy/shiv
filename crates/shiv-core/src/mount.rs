@@ -15,7 +15,7 @@ use std::io;
 use kv_parser::{ParseOptions, SourceDocument, SourceKind, line_start};
 
 use crate::game::GamePaths;
-use crate::health::{ADDONS_SEARCH_PATH, client_symbol, mounts_addons};
+use crate::health::{ADDONS_SEARCH_PATH, client_symbol, mounts_addons_in};
 use crate::vanilla;
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -31,9 +31,6 @@ fn invalid(message: impl Into<String>) -> io::Error {
 pub fn with_addons_mount(text: &str) -> io::Result<Option<String>> {
     let parse_error =
         |e: kv_parser::KvError| invalid(format!("gameinfo.gi could not be parsed: {e}"));
-    if mounts_addons(text).map_err(parse_error)? {
-        return Ok(None);
-    }
     // Source 2 reads backslashes literally in gameinfo.gi.
     let doc = SourceDocument::parse(
         text,
@@ -43,6 +40,9 @@ pub fn with_addons_mount(text: &str) -> io::Result<Option<String>> {
         },
     )
     .map_err(parse_error)?;
+    if mounts_addons_in(&doc).map_err(parse_error)? {
+        return Ok(None);
+    }
     let mut anchor = None;
     for site in &doc.sites {
         let [root, fs_key, sp, role] = site.path.as_slice() else {

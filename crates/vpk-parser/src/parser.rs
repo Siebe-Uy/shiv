@@ -30,12 +30,65 @@ impl VpkParser {
     }
 
     /// Reads only the VPK header + directory tree from a file on disk,
-    /// returning just the entry list without generating any hashes or fingerprints.
+    /// returning just the entry list without allocating preload buffers or hashes.
     pub fn parse_directory_from_file(path: &Path) -> Result<Vec<VpkEntry>> {
-        Ok(Self::parse_directory_with_preload_from_file(path)?
-            .into_iter()
-            .map(|(entry, _)| entry)
-            .collect())
+        let (_, entries) = Self::parse_header_and_directory_from_file(path)?;
+        Ok(entries)
+    }
+
+    /// Reads the VPK header and directory entries in a single file open.
+    pub fn parse_header_and_directory_from_file(path: &Path) -> Result<(VpkHeader, Vec<VpkEntry>)> {
+        let mut file = File::open(path)?;
+        let (_, header, entries) = Self::parse_directory_of(&mut file)?;
+        Ok((header, entries))
+    }
+
+    /// Reads the VPK header and directory entries together with each entry's
+    /// byte offset of inline preload bytes inside `file`, without allocating
+    /// per-entry preload buffers.
+    pub fn parse_header_and_preload_offsets_from_open_file(
+        file: &mut File,
+    ) -> Result<(VpkHeader, Vec<(VpkEntry, u64)>)> {
+        let mut parser = Self::new(Self::read_directory_bytes(file)?);
+        let header = parser.parse_header()?;
+        let tree_start = parser.cursor;
+        let entries =
+            parser.parse_directory_tree_with_offsets(tree_start, header.tree_length as usize)?;
+        Ok((header, entries))
+    }
+
+    /// Reads one entry's preload bytes and (when inline `0x7fff`) body payload
+    /// from an already-open dir VPK `file`. Returns `Ok(None)` when the body is
+    /// stored in an external chunk or exceeds `max_entry_len`.
+    pub fn read_entry_from_open_file(
+        file: &mut File,
+        header: &VpkHeader,
+        entry: &VpkEntry,
+        preload_file_offset: u64,
+        max_entry_len: Option<u32>,
+    ) -> Result<Option<Vec<u8>>> {
+        const IN_DIR_FILE: u16 = 0x7fff;
+        if entry.entry_length > 0
+            && (entry.archive_index != IN_DIR_FILE
+                || max_entry_len.is_some_and(|cap| entry.entry_length > cap))
+        {
+            return Ok(None);
+        }
+        let preload_len = usize::from(entry.preload_bytes);
+        let body_len = entry.entry_length as usize;
+        let mut out = vec![0u8; preload_len + body_len];
+        if preload_len > 0 {
+            file.seek(SeekFrom::Start(preload_file_offset))?;
+            file.read_exact(&mut out[..preload_len])?;
+        }
+        if body_len > 0 {
+            let start = Self::header_size(header.version)
+                + u64::from(header.tree_length)
+                + u64::from(entry.entry_offset);
+            file.seek(SeekFrom::Start(start))?;
+            file.read_exact(&mut out[preload_len..])?;
+        }
+        Ok(Some(out))
     }
 
     /// Reads directory metadata and the inline prefix of each entry without loading archive payloads.
@@ -127,6 +180,7 @@ impl VpkParser {
             // alone, without buffering the file.
             if directory_end <= file.metadata()?.len() {
                 let missing = directory_end.saturating_sub(probe.buffer.len() as u64);
+                probe.buffer.reserve(missing as usize);
                 file.by_ref().take(missing).read_to_end(&mut probe.buffer)?;
             }
         }
@@ -242,11 +296,23 @@ impl VpkParser {
         tree_start: usize,
         tree_length: usize,
     ) -> Result<Vec<VpkEntry>> {
-        Ok(self
-            .parse_directory_tree_with_preload(tree_start, tree_length)?
-            .into_iter()
-            .map(|(entry, _)| entry)
-            .collect())
+        let mut entries = Vec::new();
+        self.walk_directory_tree(tree_start, tree_length, |entry, _preload_slice| {
+            entries.push(entry);
+        })?;
+        Ok(entries)
+    }
+
+    fn parse_directory_tree_with_offsets(
+        &mut self,
+        tree_start: usize,
+        tree_length: usize,
+    ) -> Result<Vec<(VpkEntry, u64)>> {
+        let mut entries = Vec::new();
+        self.walk_directory_tree(tree_start, tree_length, |entry, offset| {
+            entries.push((entry, offset as u64));
+        })?;
+        Ok(entries)
     }
 
     fn parse_directory_tree_with_preload(
@@ -254,7 +320,23 @@ impl VpkParser {
         tree_start: usize,
         tree_length: usize,
     ) -> Result<Vec<(VpkEntry, Vec<u8>)>> {
-        let mut entries = Vec::new();
+        let mut out = Vec::new();
+        let offsets = self.parse_directory_tree_with_offsets(tree_start, tree_length)?;
+        out.reserve(offsets.len());
+        for (entry, offset) in offsets {
+            let start = offset as usize;
+            let end = start + usize::from(entry.preload_bytes);
+            out.push((entry, self.buffer[start..end].to_vec()));
+        }
+        Ok(out)
+    }
+
+    fn walk_directory_tree(
+        &mut self,
+        tree_start: usize,
+        tree_length: usize,
+        mut on_entry: impl FnMut(VpkEntry, usize),
+    ) -> Result<()> {
         let tree_end = tree_start
             .checked_add(tree_length)
             .filter(|end| *end <= self.buffer.len())
@@ -290,19 +372,17 @@ impl VpkParser {
                         });
                     }
                     let entry = self.parse_entry(&ext, &path, &filename)?;
-                    let end = self.cursor + usize::from(entry.preload_bytes);
-                    let preload = self
-                        .buffer
-                        .get(self.cursor..end)
-                        .filter(|_| end <= tree_end)
-                        .ok_or(VpkError::CursorOverrun {
-                            cursor: self.cursor,
+                    let preload_offset = self.cursor;
+                    let end = preload_offset + usize::from(entry.preload_bytes);
+                    if end > tree_end {
+                        return Err(VpkError::CursorOverrun {
+                            cursor: preload_offset,
                             requested: usize::from(entry.preload_bytes),
                             buffer_size: tree_end,
-                        })?
-                        .to_vec();
+                        });
+                    }
                     self.cursor = end;
-                    entries.push((entry, preload));
+                    on_entry(entry, preload_offset);
                 }
             }
         }
@@ -312,7 +392,7 @@ impl VpkParser {
                 message: "VPK directory is missing its final terminator".into(),
             });
         }
-        Ok(entries)
+        Ok(())
     }
 
     fn read_tree_string(&mut self, tree_end: usize) -> Result<String> {
@@ -339,13 +419,22 @@ impl VpkParser {
         let terminator = self.read_u16()?;
 
         let normalized_path = if path == " " { "" } else { path };
-        let filename_with_ext = format!("{filename}.{ext}");
-        let path_parts: Vec<&str> = [normalized_path, &filename_with_ext]
-            .iter()
-            .filter(|s| !s.is_empty())
-            .copied()
-            .collect();
-        let full_path = path_parts.join("/");
+        let full_path = if normalized_path.is_empty() {
+            let mut s = String::with_capacity(filename.len() + 1 + ext.len());
+            s.push_str(filename);
+            s.push('.');
+            s.push_str(ext);
+            s
+        } else {
+            let mut s =
+                String::with_capacity(normalized_path.len() + 1 + filename.len() + 1 + ext.len());
+            s.push_str(normalized_path);
+            s.push('/');
+            s.push_str(filename);
+            s.push('.');
+            s.push_str(ext);
+            s
+        };
 
         Ok(VpkEntry {
             full_path,

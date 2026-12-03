@@ -75,7 +75,7 @@ struct SourceRowSpec<S: 'static> {
 
 fn source_list_row<S: 'static>(p: &Palette, kit: &Kit, spec: SourceRowSpec<S>) -> El {
     let switch_label = format!("Enable {}", spec.title);
-    let mut info = row()
+    let info = row()
         .grow(1.0)
         .min_w(0.0)
         .shrink()
@@ -115,9 +115,6 @@ fn source_list_row<S: 'static>(p: &Palette, kit: &Kit, spec: SourceRowSpec<S>) -
                         .truncate(),
                 ),
         );
-    if !spec.enabled {
-        info = info.opacity(0.65);
-    }
 
     let toggle = spec.on_toggle;
     row()
