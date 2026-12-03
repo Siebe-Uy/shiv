@@ -200,6 +200,10 @@ when the file is a reset. Pinned by
 `a_symlink_is_edited_at_its_target_and_keeps_its_mode`, and
 `a_steam_reset_refreshes_the_original_backup`.
 
+## Windows release binaries use the GUI subsystem
+
+`crates/shiv-rune/src/main.rs` sets `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so Windows release binaries launch directly into the GUI without spawning a persistent Command Prompt window whose closure terminates the app (issue `#8`), while debug builds keep console output. Pinned by `main_sets_windows_gui_subsystem_in_release` in `crates/shiv-rune/tests/guards.rs`.
+
 ## A second pair of eyes for every feature
 
 Every feature PR gets two review passes (core logic / trust boundaries, and
