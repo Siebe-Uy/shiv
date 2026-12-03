@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.15.1" date="2026-12-03">
+      <description>
+        <p>Fixes and performance work.</p>
+      </description>
+    </release>
     <release version="0.15.0" date="2026-12-03">
       <description>
         <p>CompLock header redesign with inline creator, site, Discord, and Ko-fi links across all 8 locales, animated HUD++ damage number previews, CompLock build 6860 data, and Rust 1.100.1 / Rune updates.</p>
