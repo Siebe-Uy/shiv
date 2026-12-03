@@ -2,6 +2,28 @@
 
 > Archived baselines and probes prior to the current summary in [perf-results.md](perf-results.md).
 
+## Baselines — lea, 2026-12-03 (`shiv-rune` hot-path + build/CI pass, Rune `dev` `763a7ba7`)
+
+Binary: local release build `target/release/shiv` (`45,205,240` bytes / `~43.11 MiB` stripped Linux ELF, `24,452,374` bytes gzipped with `lto = true`, `opt-level = 3`, `codegen-units = 1`, `strip = true`; `.text` = `29,289,474 B`, `.rodata` = `11,153,516 B`; `perf-diag` feature off by default). Probes ran under `nix develop` with isolated `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` / `XDG_DATA_HOME` on Hyprland `wayland-1`.
+
+| Dimension | Measured | Before (`main` `910e3de`) → After Delta | Reference / Gate |
+|---|---|---|---|
+| Warm idle (16 s) | **232.4 MB** `VmRSS` (`232,384 kB`) / **157.9 MB** `Pss` (`157,924 kB`) / **67.0 MB** `RssAnon` (`VmHWM 235.5 MB`) | `VmHWM` **-3.3 MB**, startup CPU ticks **66 → 31** (**-53 %**), `bin_pss` `29,380 kB` | Precomputed blurbs/thumbs + $O(1)$ lookup + cached header filters |
+| Cold idle (16 s) | **272.4 MB** `VmRSS` (`272,436 kB`) / **195.9 MB** `Pss` (`195,886 kB`) / **84.6 MB** `RssAnon` (`VmHWM 279.3 MB`) | `VmRSS` **-7.9 MB**, `Pss` **-7.7 MB**, `RssAnon` **-4.2 MB**, `VmHWM` **-16.5 MB**, ticks **142 → 89** (**-37 %**) | Zero-alloc ASCII HTML/BBCode blurb parser |
+| Idle RSS after 60 s more | **232.4 MB** (`232,384 kB`) warm / **272.4 MB** (`272,436 kB`) cold (**0 kB growth**, `0.0 %`) | Stays **0 kB** growth | leak gate: ±10 % |
+| Idle threads & CPU over 60 s | `Threads` **14 → 13** warm & cold; **+1** retirement tick (`31 → 32` warm, `89 → 90` cold) | Pool idle threads retired cleanly | bounded idle thread exit |
+| Mid-scroll RSS (50 s in 60 s scroll) | Run 1: `VmRSS` **279.2 MB** / `VmHWM` **279.2 MB** / `Pss` **202.9 MB** / `RssAnon` **92.2 MB**; Run 2: `VmRSS` **280.2 MB** / `VmHWM` **280.2 MB** / `Pss` **203.9 MB** / `RssAnon` **93.3 MB** | Eliminated Run 1 `318.2 MB` spike (`-39.0 MB` `VmRSS`, `-36.9 MB` `Pss`) | Precomputed `RowMeta` (`Arc<[RowMeta]>`) eliminates per-frame HTML parse & URL clones |
+| 60 s full-list scroll (120 Hz) | Run 1 (`7,174` frames): `cpu_total` p50 **1.32 ms**, p95 **1.91 ms**, p99 **2.18 ms**, max **8.63 ms**, **`over_16ms=0`** (`encode` p50 **111 µs**). Run 2 (`7,182` frames): `cpu_total` p50 **1.31 ms**, p95 **1.90 ms**, p99 **2.15 ms**, max **8.71 ms**, **`over_16ms=0`** (`encode` p50 **109 µs**) | Max frame **13.58–13.91 ms → 8.63–8.71 ms** (**-37 %**), p99 **2.73–2.76 ms → 2.15–2.18 ms** (**-21 %**), p95 **2.16–2.17 ms → 1.90–1.91 ms** (**-12 %**) | `< 16 ms` budget; 0 frames over budget |
+| Search keystroke → list rebuilt | **0.37–1.00 ms** per `SHIV_SEARCH_REFRESH` (`hazeskinmod`, 3 runs, 33 keystrokes); **`over_16ms=0`** (`cpu_total` p50 **279–432 µs**, p99/max **5.95–6.56 ms**) | Max frame **6.57–7.05 ms → 5.95–6.56 ms** (`over_16ms=0`) | `< 16 ms` per keystroke (>35× median margin) |
+| Stripped Linux ELF binary | **43.11 MiB** (`45,205,240` B ELF; `24,452,374` B gzipped) | `+3,712 B` (`+0.01 %`) ELF; `-2,074 B` gzipped | `< 25 MB` AppImage CI |
+| Workspace tests & dev profile | `cargo test --locked --workspace` **8.07 s** warm; `shiv-repair` **29.61 s → 1.15 s** (`0.93 s` test exec); `install_permit` **0.09 s** (`0.02 s` test exec, no nested `target/install-permit-check` rebuild) | **~25.7× faster** `shiv-repair` tests; eliminates 393 MB/28.6 s cold `install_permit` rebuild on CI | Dev deps `debug = false`, first-party `line-tables-only`; direct `rustc` metadata proof |
+
+- `alloc_ceilings`: 3/3 passed (`0.21 s`: `install_local_with`, `interchange`, `set_pak/25`); `interchange_import_peak`: 1/1 passed (`0.83 s`).
+- `reorder` Criterion (vs `before-final` on `main` `910e3de`): `move_mod/{25,50,99}` = `179.30 µs (-3.64 %) / 354.88 µs (-2.27 %) / 702.40 µs (-2.49 %)`; `set_pak/{25,50,99}` = `213.71 µs (-1.55 %) / 422.84 µs (-1.17 %) / 842.43 µs (-1.49 %)`; `group/{100,500,1000}` = `181.69 µs / 945.11 µs / 1.9108 ms` (within noise).
+- `catalog` Criterion: `catalog/list_mods/10000` = `22.189 ms` (`335.16 MiB/s`); `query/query_indices_search/10000` = `639.82 µs`; `query/query_indices_sort_name/10000` = `2.5107 ms`; `query/catalog_index_search_nonascii/10000` = `596.23 µs`; `query/catalog_index_sort_name/10000` = `10.274 µs` (all within ±2 % noise).
+
+---
+
 ## Baselines — lea, 2026-12-02 (`shiv-rune` v0.13.0, pre-refactor baseline)
 
 Binary: local release build `target/release/shiv` (`43,831,288` bytes / `~41.80 MiB` stripped Linux ELF). Probes ran under `nix develop` with isolated `XDG_*` directories on Hyprland `wayland-1`.
