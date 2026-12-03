@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "model": 1,
-  "requires_shiv": "0.7.0",
+  "requires_shiv": "0.12.0",
   "game": "6860",
   "fetched": "2026-11-27",
   "source": "https://deadlockconfig.com/"
