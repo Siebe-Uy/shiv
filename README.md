@@ -83,9 +83,10 @@ Download from the [latest release](../../releases/latest):
   an uninstaller (per user, no admin rights).
 - `Shiv-<version>-x64-portable.exe` — one file, run it from anywhere.
 
-The files are not code-signed, so SmartScreen may warn you: choose
+The files are not code-signed yet, so SmartScreen may warn you: choose
 **More info**, then **Run anyway**. A `.sha256` sits next to each file on
-the release page if you want to verify it.
+the release page if you want to verify it. See the
+[Code signing policy](CODE-SIGNING-POLICY.md) for planned Authenticode signing.
 
 ### Linux: AppImage
 

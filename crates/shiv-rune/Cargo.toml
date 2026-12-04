@@ -38,3 +38,6 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 
 [build-dependencies]
 rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd", features = ["codegen"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
