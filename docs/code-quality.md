@@ -90,7 +90,7 @@ every byte untouched. Pinned by
   validates tracker accounts (`steam_user::parse_account_id` / `VALID` accounts
   only, `https://` URLs via `link::is_web_link`), and writes atomically via
   `fs_util::write_atomic`. Self-update checksum/asset verification pins
-  GitHub release origins and verified SHA-256 digests (`updater.rs`).
+  GitHub release origins and require a valid minisign signature against the compiled-in `UPDATE_PUBLIC_KEY` (`updater.rs`, `shiv_api::verify_release_signature`).
 
 ## One lock for everything that touches pak numbers
 
