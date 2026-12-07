@@ -897,6 +897,7 @@ mod tests {
                 .ok()
                 .map(|st| vec![st]),
             unverified: None,
+            files: None,
         };
         let _ = sidecar::write(dir.path(), &sc);
         fs::write(&vpk_path, b"stale-other-bytes").unwrap_or_else(|_| unreachable!());

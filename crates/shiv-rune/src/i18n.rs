@@ -949,6 +949,38 @@ pub(crate) fn browse_detail_choose_file() -> &'static str {
     tr(k!("browse.detail.choose_file"))
 }
 
+pub(crate) fn browse_files_label() -> &'static str {
+    tr(k!("browse.files"))
+}
+
+pub(crate) fn browse_picker_select_all() -> &'static str {
+    tr(k!("browse.picker.select_all"))
+}
+
+pub(crate) fn browse_picker_mode_add() -> &'static str {
+    tr(k!("browse.picker.mode_add"))
+}
+
+pub(crate) fn browse_picker_mode_replace() -> &'static str {
+    tr(k!("browse.picker.mode_replace"))
+}
+
+pub(crate) fn browse_picker_available(count: usize) -> String {
+    I18N.plural_format(p_k!("browse.picker.available"), count as u64, &[])
+}
+
+pub(crate) fn browse_picker_selected(count: usize) -> String {
+    I18N.plural_format(p_k!("browse.picker.selected"), count as u64, &[])
+}
+
+pub(crate) fn browse_picker_install_count(count: usize) -> String {
+    I18N.plural_format(p_k!("browse.picker.install"), count as u64, &[])
+}
+
+pub(crate) fn browse_picker_add_count(count: usize) -> String {
+    I18N.plural_format(p_k!("browse.picker.add"), count as u64, &[])
+}
+
 pub(crate) fn browse_detail_sources_kicker() -> &'static str {
     tr(k!("browse.detail.sources_kicker"))
 }

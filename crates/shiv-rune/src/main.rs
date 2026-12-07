@@ -1583,8 +1583,67 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+fn handle_download_picker_key(
+    picker: &browse::DownloadPickerModal,
+    ev: &rune::KeyEvent,
+    tx: &mut Tx,
+) -> bool {
+    const PICKER_KEY_STEP: f32 = 48.0;
+    if tx.text_focused() || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift {
+        return false;
+    }
+    let cur = f32::from_bits(picker.scroll_y_bits.load(Ordering::Relaxed));
+    let max = f32::from_bits(picker.max_scroll_bits.load(Ordering::Relaxed));
+    match ev.key {
+        Key::Down => {
+            let raw = cur + PICKER_KEY_STEP;
+            let next = if max > 0.0 { raw.min(max) } else { raw };
+            picker
+                .scroll_y_bits
+                .store(next.to_bits(), Ordering::Relaxed);
+            tx.scroll_to_y("download-picker-scroll", next);
+            true
+        }
+        Key::Up => {
+            let next = (cur - PICKER_KEY_STEP).max(0.0);
+            picker
+                .scroll_y_bits
+                .store(next.to_bits(), Ordering::Relaxed);
+            tx.scroll_to_y("download-picker-scroll", next);
+            true
+        }
+        Key::PageDown => {
+            tx.scroll_page("download-picker-scroll", 1);
+            true
+        }
+        Key::PageUp => {
+            tx.scroll_page("download-picker-scroll", -1);
+            true
+        }
+        Key::Home => {
+            picker
+                .scroll_y_bits
+                .store(0.0_f32.to_bits(), Ordering::Relaxed);
+            tx.scroll_to_y("download-picker-scroll", 0.0);
+            true
+        }
+        Key::End => {
+            if max > 0.0 {
+                picker.scroll_y_bits.store(max.to_bits(), Ordering::Relaxed);
+            }
+            tx.scroll_to_bottom_instant("download-picker-scroll");
+            true
+        }
+        _ => false,
+    }
+}
+
 fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
+        if st.browse.download_picker.is_some() {
+            st.browse.download_picker = None;
+            return true;
+        }
         if st.browse.registries_modal_open {
             st.browse.registries_modal_open = false;
             return true;
@@ -1613,6 +1672,11 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
             st.repair.confirm = None;
             return true;
         }
+    }
+    if let Some(picker) = &st.browse.download_picker
+        && handle_download_picker_key(picker, ev, tx)
+    {
+        return true;
     }
     if !tx.text_focused()
         && !st.is_sample
@@ -2141,6 +2205,10 @@ pub(crate) mod tests {
                 i18n::performance_staged_preset(shiv_core::perf::Tier::Sweaty, 1),
                 i18n::settings_sources_configured_count(2),
                 i18n::crosshair_steam_account("64826869"),
+                i18n::browse_picker_available(3),
+                i18n::browse_picker_selected(2),
+                i18n::browse_picker_install_count(2),
+                i18n::browse_picker_add_count(2),
             ] {
                 assert!(!sample.is_empty(), "empty sample for {id}");
                 assert!(
@@ -2847,5 +2915,219 @@ pub(crate) mod tests {
         });
         rt.frame(0.0);
         assert!(rt.find("inst-repair-avail").is_some());
+    }
+
+    #[test]
+    fn download_picker_scrolls_with_wheel_and_keys_and_toggles_multi_select() {
+        let _i18n_guard = lock_i18n();
+        let mut s = State::new_for_test();
+        let entries: Vec<browse::DownloadPickerEntry> = (0..20)
+            .map(|i| browse::DownloadPickerEntry {
+                file: shiv_api::DownloadFile {
+                    url: format!("https://example.test/file-{i}.zip"),
+                    name: format!("warden_part_{i:02}.zip"),
+                    size: Some(1024 * (u64::try_from(i).unwrap_or(0) + 1)),
+                    md5_checksum: None,
+                },
+                sha256: None,
+                resolver: None,
+            })
+            .collect();
+        let installed: std::collections::BTreeSet<String> =
+            ["warden_part_00.zip".to_owned()].into_iter().collect();
+        s.browse.installed_ids.insert("mod-0".into());
+        s.browse
+            .installed_files_by_id
+            .insert("mod-0".into(), installed.clone());
+        s.browse.download_picker = Some(browse::DownloadPickerModal::new(
+            "mod-0".into(),
+            "Warden Remodel".into(),
+            entries,
+            installed,
+            true,
+            browse::PickerInstallMode::Add,
+            None,
+        ));
+
+        let mut rt = Runtime::new(
+            s,
+            shell::view,
+            (1320.0, 900.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+
+        // Installed Browse row offers "Files" action so users can add more files.
+        assert!(rt.find("br-files-mod-0").is_some());
+        assert!(rt.find("download-picker-dlg").is_some());
+        assert!(rt.find("download-picker-mode").is_some());
+
+        let scroll_rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("download-picker-scroll"))
+            .expect("download-picker-scroll element")
+            .rect;
+        let viewport_h = scroll_rect[3] - scroll_rect[1];
+        assert!(
+            viewport_h <= 361.0,
+            "download picker viewport must stay bounded to max_h(360), got {viewport_h}"
+        );
+
+        let (_, y_before) = rt.find("dl-file-0").expect("first picker row");
+
+        // Mouse wheel over the bounded list viewport must scroll rows upward.
+        let wx = f32::midpoint(scroll_rect[0], scroll_rect[2]);
+        let wy = f32::midpoint(scroll_rect[1], scroll_rect[3]);
+        rt.wheel(wx, wy, -120.0);
+        rt.frame(0.016);
+        let (_, y_after_wheel) = rt.find("dl-file-0").expect("row after wheel");
+        assert!(
+            y_after_wheel < y_before - 40.0,
+            "wheel must scroll download picker list: before={y_before}, after={y_after_wheel}"
+        );
+
+        // Keyboard Up/Down/PageDown/Home/End work via on_key_capture_event.
+        rt.update(|st, tx| {
+            let home = rune::KeyEvent {
+                key: Key::Home,
+                mods: rune::Mods::default(),
+            };
+            assert!(on_key_capture_event(st, &home, tx));
+        });
+        rt.frame(0.016);
+        let (_, y_at_home) = rt.find("dl-file-0").expect("row at home");
+        assert!(
+            (y_at_home - y_before).abs() < 2.0,
+            "Home must return to top: before={y_before}, at_home={y_at_home}"
+        );
+
+        for _ in 0..3 {
+            rt.update(|st, tx| {
+                let down = rune::KeyEvent {
+                    key: Key::Down,
+                    mods: rune::Mods::default(),
+                };
+                assert!(on_key_capture_event(st, &down, tx));
+            });
+            rt.frame(0.016);
+        }
+        let (_, y_after_down) = rt.find("dl-file-0").expect("row after down keys");
+        assert!(
+            y_after_down < y_before - 80.0,
+            "Down keys must scroll download picker list: before={y_before}, after={y_after_down}"
+        );
+
+        rt.update(|st, tx| {
+            let up = rune::KeyEvent {
+                key: Key::Up,
+                mods: rune::Mods::default(),
+            };
+            assert!(on_key_capture_event(st, &up, tx));
+        });
+        rt.frame(0.016);
+        let (_, y_after_up) = rt.find("dl-file-0").expect("row after up key");
+        assert!(
+            y_after_up > y_after_down + 20.0,
+            "Up key must scroll download picker back up: down={y_after_down}, up={y_after_up}"
+        );
+
+        rt.update(|st, tx| {
+            let end = rune::KeyEvent {
+                key: Key::End,
+                mods: rune::Mods::default(),
+            };
+            assert!(on_key_capture_event(st, &end, tx));
+        });
+        rt.frame(0.016);
+        let (_, y_at_end) = rt.find("dl-file-0").expect("row at end");
+        assert!(
+            y_at_end < y_after_down - 100.0,
+            "End must scroll to bottom: down={y_after_down}, end={y_at_end}"
+        );
+
+        // Return to top and verify both checkbox clicks and row clicks toggle once (never double-toggle).
+        rt.update(|st, tx| {
+            let home = rune::KeyEvent {
+                key: Key::Home,
+                mods: rune::Mods::default(),
+            };
+            assert!(on_key_capture_event(st, &home, tx));
+        });
+        rt.frame(0.016);
+
+        let (cx, cy) = rt.find("dl-check-1").expect("checkbox 1");
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state.browse.download_picker.as_ref().map(|p| p
+                .selected
+                .iter()
+                .copied()
+                .collect::<Vec<_>>()),
+            Some(vec![1]),
+            "clicking checkbox must toggle row 1 on once"
+        );
+
+        let (rx, ry) = rt.find("dl-file-2").expect("row 2");
+        rt.pointer_move(rx, ry);
+        rt.pointer_down(rx, ry);
+        rt.pointer_up(rx, ry);
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state.browse.download_picker.as_ref().map(|p| p
+                .selected
+                .iter()
+                .copied()
+                .collect::<Vec<_>>()),
+            Some(vec![1, 2]),
+            "clicking row must toggle row 2 on once"
+        );
+
+        let (ax, ay) = rt
+            .find("download-picker-toggle-all")
+            .expect("select all button");
+        rt.pointer_move(ax, ay);
+        rt.pointer_down(ax, ay);
+        rt.pointer_up(ax, ay);
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state
+                .browse
+                .download_picker
+                .as_ref()
+                .map(|p| p.selected.len()),
+            Some(20)
+        );
+
+        let (ax2, ay2) = rt
+            .find("download-picker-toggle-all")
+            .expect("clear selection button");
+        rt.pointer_move(ax2, ay2);
+        rt.pointer_down(ax2, ay2);
+        rt.pointer_up(ax2, ay2);
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state
+                .browse
+                .download_picker
+                .as_ref()
+                .map(|p| p.selected.len()),
+            Some(0)
+        );
+
+        rt.update(|st, tx| {
+            let esc = rune::KeyEvent {
+                key: Key::Escape,
+                mods: rune::Mods::default(),
+            };
+            assert!(on_key_capture_event(st, &esc, tx));
+            assert!(st.browse.download_picker.is_none());
+        });
     }
 }

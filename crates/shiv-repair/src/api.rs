@@ -2456,6 +2456,7 @@ mod tests {
                 source: None,
                 stamps: None,
                 unverified: None,
+                files: None,
             },
         )
         .unwrap();

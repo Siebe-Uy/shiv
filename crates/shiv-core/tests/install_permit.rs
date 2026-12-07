@@ -11,7 +11,8 @@ use shiv_core::addons::InstalledVpk;
 use shiv_core::complock;
 use shiv_core::game::GamePaths;
 use shiv_core::install::{
-    self, InstallError, InstallPermit, Limits, ModMeta, Replaced, SlotChoice, SlotPlaced,
+    self, InstallError, InstallMode, InstallPermit, Limits, ModMeta, Replaced, SlotChoice,
+    SlotPlaced,
 };
 use shiv_core::registry::{self, AddedSource, RegistryError};
 use shiv_core::reset::{self, Backup, ResetError};
@@ -86,6 +87,25 @@ fn public_pak_entrypoints_require_install_permit() {
         &std::sync::atomic::AtomicBool,
         InstallPermit<'_>,
     ) -> Result<Sidecar, InstallError> = install::install_with_limits_cancel;
+    let _: fn(
+        &[PathBuf],
+        ModMeta,
+        InstallMode,
+        &GamePaths,
+        fn() -> bool,
+        &std::sync::atomic::AtomicBool,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, InstallError> = install::install_archives_with_cancel;
+    let _: fn(
+        &[PathBuf],
+        ModMeta,
+        InstallMode,
+        &GamePaths,
+        fn() -> bool,
+        Limits,
+        &std::sync::atomic::AtomicBool,
+        InstallPermit<'_>,
+    ) -> Result<Sidecar, InstallError> = install::install_archives_with_limits_cancel;
     let _: fn(
         &[PathBuf],
         ModMeta,

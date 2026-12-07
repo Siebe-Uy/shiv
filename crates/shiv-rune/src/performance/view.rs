@@ -232,7 +232,11 @@ fn pending_review_list<S: 'static>(
                 ),
         );
     }
-    el().w_full()
+    col()
+        .key("perf-pending-scroll")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
         .max_h(190.0)
         .scroll(ScrollSpec::default())
         .child(list.pr(12.0))

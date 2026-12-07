@@ -12,7 +12,7 @@ use shiv_api::{ModDto, SortKey};
 use shiv_app::format::{fmt_count, fmt_count_with_suffix};
 use shiv_app::source_filter::SourceKey;
 
-use super::worker::start_install;
+use super::worker::{start_add_files, start_install};
 use super::{
     BrowseState, CARD_TITLE, CategoryFilter, Hooks, LoadStatus, METRIC, ROW_HEIGHT, SORTS,
 };
@@ -43,6 +43,8 @@ pub(super) fn install_control<S: 'static>(
                     .child(
                         text(if inst.installing {
                             i18n::installing_label().to_owned()
+                        } else if let Some((cur, total)) = inst.file_step {
+                            format!("{cur}/{total} · {}%", inst.pct)
                         } else {
                             format!("{}%", inst.pct)
                         })
@@ -63,7 +65,22 @@ pub(super) fn install_control<S: 'static>(
     }
 
     if state.installed_ids.contains(&mod_dto.id) {
-        return ui_kit::pill(i18n::installed_label(), p.ok_soft, p.ok.alpha(0.45), p.ok);
+        let badge = ui_kit::pill(i18n::installed_label(), p.ok_soft, p.ok.alpha(0.45), p.ok);
+        if state.unavailable_reasons.contains_key(&mod_dto.id) {
+            return badge;
+        }
+        let mid = mod_dto.id.clone();
+        let mut files_btn = Button::new(i18n::browse_files_label())
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut S| start_add_files(s, mid.clone(), hooks));
+        if game_running {
+            files_btn = files_btn.state(rune_kit::State::Disabled);
+        }
+        return row().gap(6.0).center_y().child(badge).child(
+            el().key(format!("br-files-{}", mod_dto.id))
+                .child(files_btn.build(kit)),
+        );
     }
 
     if let Some(reason) = state.unavailable_reasons.get(&mod_dto.id) {
@@ -636,7 +653,11 @@ fn category_checklist_bar<S: 'static>(
                 ),
         )
         .child(
-            el().w_full()
+            col()
+                .key("category-checklist-scroll")
+                .w_full()
+                .shrink()
+                .min_h(0.0)
                 .max_h(220.0)
                 .scroll(ScrollSpec::default())
                 .child(list.pr(12.0))

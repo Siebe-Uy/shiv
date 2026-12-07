@@ -440,6 +440,18 @@ impl Default for Limits {
     }
 }
 
+/// How installing archives for a `mod_id` handles an existing sidecar on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InstallMode {
+    /// Replace any previously installed VPKs of `meta.mod_id` (stashing them
+    /// for Restore previous). Used for fresh installs and updates.
+    #[default]
+    Replace,
+    /// Keep previously installed VPKs of `meta.mod_id` on disk and append the
+    /// newly extracted VPKs to the same sidecar.
+    Append,
+}
+
 /// Install an archive ([`install_with`] with the real running-game check).
 ///
 /// # Errors
@@ -592,6 +604,107 @@ fn install_with_limits_cancel_source(
     }
     let staged = collect_vpks(staging.path())?;
     place_and_record(addons_dir, &staged, meta, source, old)
+}
+
+/// Install one or more mod archives as a single mod entry (`meta.mod_id`).
+///
+/// Each archive is validated and extracted into its own staging subdirectory
+/// so identically named `pakNN_dir.vpk` files across archives never collide.
+/// Under [`InstallMode::Append`], previously installed VPKs of `meta.mod_id`
+/// stay on disk and the new VPKs are appended to the sidecar.
+///
+/// # Errors
+///
+/// As [`install_archives_with_limits_cancel`].
+pub fn install_archives_with_cancel(
+    archives: &[PathBuf],
+    meta: ModMeta,
+    mode: InstallMode,
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+    cancel: &AtomicBool,
+    permit: InstallPermit<'_>,
+) -> Result<Sidecar, InstallError> {
+    install_archives_with_limits_cancel(
+        archives,
+        meta,
+        mode,
+        paths,
+        game_running,
+        Limits::default(),
+        cancel,
+        permit,
+    )
+}
+
+/// [`install_archives_with_cancel`] with explicit extraction limits shared
+/// across all archives in the batch.
+///
+/// # Errors
+///
+/// As [`install_with_limits_cancel`], plus [`InstallError::NoVpk`] when
+/// `archives` is empty or any selected archive contains no VPK.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "public multi-archive install entrypoint mirroring install_with_limits_cancel"
+)]
+pub fn install_archives_with_limits_cancel(
+    archives: &[PathBuf],
+    meta: ModMeta,
+    mode: InstallMode,
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+    limits: Limits,
+    cancel: &AtomicBool,
+    _permit: InstallPermit<'_>,
+) -> Result<Sidecar, InstallError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(InstallError::Cancelled);
+    }
+    if game_running() {
+        return Err(InstallError::GameRunning);
+    }
+    if archives.is_empty() {
+        return Err(InstallError::NoVpk);
+    }
+    let formats: Vec<Format> = archives
+        .iter()
+        .map(|archive| detect_format(archive))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let addons_dir = paths.addons.as_path();
+    clean_stale_staging(addons_dir);
+
+    // Validate mod id before writing; ignore a corrupt old sidecar so reinstall stays unblocked.
+    let old = match sidecar::read(addons_dir, &meta.mod_id) {
+        Ok(s) => s,
+        Err(SidecarError::Parse { .. }) => None,
+        Err(e) => return Err(e.into()),
+    };
+
+    let staging = Staging::create(addons_dir)?;
+    let mut budget = Budget {
+        remaining: limits.max_bytes,
+        exceeded: false,
+    };
+    let mut staged = Vec::new();
+    for (idx, (archive, format)) in archives.iter().zip(formats).enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(InstallError::Cancelled);
+        }
+        let sub = staging.path().join(format!("{idx:04}"));
+        fs::create_dir_all(&sub).map_err(io_err(&sub))?;
+        extract_with_budget(format, archive, &sub, limits, &mut budget, cancel)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(InstallError::Cancelled);
+        }
+        let found = collect_vpks(&sub)?;
+        if found.is_empty() {
+            return Err(InstallError::NoVpk);
+        }
+        staged.extend(found);
+    }
+    place_and_record_with_mode(addons_dir, &staged, meta, None, None, old, mode)
 }
 
 /// Install several plain VPK files (already extracted, for example from an
@@ -1001,6 +1114,14 @@ fn remove_occupants(
     Ok(replaced)
 }
 
+struct RecordSpec {
+    meta: ModMeta,
+    notes: Option<String>,
+    source: Option<String>,
+    old: Option<Sidecar>,
+    mode: InstallMode,
+}
+
 /// The shared tail of the install paths: give the staged VPKs free pak
 /// slots, move them in and record the sidecar, then drop the replaced
 /// files of an earlier version of the same mod.
@@ -1011,7 +1132,15 @@ fn place_and_record(
     source: Option<String>,
     old: Option<Sidecar>,
 ) -> Result<Sidecar, InstallError> {
-    place_and_record_with_notes(addons_dir, staged, meta, None, source, old)
+    place_and_record_with_mode(
+        addons_dir,
+        staged,
+        meta,
+        None,
+        source,
+        old,
+        InstallMode::Replace,
+    )
 }
 
 fn place_and_record_with_notes(
@@ -1022,11 +1151,42 @@ fn place_and_record_with_notes(
     source: Option<String>,
     old: Option<Sidecar>,
 ) -> Result<Sidecar, InstallError> {
+    place_and_record_with_mode(
+        addons_dir,
+        staged,
+        meta,
+        notes,
+        source,
+        old,
+        InstallMode::Replace,
+    )
+}
+
+fn place_and_record_with_mode(
+    addons_dir: &Path,
+    staged: &[StagedVpk],
+    meta: ModMeta,
+    notes: Option<String>,
+    source: Option<String>,
+    old: Option<Sidecar>,
+    mode: InstallMode,
+) -> Result<Sidecar, InstallError> {
     if staged.is_empty() {
         return Err(InstallError::NoVpk);
     }
     let numbers = allocate_paks(addons_dir, staged.len())?;
-    place_numbered_with_notes(addons_dir, staged, &numbers, meta, notes, source, old)
+    place_numbered_with_spec(
+        addons_dir,
+        staged,
+        &numbers,
+        RecordSpec {
+            meta,
+            notes,
+            source,
+            old,
+            mode,
+        },
+    )
 }
 
 /// Move `staged` in on `numbers` (one per VPK), record the sidecar, then
@@ -1039,18 +1199,33 @@ fn place_numbered(
     source: Option<String>,
     old: Option<Sidecar>,
 ) -> Result<Sidecar, InstallError> {
-    place_numbered_with_notes(addons_dir, staged, numbers, meta, None, source, old)
+    place_numbered_with_spec(
+        addons_dir,
+        staged,
+        numbers,
+        RecordSpec {
+            meta,
+            notes: None,
+            source,
+            old,
+            mode: InstallMode::Replace,
+        },
+    )
 }
 
-fn place_numbered_with_notes(
+fn place_numbered_with_spec(
     addons_dir: &Path,
     staged: &[StagedVpk],
     numbers: &[u32],
-    meta: ModMeta,
-    notes: Option<String>,
-    source: Option<String>,
-    old: Option<Sidecar>,
+    spec: RecordSpec,
 ) -> Result<Sidecar, InstallError> {
+    let RecordSpec {
+        meta,
+        notes,
+        source,
+        old,
+        mode,
+    } = spec;
     let mut plan: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut new_names = Vec::with_capacity(staged.len());
     let mut placed: Vec<Vec<PathBuf>> = Vec::with_capacity(staged.len());
@@ -1092,27 +1267,15 @@ fn place_numbered_with_notes(
             return Err(e.into());
         }
     };
-    let new_sidecar = Sidecar {
-        mod_id: meta.mod_id,
-        name: meta.name,
-        version: meta.version,
-        version_label: meta.version_label,
-        thumbnail_url: meta.thumbnail_url,
-        vpks: new_names,
-        nsfw: Some(meta.nsfw),
-        hero: meta.hero,
-        category: meta.category,
-        notes: notes.or_else(|| old.as_ref().and_then(|s| s.notes.clone())),
-        source,
-        stamps: Some(stamps),
-        unverified: None,
-    };
+    let new_sidecar =
+        build_placed_sidecar(meta, notes, source, old.as_ref(), mode, new_names, stamps);
     if let Err(e) = sidecar::write(addons_dir, &new_sidecar) {
         rollback(&moved);
         return Err(e.into());
     }
 
-    if let Some(old) = old
+    if mode == InstallMode::Replace
+        && let Some(old) = old
         && !replaced_files_kept(addons_dir, &old, &new_sidecar.vpks)
     {
         for name in &old.vpks {
@@ -1123,6 +1286,59 @@ fn place_numbered_with_notes(
     }
     ensure_addons_mounted(addons_dir);
     Ok(new_sidecar)
+}
+
+fn build_placed_sidecar(
+    meta: ModMeta,
+    notes: Option<String>,
+    source: Option<String>,
+    old: Option<&Sidecar>,
+    mode: InstallMode,
+    new_names: Vec<String>,
+    stamps: Vec<sidecar::Stamp>,
+) -> Sidecar {
+    let append_prev = (mode == InstallMode::Append).then_some(old).flatten();
+    let (vpks, combined_stamps, sidecar_source, recorded_files, unverified) =
+        if let Some(prev) = append_prev {
+            let mut vpks = Vec::with_capacity(prev.vpks.len() + new_names.len());
+            vpks.extend(prev.vpks.iter().cloned());
+            vpks.extend(new_names);
+            let combined_stamps = prev
+                .stamps
+                .as_ref()
+                .filter(|prev_stamps| prev_stamps.len() == prev.vpks.len())
+                .map(|prev_stamps| {
+                    let mut all = Vec::with_capacity(prev_stamps.len() + stamps.len());
+                    all.extend(prev_stamps.iter().copied());
+                    all.extend(stamps);
+                    all
+                });
+            (
+                vpks,
+                combined_stamps,
+                source.or_else(|| prev.source.clone()),
+                prev.files.clone(),
+                prev.unverified,
+            )
+        } else {
+            (new_names, Some(stamps), source, None, None)
+        };
+    Sidecar {
+        mod_id: meta.mod_id,
+        name: meta.name,
+        version: meta.version,
+        version_label: meta.version_label,
+        thumbnail_url: meta.thumbnail_url,
+        vpks,
+        nsfw: Some(meta.nsfw),
+        hero: meta.hero,
+        category: meta.category,
+        notes: notes.or_else(|| old.and_then(|s| s.notes.clone())),
+        source: sidecar_source,
+        stamps: combined_stamps,
+        unverified,
+        files: recorded_files,
+    }
 }
 
 /// Mount `citadel/addons` once a mod is on disk. Idempotent. A missing or
@@ -1675,11 +1891,22 @@ fn extract(
         remaining: limits.max_bytes,
         exceeded: false,
     };
+    extract_with_budget(format, archive, dest, limits, &mut budget, cancel)
+}
+
+fn extract_with_budget(
+    format: Format,
+    archive: &Path,
+    dest: &Path,
+    limits: Limits,
+    budget: &mut Budget,
+    cancel: &AtomicBool,
+) -> Result<(), InstallError> {
     match format {
-        Format::Zip => extract_zip(archive, dest, limits, &mut budget, cancel),
-        Format::Rar => extract_rar(archive, dest, limits, &mut budget, cancel),
-        Format::SevenZ => extract_7z(archive, dest, limits, &mut budget, cancel),
-        Format::Vpk => copy_vpk(archive, dest, &mut budget, cancel),
+        Format::Zip => extract_zip(archive, dest, limits, budget, cancel),
+        Format::Rar => extract_rar(archive, dest, limits, budget, cancel),
+        Format::SevenZ => extract_7z(archive, dest, limits, budget, cancel),
+        Format::Vpk => copy_vpk(archive, dest, budget, cancel),
     }
 }
 
@@ -2494,6 +2721,7 @@ fn build_replacement_sidecar(
             sc.hero = None;
             sc.category = None;
             sc.unverified = None;
+            sc.files = None;
         }
         sc.source = source;
         sc.stamps = stamps_for(&sc.vpks)?;
@@ -2518,6 +2746,7 @@ fn build_replacement_sidecar(
             source,
             stamps,
             unverified: None,
+            files: None,
         })
     }
 }

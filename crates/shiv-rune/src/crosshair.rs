@@ -623,8 +623,12 @@ fn controls_column<S: 'static>(
     let pips_card = crosshair_pips_card(cfg, p, kit, write);
     let dot_card = crosshair_dot_card(cfg, p, kit, write);
 
-    el().w(380.0)
+    col()
+        .key("crosshair-controls-scroll")
+        .w(380.0)
         .h_full()
+        .shrink()
+        .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(
             col()

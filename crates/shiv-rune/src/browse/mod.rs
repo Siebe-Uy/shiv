@@ -124,14 +124,102 @@ pub(crate) enum LoadStatus {
 pub(crate) struct ActiveInstall {
     pub(crate) pct: u8,
     pub(crate) installing: bool,
+    pub(crate) file_step: Option<(usize, usize)>,
     pub(crate) cancel: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerInstallMode {
+    Replace,
+    Add,
+}
+
+#[derive(Clone)]
+pub(crate) struct DownloadPickerEntry {
+    pub(crate) file: DownloadFile,
+    pub(crate) sha256: Option<String>,
+    pub(crate) resolver: Option<String>,
 }
 
 #[derive(Clone)]
 pub(crate) struct DownloadPickerModal {
     pub(crate) mod_id: String,
     pub(crate) mod_name: String,
-    pub(crate) files: Vec<DownloadFile>,
+    pub(crate) entries: Vec<DownloadPickerEntry>,
+    pub(crate) selected: BTreeSet<usize>,
+    pub(crate) installed_files: BTreeSet<String>,
+    pub(crate) already_installed: bool,
+    pub(crate) mode: PickerInstallMode,
+    pub(crate) allowed_origins: Option<Vec<String>>,
+    pub(crate) scroll_y_bits: Arc<AtomicU32>,
+    pub(crate) max_scroll_bits: Arc<AtomicU32>,
+}
+
+impl DownloadPickerModal {
+    pub(crate) fn new(
+        mod_id: String,
+        mod_name: String,
+        entries: Vec<DownloadPickerEntry>,
+        installed_files: BTreeSet<String>,
+        already_installed: bool,
+        mode: PickerInstallMode,
+        allowed_origins: Option<Vec<String>>,
+    ) -> Self {
+        let mut selected = BTreeSet::new();
+        if mode == PickerInstallMode::Replace && already_installed && !installed_files.is_empty() {
+            for (idx, entry) in entries.iter().enumerate() {
+                if installed_files.contains(entry.file.name.trim()) {
+                    selected.insert(idx);
+                }
+            }
+        }
+        Self {
+            mod_id,
+            mod_name,
+            entries,
+            selected,
+            installed_files,
+            already_installed,
+            mode,
+            allowed_origins,
+            scroll_y_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+            max_scroll_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+        }
+    }
+
+    pub(crate) fn toggle(&mut self, idx: usize) {
+        if idx < self.entries.len() && !self.selected.remove(&idx) {
+            self.selected.insert(idx);
+        }
+    }
+
+    pub(crate) fn select_all(&mut self) {
+        self.selected.extend(0..self.entries.len());
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.selected.clear();
+    }
+
+    pub(crate) fn selected_entries(&self) -> Vec<DownloadPickerEntry> {
+        self.selected
+            .iter()
+            .filter_map(|&idx| self.entries.get(idx).cloned())
+            .collect()
+    }
+
+    pub(crate) fn selected_total_bytes(&self) -> u64 {
+        self.selected
+            .iter()
+            .filter_map(|&idx| self.entries.get(idx)?.file.size)
+            .sum()
+    }
+
+    pub(crate) fn is_entry_installed(&self, idx: usize) -> bool {
+        self.entries
+            .get(idx)
+            .is_some_and(|e| self.installed_files.contains(e.file.name.trim()))
+    }
 }
 
 #[derive(Clone)]
@@ -382,6 +470,7 @@ pub(crate) struct BrowseState {
     pub(crate) detail: Option<DetailSession>,
     pub(crate) detail_tabs: DetailTabsState,
     pub(crate) installed_ids: BTreeSet<String>,
+    pub(crate) installed_files_by_id: BTreeMap<String, BTreeSet<String>>,
     pub(crate) active_installs: BTreeMap<String, ActiveInstall>,
     pub(crate) download_picker: Option<DownloadPickerModal>,
     pub(crate) registries_modal_open: bool,
@@ -425,6 +514,7 @@ impl BrowseState {
             detail: None,
             detail_tabs: DetailTabsState::new(),
             installed_ids: BTreeSet::new(),
+            installed_files_by_id: BTreeMap::new(),
             active_installs: BTreeMap::new(),
             download_picker: None,
             registries_modal_open: false,
@@ -1166,5 +1256,82 @@ mod tests {
         assert!(state.bundle.row_meta[0].thumb_url.is_some());
         assert_eq!(state.cached_source_total, 2);
         assert!(!state.cached_quick_categories.is_empty());
+    }
+
+    #[test]
+    fn download_picker_modal_tracks_selection_totals_and_installed_files() {
+        let entries = vec![
+            DownloadPickerEntry {
+                file: DownloadFile {
+                    url: "https://example.test/1".into(),
+                    name: "warden_remodel.zip".into(),
+                    size: Some(1_000),
+                    md5_checksum: None,
+                },
+                sha256: None,
+                resolver: None,
+            },
+            DownloadPickerEntry {
+                file: DownloadFile {
+                    url: "https://example.test/2".into(),
+                    name: "warden_portrait.zip".into(),
+                    size: Some(250),
+                    md5_checksum: None,
+                },
+                sha256: None,
+                resolver: None,
+            },
+            DownloadPickerEntry {
+                file: DownloadFile {
+                    url: "https://example.test/3".into(),
+                    name: "warden_poses.zip".into(),
+                    size: None,
+                    md5_checksum: None,
+                },
+                sha256: None,
+                resolver: None,
+            },
+        ];
+        let installed: BTreeSet<String> = ["warden_remodel.zip".to_owned()].into_iter().collect();
+
+        let mut add_picker = DownloadPickerModal::new(
+            "m1".into(),
+            "Warden Remodel".into(),
+            entries.clone(),
+            installed.clone(),
+            true,
+            PickerInstallMode::Add,
+            None,
+        );
+        assert!(add_picker.selected.is_empty());
+        assert!(add_picker.is_entry_installed(0));
+        assert!(!add_picker.is_entry_installed(1));
+
+        add_picker.toggle(1);
+        add_picker.toggle(2);
+        assert_eq!(add_picker.selected_entries().len(), 2);
+        assert_eq!(add_picker.selected_total_bytes(), 250);
+
+        add_picker.toggle(1);
+        assert_eq!(add_picker.selected_entries().len(), 1);
+        add_picker.select_all();
+        assert_eq!(add_picker.selected.len(), 3);
+        assert_eq!(add_picker.selected_total_bytes(), 1_250);
+        add_picker.clear_selection();
+        assert!(add_picker.selected.is_empty());
+
+        let replace_picker = DownloadPickerModal::new(
+            "m1".into(),
+            "Warden Remodel".into(),
+            entries,
+            installed,
+            true,
+            PickerInstallMode::Replace,
+            None,
+        );
+        assert_eq!(
+            replace_picker.selected.iter().copied().collect::<Vec<_>>(),
+            vec![0]
+        );
     }
 }

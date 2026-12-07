@@ -643,6 +643,7 @@ mod tests {
             source: None,
             stamps: Some(vec![stamp]),
             unverified: None,
+            files: None,
         }
     }
 

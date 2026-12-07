@@ -871,6 +871,7 @@ fn sidecar_with_traversal_vpk_name_deletes_nothing_outside_addons() {
         source: None,
         stamps: None,
         unverified: None,
+        files: None,
     };
     fs::write(e.paths.addons.join("pak01_dir.vpk"), b"x").unwrap();
     sidecar::write(&e.paths.addons, &evil).unwrap();
@@ -1045,5 +1046,177 @@ fn cancelled_extraction_for_zip_and_vpk_leaves_addons_clean() {
     assert!(
         !tmp.exists() || fs::read_dir(&tmp).unwrap().next().is_none(),
         "staging must be cleaned up"
+    );
+}
+
+#[test]
+fn install_archives_and_append_mode_keep_prior_vpks_and_count_bytes() {
+    use std::sync::atomic::AtomicBool;
+    let e = env();
+    let z1 = e.work.join("remodel.zip");
+    let z2 = e.work.join("portrait.zip");
+    let z3 = e.work.join("poses.zip");
+    let b1 = b"remodel-vpk-bytes";
+    let b2 = b"portrait-vpk-bytes";
+    let b3 = b"poses-vpk-bytes";
+    write_zip(&z1, &[("pak01_dir.vpk", b1)]);
+    write_zip(&z2, &[("pak01_dir.vpk", b2)]);
+    write_zip(&z3, &[("pak01_dir.vpk", b3)]);
+
+    let cancel = AtomicBool::new(false);
+    install::reset_disk_bytes_written();
+    let guard = install::InstallGuard::acquire(&e.paths.addons).unwrap();
+    let sc = install::install_archives_with_cancel(
+        &[z1, z2],
+        meta("warden-remodel"),
+        install::InstallMode::Replace,
+        &e.paths,
+        not_running,
+        &cancel,
+        guard.permit(),
+    )
+    .unwrap();
+    assert_eq!(
+        install::disk_bytes_written(),
+        (b1.len() + b2.len()) as u64,
+        "multi-archive install writes each VPK byte once"
+    );
+    assert_eq!(sc.vpks, vec!["pak01_dir.vpk", "pak02_dir.vpk"]);
+    assert_eq!(sc.stamps.as_ref().map(Vec::len), Some(2));
+    assert_eq!(fs::read(e.paths.addons.join("pak01_dir.vpk")).unwrap(), b1);
+    assert_eq!(fs::read(e.paths.addons.join("pak02_dir.vpk")).unwrap(), b2);
+
+    sidecar::record_files(
+        &e.paths.addons,
+        "warden-remodel",
+        &["remodel.zip".into(), "portrait.zip".into()],
+        false,
+    )
+    .unwrap();
+
+    let appended = install::install_archives_with_cancel(
+        &[z3],
+        meta("warden-remodel"),
+        install::InstallMode::Append,
+        &e.paths,
+        not_running,
+        &cancel,
+        guard.permit(),
+    )
+    .unwrap();
+    drop(guard);
+
+    assert_eq!(
+        appended.vpks,
+        vec!["pak01_dir.vpk", "pak02_dir.vpk", "pak03_dir.vpk"]
+    );
+    assert_eq!(appended.stamps.as_ref().map(Vec::len), Some(3));
+    assert_eq!(
+        appended.files,
+        Some(vec!["remodel.zip".to_owned(), "portrait.zip".to_owned()])
+    );
+    assert_eq!(fs::read(e.paths.addons.join("pak01_dir.vpk")).unwrap(), b1);
+    assert_eq!(fs::read(e.paths.addons.join("pak02_dir.vpk")).unwrap(), b2);
+    assert_eq!(fs::read(e.paths.addons.join("pak03_dir.vpk")).unwrap(), b3);
+
+    sidecar::record_files(
+        &e.paths.addons,
+        "warden-remodel",
+        &["portrait.zip".into(), "poses.zip".into()],
+        true,
+    )
+    .unwrap();
+    let final_sc = sidecar::read(&e.paths.addons, "warden-remodel")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        final_sc.files,
+        Some(vec![
+            "remodel.zip".to_owned(),
+            "portrait.zip".to_owned(),
+            "poses.zip".to_owned()
+        ])
+    );
+}
+
+#[test]
+fn install_archives_refuses_invalid_batches_without_touching_existing_files() {
+    use std::sync::atomic::AtomicBool;
+    let e = env();
+    let z1 = e.work.join("base.zip");
+    let empty_zip = e.work.join("empty.zip");
+    let big_zip = e.work.join("big.zip");
+    write_zip(&z1, &[("pak01_dir.vpk", b"base-vpk")]);
+    write_zip(&empty_zip, &[("readme.txt", b"no vpk here")]);
+    write_zip(&big_zip, &[("pak01_dir.vpk", &[b'x'; 64])]);
+
+    let cancel = AtomicBool::new(false);
+    let guard = install::InstallGuard::acquire(&e.paths.addons).unwrap();
+    install::install_archives_with_cancel(
+        std::slice::from_ref(&z1),
+        meta("warden-remodel"),
+        install::InstallMode::Replace,
+        &e.paths,
+        not_running,
+        &cancel,
+        guard.permit(),
+    )
+    .unwrap();
+    let sidecar_before =
+        fs::read(e.paths.addons.join(".shiv").join("warden-remodel.json")).unwrap();
+    assert!(!String::from_utf8_lossy(&sidecar_before).contains("\"files\""));
+
+    let err_empty = install::install_archives_with_cancel(
+        &[],
+        meta("warden-remodel"),
+        install::InstallMode::Append,
+        &e.paths,
+        not_running,
+        &cancel,
+        guard.permit(),
+    )
+    .unwrap_err();
+    assert!(matches!(err_empty, InstallError::NoVpk), "{err_empty}");
+
+    let err_no_vpk = install::install_archives_with_cancel(
+        &[z1.clone(), empty_zip],
+        meta("warden-remodel"),
+        install::InstallMode::Append,
+        &e.paths,
+        not_running,
+        &cancel,
+        guard.permit(),
+    )
+    .unwrap_err();
+    assert!(matches!(err_no_vpk, InstallError::NoVpk), "{err_no_vpk}");
+
+    let err_too_large = install::install_archives_with_limits_cancel(
+        &[z1, big_zip],
+        meta("warden-remodel"),
+        install::InstallMode::Append,
+        &e.paths,
+        not_running,
+        Limits {
+            max_bytes: 32,
+            max_entries: 100,
+        },
+        &cancel,
+        guard.permit(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err_too_large, InstallError::TooLarge),
+        "{err_too_large}"
+    );
+    drop(guard);
+
+    assert_eq!(
+        fs::read(e.paths.addons.join("pak01_dir.vpk")).unwrap(),
+        b"base-vpk"
+    );
+    assert!(!e.paths.addons.join("pak02_dir.vpk").exists());
+    assert_eq!(
+        fs::read(e.paths.addons.join(".shiv").join("warden-remodel.json")).unwrap(),
+        sidecar_before
     );
 }
