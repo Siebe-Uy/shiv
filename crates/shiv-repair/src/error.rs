@@ -17,6 +17,10 @@ pub enum RepairError {
     BackupRestoreFailed(String),
     #[error("Deadlock is running; close the game before repairing mods")]
     GameRunning,
+    #[error(
+        "Cannot fully read game localization file {0}. Verify the game's files in Steam before retrying compatibility repair"
+    )]
+    GameLocalizationInvalid(String),
     #[error("{0}")]
     Gameinfo(String),
 }
