@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.18.1" date="2026-12-07">
+      <description>
+        <p>Fixes and performance work.</p>
+      </description>
+    </release>
     <release version="0.18.0" date="2026-12-07">
       <description>
         <p>verify minisign signatures on release assets</p>
