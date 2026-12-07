@@ -160,6 +160,22 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # The updater refuses any asset without a valid .minisig for the key
+      # compiled into the binary (UPDATE_PUBLIC_KEY in shiv-api).
+      - name: Sign the release assets
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          test -n "$MINISIGN_SECRET_KEY"
+          sudo apt-get install -y --no-install-recommends minisign
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          for f in dist/*; do
+            [[ "$f" == *.sha256 ]] && continue
+            minisign -S -W -s "$RUNNER_TEMP/minisign.key" -m "$f" -x "$f.minisig"
+          done
+          rm -f "$RUNNER_TEMP/minisign.key"
+          ls dist/*.minisig
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}

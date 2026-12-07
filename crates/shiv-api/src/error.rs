@@ -12,6 +12,8 @@ pub enum ApiError {
     Parse(String),
     #[error("file error: {0}")]
     Io(#[from] io::Error),
+    #[error("signature check failed: {0}")]
+    Signature(String),
     #[error("download was empty (0 bytes)")]
     EmptyDownload,
     #[error("download incomplete: received {received} of {expected} bytes")]

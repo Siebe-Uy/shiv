@@ -2874,16 +2874,16 @@ pub(crate) fn updater_dev_build() -> &'static str {
     tr(k!("updater.dev_build"))
 }
 
-pub(crate) fn updater_malformed_sha() -> &'static str {
-    tr(k!("updater.malformed_sha"))
+pub(crate) fn updater_signature_invalid(reason: &str) -> String {
+    fmt(k!("updater.signature_invalid"), &[("reason", &reason)])
 }
 
 pub(crate) fn updater_asset_missing(asset: &str) -> String {
     fmt(k!("updater.asset_missing"), &[("asset", &asset)])
 }
 
-pub(crate) fn updater_checksum_missing(sha: &str) -> String {
-    fmt(k!("updater.checksum_missing"), &[("sha", &sha)])
+pub(crate) fn updater_signature_missing(sig: &str) -> String {
+    fmt(k!("updater.signature_missing"), &[("sig", &sig)])
 }
 
 pub(crate) fn crosshair_red() -> &'static str {

@@ -26,7 +26,7 @@ native binary that opens cleanly and stays responsive. Linux and Windows.
 - **Update everything** from Installed: one button checks every mod
   against its source and updates what changed, in place.
 - **Shiv updates itself** where it can: the AppImage, portable `.exe`,
-  and Windows installer fetch the new release, verify its published SHA-256,
+  and Windows installer fetch the new release, check its minisign signature,
   and apply it from the app. Flatpak, Nix, and distro/AUR packages (`/usr/bin/shiv`)
   point you to your package manager instead.
 - **Mod pages** with an image gallery, description, files, changelog,
@@ -84,8 +84,8 @@ Download from the [latest release](../../releases/latest):
 - `Shiv-<version>-x64-portable.exe` — one file, run it from anywhere.
 
 The files are not code-signed yet, so SmartScreen may warn you: choose
-**More info**, then **Run anyway**. A `.sha256` sits next to each file on
-the release page if you want to verify it. See the
+**More info**, then **Run anyway**. Each file on the release page has a
+`.minisig` (minisign signature) and a `.sha256` next to it if you want to verify it. See the
 [Code signing policy](CODE-SIGNING-POLICY.md) for planned Authenticode signing.
 
 ### Linux: AppImage
