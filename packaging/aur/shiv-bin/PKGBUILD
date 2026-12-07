@@ -1,4 +1,4 @@
-# Maintainer: Siebe-Uy (https://github.com/baxter-society)
+# Maintainer: baxter-society (https://github.com/baxter-society)
 #
 # Prebuilt Shiv: unpacks the release AppImage and installs the binary, desktop
 # entry and icon the normal way, so no FUSE is needed to run it.

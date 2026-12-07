@@ -136,12 +136,12 @@
 
           desktopItems = [
             (pkgs.makeDesktopItem {
-              name = "io.github.Siebe_Uy.shiv";
+              name = "io.github.baxter_society.shiv";
               desktopName = "Shiv";
               genericName = "Deadlock Mod Manager";
               comment = "Lean, fast mod manager for Deadlock";
               exec = "shiv";
-              icon = "io.github.Siebe_Uy.shiv";
+              icon = "io.github.baxter_society.shiv";
               terminal = false;
               categories = [ "Game" ];
               keywords = [
@@ -154,8 +154,8 @@
           ];
 
           postInstall = ''
-            install -Dm644 ${self}/packaging/flatpak/io.github.Siebe_Uy.shiv.128.png \
-              $out/share/icons/hicolor/128x128/apps/io.github.Siebe_Uy.shiv.png
+            install -Dm644 ${self}/packaging/flatpak/io.github.baxter_society.shiv.128.png \
+              $out/share/icons/hicolor/128x128/apps/io.github.baxter_society.shiv.png
           '';
 
           # winit, rune-text, and rfd dlopen libwayland-client, libxkbcommon,

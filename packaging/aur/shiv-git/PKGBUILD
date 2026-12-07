@@ -1,4 +1,4 @@
-# Maintainer: Siebe-Uy (https://github.com/baxter-society)
+# Maintainer: baxter-society (https://github.com/baxter-society)
 #
 # Shiv built from the latest source. Prefer shiv-bin unless you want main.
 pkgname=shiv-git

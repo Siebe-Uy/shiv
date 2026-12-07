@@ -83,7 +83,7 @@ jobs:
             --summary "$summary" \
             --cargo crates/shiv-rune/Cargo.toml \
             --lock Cargo.lock \
-            --metainfo packaging/flatpak/io.github.Siebe_Uy.shiv.metainfo.xml
+            --metainfo packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml
           # The notes as they will publish: the unreleased commits under
           # the tag they would get. <REPO> is replaced here because the
           # tag checkout carries no branch tracking config for
@@ -103,7 +103,7 @@ jobs:
           branch="release-v$NEXT"
           git checkout -b "$branch"
           git add crates/shiv-rune/Cargo.toml Cargo.lock \
-            packaging/flatpak/io.github.Siebe_Uy.shiv.metainfo.xml
+            packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml
           git commit -m "release $NEXT"
           git push -f origin "$branch"
 

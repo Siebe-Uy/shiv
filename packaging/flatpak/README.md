@@ -1,8 +1,8 @@
 # Flatpak
 
-App ID: `io.github.Siebe_Uy.shiv` (GitHub-hosted, so Flathub verifies it by GitHub login).
+App ID: `io.github.baxter_society.shiv` (GitHub-hosted, so Flathub verifies it by GitHub login).
 
-Release CI builds the `.flatpak` bundle from `io.github.Siebe_Uy.shiv.yml`, which builds
+Release CI builds the `.flatpak` bundle from `io.github.baxter_society.shiv.yml`, which builds
 the local checkout. Build it yourself with `packaging/build-flatpak.sh`.
 
 ## Submitting to Flathub

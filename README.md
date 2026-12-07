@@ -99,12 +99,12 @@ chmod +x Shiv-*-x86_64.AppImage
 
 ```sh
 flatpak install --user Shiv-*-x86_64.flatpak
-flatpak run io.github.Siebe_Uy.shiv
+flatpak run io.github.baxter_society.shiv
 ```
 
 Reaches the default Steam folders (native and Flatpak Steam). For a
 Steam library on another drive:
-`flatpak override --user --filesystem=/path/to/library io.github.Siebe_Uy.shiv`.
+`flatpak override --user --filesystem=/path/to/library io.github.baxter_society.shiv`.
 Inside the sandbox Shiv cannot see whether Deadlock is already running.
 
 ### Nix

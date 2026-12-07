@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.Siebe_Uy.shiv</id>
+  <id>io.github.baxter_society.shiv</id>
   <name>Shiv</name>
   <summary>Lean, fast mod manager for Deadlock</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
-  <developer id="io.github.Siebe-Uy">
-    <name>Siebe-Uy</name>
+  <developer id="io.github.baxter-society">
+    <name>baxter-society</name>
   </developer>
   <description>
     <p>Shiv is a small, native mod manager for Deadlock. It has no webview, so it stays light on memory and scrolls smoothly.</p>
     <p>Browse the Deadlock Mods catalog, install and order mods, manage profiles and launch the game through Steam.</p>
   </description>
-  <launchable type="desktop-id">io.github.Siebe_Uy.shiv.desktop</launchable>
+  <launchable type="desktop-id">io.github.baxter_society.shiv.desktop</launchable>
   <url type="homepage">https://github.com/baxter-society/shiv</url>
   <url type="bugtracker">https://github.com/baxter-society/shiv/issues</url>
   <url type="vcs-browser">https://github.com/baxter-society/shiv</url>
