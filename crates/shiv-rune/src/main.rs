@@ -2766,23 +2766,27 @@ pub(crate) mod tests {
             st.set_nav_layout(NavLayout::TopBar);
         });
         rt.frame(0.0);
-        let (sx, sy) = rt
-            .find("topbar-profile-switcher")
-            .expect("topbar switcher pill");
-        rt.pointer_move(sx, sy);
-        rt.pointer_down(sx, sy);
-        rt.pointer_up(sx, sy);
-        rt.frame(0.0);
-        assert!(rt.find("topbar-profile-popover").is_some());
+        if shiv_core::profiles::supported() {
+            let (sx, sy) = rt
+                .find("topbar-profile-switcher")
+                .expect("topbar switcher pill");
+            rt.pointer_move(sx, sy);
+            rt.pointer_down(sx, sy);
+            rt.pointer_up(sx, sy);
+            rt.frame(0.0);
+            assert!(rt.find("topbar-profile-popover").is_some());
 
-        rt.update(|st, tx| {
-            let esc = rune::KeyEvent {
-                key: Key::Escape,
-                mods: rune::Mods::default(),
-            };
-            assert!(on_key_capture_event(st, &esc, tx));
-            assert!(!st.profiles.picker_open);
-        });
+            rt.update(|st, tx| {
+                let esc = rune::KeyEvent {
+                    key: Key::Escape,
+                    mods: rune::Mods::default(),
+                };
+                assert!(on_key_capture_event(st, &esc, tx));
+                assert!(!st.profiles.picker_open);
+            });
+        } else {
+            assert!(rt.find("topbar-profile-switcher").is_none());
+        }
     }
 
     #[test]
