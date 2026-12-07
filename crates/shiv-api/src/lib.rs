@@ -15,6 +15,7 @@ mod github;
 mod http;
 mod native;
 mod query;
+mod signature;
 
 pub use client::Client;
 pub use deadlocker::DeadlockerClient;
@@ -27,7 +28,7 @@ pub use error::ApiError;
 pub use gamebanana::{ChangelogEntry, Comment, Comments, GameBananaClient, ModFile, Page};
 pub use github::{
     API_ORIGIN, ASSET_ORIGINS, COMPLOCK_MIRROR_ORIGIN, COMPLOCK_SITE_ORIGIN, Release, ReleaseAsset,
-    UPDATES_REPO, asset_digest, complock_mirror_text, complock_page_text, digest_hex,
+    UPDATE_PUBLIC_KEY, UPDATES_REPO, asset_signature, complock_mirror_text, complock_page_text,
     latest_release, release_asset_text, release_json, tag_is_at_least, tag_is_newer,
 };
 pub use native::{
@@ -38,6 +39,7 @@ pub use native::{
 pub use query::{
     CatalogIndex, ModPage, ModQuery, ModQueryRef, SortKey, apply_query, query_indices,
 };
+pub use signature::verify_release_signature;
 
 /// Shared HTTP agent with bounded idle pool and transport buffers.
 #[must_use]

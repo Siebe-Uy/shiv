@@ -33,5 +33,5 @@ Shiv contains no telemetry, analytics, or crash reporting. Network requests are 
 ## Verification
 
 1. Download Windows releases only from the [official GitHub Releases page](https://github.com/baxter-society/shiv/releases).
-2. Verify the published `.sha256` checksum alongside each release artifact.
+2. Every release asset ships a `<asset>.minisig` [minisign](https://jedisct1.github.io/minisign/) signature. The in-app updater verifies it against the public key compiled into Shiv (`UPDATE_PUBLIC_KEY` in `crates/shiv-api/src/github.rs`) and refuses to apply an asset that fails. To check by hand: `minisign -Vm <asset> -P <public key>`. The `.sha256` files only detect corruption.
 3. Once code signing is active, verify that the Authenticode digital signature lists **SignPath Foundation** as the verified publisher.

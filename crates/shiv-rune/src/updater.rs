@@ -9,13 +9,12 @@ use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use shiv_api::{
-    ASSET_ORIGINS, Client, Release, asset_digest, digest_hex, latest_release, release_json,
-    tag_is_at_least, tag_is_newer,
+    ASSET_ORIGINS, Client, Release, UPDATE_PUBLIC_KEY, asset_signature, latest_release,
+    release_json, tag_is_at_least, tag_is_newer, verify_release_signature,
 };
 use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::{open_system_link, spawn_open_link, spawn_worker};
 use shiv_app::update_target::{Target, asset_for, detect_target};
-use shiv_core::registry::check_download;
 
 use crate::i18n;
 
@@ -183,14 +182,12 @@ fn install_staged_update(
 fn apply_self_update_blocking<S: 'static>(
     asset_name: &str,
     bin_url: &str,
-    sha_url: &str,
+    sig_url: &str,
     target: Target,
     lens: fn(&mut S) -> &mut UpdaterState,
     handle: &AppHandle<S>,
 ) -> Result<Option<PathBuf>, String> {
-    let digest_text = asset_digest(sha_url).map_err(|e| e.to_string())?;
-    let expected =
-        digest_hex(&digest_text).ok_or_else(|| i18n::updater_malformed_sha().to_owned())?;
+    let signature = asset_signature(sig_url).map_err(|e| e.to_string())?;
     let client = Client::new(DOWNLOADS_BASE);
     let cancel = AtomicBool::new(false);
     let allowed: Vec<String> = ASSET_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
@@ -236,7 +233,8 @@ fn apply_self_update_blocking<S: 'static>(
         )
         .map_err(|e| e.to_string())?;
 
-    check_download(&staged, Some(expected), None).map_err(|e| e.to_string())?;
+    verify_release_signature(UPDATE_PUBLIC_KEY, &signature, &staged)
+        .map_err(|e| i18n::updater_signature_invalid(&e.to_string()))?;
     install_staged_update(&staged, asset_name, target)
 }
 
@@ -270,18 +268,18 @@ pub(crate) fn start_apply<S: 'static>(
 
     let version = rel.tag.trim_start_matches('v').to_owned();
     let asset_name = asset_kind.file_name(&version);
-    let sha_name = format!("{asset_name}.sha256");
+    let sig_name = format!("{asset_name}.minisig");
     let Some(bin_asset) = rel.asset(&asset_name) else {
         st.status = UpdateStatus::Error(i18n::updater_asset_missing(&asset_name));
         return;
     };
-    let Some(sha_asset) = rel.asset(&sha_name) else {
-        st.status = UpdateStatus::Error(i18n::updater_checksum_missing(&sha_name));
+    let Some(sig_asset) = rel.asset(&sig_name) else {
+        st.status = UpdateStatus::Error(i18n::updater_signature_missing(&sig_name));
         return;
     };
 
     let bin_url = bin_asset.url.clone();
-    let sha_url = sha_asset.url.clone();
+    let sig_url = sig_asset.url.clone();
     let target = st.target.clone();
     let done_tag = rel.tag.clone();
     let ui_handle = handle.clone();
@@ -292,7 +290,7 @@ pub(crate) fn start_apply<S: 'static>(
 
     spawn_worker(
         "shiv-rune-self-update",
-        move || apply_self_update_blocking(&asset_name, &bin_url, &sha_url, target, lens, &handle),
+        move || apply_self_update_blocking(&asset_name, &bin_url, &sig_url, target, lens, &handle),
         move |res| {
             ui_handle.update(move |app, _| {
                 let up = lens(app);

@@ -2,7 +2,7 @@
 //!
 //! [`latest_release`] parses the `releases/latest` answer with the
 //! transport injected, so the tests stub it; [`release_json`] and
-//! [`asset_digest`] are the live transports, their hops pinned to
+//! [`asset_signature`] are the live transports, their hops pinned to
 //! [`API_ORIGIN`] and [`ASSET_ORIGINS`].
 
 use crate::error::ApiError;
@@ -11,10 +11,14 @@ use crate::http::{get_with_redirects, shared_api_agent};
 /// The repository Shiv's releases are published to.
 pub const UPDATES_REPO: &str = "baxter-society/shiv";
 
+/// The minisign public key every release asset must be signed by before the
+/// updater applies it.
+pub const UPDATE_PUBLIC_KEY: &str = "RWRBFL2rWnh5xRpO+dgNtgShd31XGeGD1EUEqnx4tnsTdjvNmWQvbrhN";
+
 /// The origin the release-metadata call is pinned to.
 pub const API_ORIGIN: &str = "https://api.github.com";
 
-/// The origins an asset or its `.sha256` may be fetched from: the link
+/// The origins an asset or its `.minisig` may be fetched from: the link
 /// starts on `github.com` and redirects to
 /// `release-assets.githubusercontent.com` or
 /// `objects.githubusercontent.com`.
@@ -34,7 +38,7 @@ pub const COMPLOCK_MIRROR_ORIGIN: &str = "https://complock-mirror.luxus-1e2.work
 const RELEASE_JSON_LIMIT: u64 = 2 * 1024 * 1024;
 
 /// A `.sha256` file is one `sha256sum` line.
-const DIGEST_LIMIT: u64 = 1024;
+const SIGNATURE_LIMIT: u64 = 1024;
 
 /// More assets than any release ships: a bound on a hostile answer.
 const MAX_ASSETS: usize = 64;
@@ -135,13 +139,13 @@ pub fn release_json(url: &str, user_agent: &str) -> Result<String, ApiError> {
     )
 }
 
-/// The `.sha256` text of an asset, pinned to [`ASSET_ORIGINS`].
+/// The `.minisig` text of an asset, pinned to [`ASSET_ORIGINS`].
 ///
 /// # Errors
 ///
 /// As [`release_json`].
-pub fn asset_digest(url: &str) -> Result<String, ApiError> {
-    pinned_text(url, &asset_origins(), "shiv", DIGEST_LIMIT)
+pub fn asset_signature(url: &str) -> Result<String, ApiError> {
+    pinned_text(url, &asset_origins(), "shiv", SIGNATURE_LIMIT)
 }
 
 /// Download a text release asset (such as CompLock's `meta.json` or
@@ -185,17 +189,6 @@ pub fn complock_page_text(url: &str, user_agent: &str, limit: u64) -> Result<Str
 /// not valid UTF-8.
 pub fn complock_mirror_text(url: &str, user_agent: &str, limit: u64) -> Result<String, ApiError> {
     pinned_text(url, &[COMPLOCK_MIRROR_ORIGIN.to_owned()], user_agent, limit)
-}
-
-/// The digest of [`asset_digest`]'s answer: the first token of a
-/// `sha256sum` line, when it is 64 hex characters. A malformed digest
-/// file is the same as none.
-#[must_use]
-pub fn digest_hex(digest_file: &str) -> Option<&str> {
-    digest_file
-        .split_whitespace()
-        .next()
-        .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn asset_origins() -> Vec<String> {
@@ -461,14 +454,5 @@ mod tests {
                 "expected refused: {refused}"
             );
         }
-    }
-
-    #[test]
-    fn digest_hex_takes_the_first_token_when_it_is_sha256() {
-        let hex = "a".repeat(64);
-        let line = format!("{hex}  Shiv-0.6.1-x86_64.AppImage");
-        assert_eq!(digest_hex(&line), Some(hex.as_str()));
-        assert_eq!(digest_hex("deadbeef  file"), None);
-        assert_eq!(digest_hex(""), None);
     }
 }
