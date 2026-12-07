@@ -503,7 +503,18 @@ impl<'s> Walker<'s> {
                 }
             }
             "health" if colons => {
-                if self.source[end + 2..].starts_with("check(") {
+                let rest = &self.source[end + 2..];
+                if [
+                    "check(",
+                    "clean_partials_with(",
+                    "quarantine_broken_vpks_with(",
+                    "list_quarantined(",
+                    "restore_quarantined_with(",
+                    "delete_quarantined_with(",
+                ]
+                .iter()
+                .any(|prefix| rest.starts_with(prefix))
+                {
                     self.blocker(start, FILE_RULE);
                 }
             }
@@ -521,6 +532,8 @@ impl<'s> Walker<'s> {
                 if [
                     "load(",
                     "create(",
+                    "create_with_description(",
+                    "update(",
                     "duplicate(",
                     "rename(",
                     "delete(",
@@ -530,6 +543,9 @@ impl<'s> Walker<'s> {
                     "check_new_name(",
                     "staging_dir(",
                     "commit_staged(",
+                    "commit_staged_with_description(",
+                    "inspect_profile(",
+                    "folder_of(",
                 ]
                 .iter()
                 .any(|prefix| rest.starts_with(prefix))
@@ -559,10 +575,15 @@ impl<'s> Walker<'s> {
                 let rest = &self.source[end + 2..];
                 if [
                     "analyze(",
+                    "analyze_combined(",
                     "apply(",
                     "apply_with(",
+                    "apply_with_progress(",
                     "restore_last(",
                     "restore_last_with(",
+                    "restore_backup_by_name_with(",
+                    "delete_backup_with(",
+                    "list_backups(",
                     "remove_package(",
                     "remove_package_with(",
                     "overlay_state(",
@@ -570,6 +591,12 @@ impl<'s> Walker<'s> {
                     "has_package(",
                     "game_build(",
                     "scan(",
+                    "scan_with_progress(",
+                    "scan_file_overlaps(",
+                    "load_prefs(",
+                    "set_mod_opted_out(",
+                    "load_resolutions(",
+                    "save_resolutions(",
                     "state_signature(",
                 ]
                 .iter()

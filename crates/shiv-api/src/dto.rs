@@ -5,8 +5,8 @@
 use std::fmt;
 use std::io;
 
-use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::http::deserialize_null_default;
@@ -228,6 +228,90 @@ pub struct DownloadFile {
 pub(crate) struct DownloadsResponse {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub downloads: Vec<DownloadFile>,
+}
+
+/// Selected download metadata inside a DMM shared profile payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedProfileDownload {
+    pub remote_id: String,
+    pub file: String,
+    pub url: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// One file inside a shared mod's multi-file selection tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedProfileModFile {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub is_selected: bool,
+    #[serde(default)]
+    pub archive_name: String,
+}
+
+/// Selected VPK file tree stored alongside a shared profile mod.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedProfileFileTree {
+    #[serde(default)]
+    pub files: Vec<SharedProfileModFile>,
+    #[serde(default)]
+    pub total_files: usize,
+    #[serde(default)]
+    pub has_multiple_files: bool,
+}
+
+/// One mod reference in a shared profile (`v1`/`v2`/`v3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedProfileMod {
+    pub remote_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_download: Option<SharedProfileDownload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_downloads: Option<Vec<SharedProfileDownload>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_tree: Option<SharedProfileFileTree>,
+}
+
+/// Inner payload of a DMM shared profile document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedProfilePayload {
+    #[serde(default)]
+    pub mods: Vec<SharedProfileMod>,
+    #[serde(default)]
+    pub load_order: Vec<String>,
+}
+
+/// Shared profile document returned by `GET /v2/profiles/{id}` and sent to `POST /v2/profiles`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedProfile {
+    pub version: String,
+    pub payload: SharedProfilePayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ShareProfileRequest {
+    pub hardware_id: String,
+    pub name: String,
+    pub version: String,
+    pub profile: SharedProfile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct ShareProfileResponse {
+    pub id: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Stream-parse a JSON catalog array (`GET /v2/mods`) from `reader`, skipping invalid elements.

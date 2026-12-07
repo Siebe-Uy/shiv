@@ -8,7 +8,7 @@ use shiv_core::activity::ActivityKind;
 use shiv_core::health::FindingKind;
 use shiv_core::perf::Tier;
 use shiv_core::settings::NavLayout;
-use shiv_repair::RepairStatus;
+use shiv_repair::{ModHealthSymptom, RepairPlanStage, RepairStatus};
 
 use crate::theme::{ColorMode, ThemeId};
 
@@ -697,6 +697,22 @@ pub(crate) fn complock_hitsound_btn() -> &'static str {
     tr(k!("complock.hitsound_btn"))
 }
 
+pub(crate) fn complock_hud_enhanced() -> &'static str {
+    tr(k!("complock.hud_enhanced"))
+}
+
+pub(crate) fn complock_hud_enhanced_desc() -> &'static str {
+    tr(k!("complock.hud_enhanced_desc"))
+}
+
+pub(crate) fn complock_hud_enhanced_unavailable() -> &'static str {
+    tr(k!("complock.hud_enhanced_unavailable"))
+}
+
+pub(crate) fn complock_hud_enhanced_syncing() -> &'static str {
+    tr(k!("complock.hud_enhanced_syncing"))
+}
+
 pub(crate) fn settings_startup_screen() -> &'static str {
     tr(k!("settings.startup.screen"))
 }
@@ -757,14 +773,6 @@ pub(crate) fn performance_title() -> &'static str {
     tr(k!("performance.title"))
 }
 
-pub(crate) fn repair_title() -> &'static str {
-    tr(k!("repair.title"))
-}
-
-pub(crate) fn profiles_title() -> &'static str {
-    tr(k!("profiles.title"))
-}
-
 pub(crate) fn activity_title() -> &'static str {
     tr(k!("activity.title"))
 }
@@ -821,10 +829,6 @@ pub(crate) fn enabled_label() -> &'static str {
 
 pub(crate) fn disabled_label() -> &'static str {
     tr(k!("common.disabled"))
-}
-
-pub(crate) fn active_label() -> &'static str {
-    tr(k!("common.active"))
 }
 
 pub(crate) fn cancelled_label() -> &'static str {
@@ -1365,6 +1369,22 @@ pub(crate) fn complock_hitsound_hint() -> &'static str {
     tr(k!("complock.hitsound_hint"))
 }
 
+pub(crate) fn complock_builder_installed(name: &str) -> String {
+    fmt(k!("complock.builder_installed"), &[("name", &name)])
+}
+
+pub(crate) fn complock_builder_updated(name: &str) -> String {
+    fmt(k!("complock.builder_updated"), &[("name", &name)])
+}
+
+pub(crate) fn complock_builder_open_failed(err: &str) -> String {
+    fmt(k!("complock.builder_open_failed"), &[("err", &err)])
+}
+
+pub(crate) fn installed_customize_builder() -> &'static str {
+    tr(k!("installed.customize_builder"))
+}
+
 // ---- Conflict ----
 
 pub(crate) fn conflict_slot_title() -> &'static str {
@@ -1844,10 +1864,6 @@ pub(crate) fn profiles_game_running_locked() -> &'static str {
     tr(k!("profiles.game_running_locked"))
 }
 
-pub(crate) fn profiles_new_placeholder() -> &'static str {
-    tr(k!("profiles.new_placeholder"))
-}
-
 pub(crate) fn profiles_create() -> &'static str {
     tr(k!("profiles.create"))
 }
@@ -1858,10 +1874,6 @@ pub(crate) fn profiles_mod_count(count: usize) -> String {
 
 pub(crate) fn profiles_switch() -> &'static str {
     tr(k!("profiles.switch"))
-}
-
-pub(crate) fn profiles_rename() -> &'static str {
-    tr(k!("profiles.rename"))
 }
 
 pub(crate) fn profiles_duplicate() -> &'static str {
@@ -1884,12 +1896,273 @@ pub(crate) fn profiles_duplicated_banner(name: &str) -> String {
     fmt(k!("profiles.duplicated_banner"), &[("name", &name)])
 }
 
-pub(crate) fn profiles_copy_name(stem: &str) -> String {
-    fmt(k!("profiles.copy_name"), &[("stem", &stem)])
+pub(crate) fn profiles_new_profile() -> &'static str {
+    tr(k!("profiles.new_profile"))
 }
 
-pub(crate) fn profiles_copy_name_n(stem: &str, n: usize) -> String {
-    fmt(k!("profiles.copy_name_n"), &[("stem", &stem), ("n", &n)])
+pub(crate) fn profiles_edit() -> &'static str {
+    tr(k!("profiles.edit"))
+}
+
+pub(crate) fn profiles_edit_modal_create() -> &'static str {
+    tr(k!("profiles.edit_modal_create"))
+}
+
+pub(crate) fn profiles_edit_modal_edit() -> &'static str {
+    tr(k!("profiles.edit_modal_edit"))
+}
+
+pub(crate) fn profiles_description_placeholder() -> &'static str {
+    tr(k!("profiles.description_placeholder"))
+}
+
+pub(crate) fn profiles_updated_banner(name: &str) -> String {
+    fmt(k!("profiles.updated_banner"), &[("name", &name)])
+}
+
+pub(crate) fn profiles_switched_banner(name: &str) -> String {
+    fmt(k!("profiles.switched_banner"), &[("name", &name)])
+}
+
+pub(crate) fn profiles_deleted_banner(name: &str) -> String {
+    fmt(k!("profiles.deleted_banner"), &[("name", &name)])
+}
+
+pub(crate) fn profiles_enabled_of_total(enabled: usize, total: usize, size: &str) -> String {
+    fmt(
+        k!("profiles.enabled_of_total"),
+        &[("enabled", &enabled), ("total", &total), ("size", &size)],
+    )
+}
+
+pub(crate) fn profiles_created_date(date: &str) -> String {
+    fmt(k!("profiles.created_date"), &[("date", &date)])
+}
+
+pub(crate) fn profiles_last_used_date(date: &str) -> String {
+    fmt(k!("profiles.last_used_date"), &[("date", &date)])
+}
+
+pub(crate) fn profiles_show_mods(count: usize) -> String {
+    I18N.plural_format(p_k!("profiles.show_mods"), count as u64, &[])
+}
+
+pub(crate) fn profiles_hide_mods() -> &'static str {
+    tr(k!("profiles.hide_mods"))
+}
+
+pub(crate) fn profiles_no_mods() -> &'static str {
+    tr(k!("profiles.no_mods"))
+}
+
+pub(crate) fn profiles_open_folder() -> &'static str {
+    tr(k!("profiles.open_folder"))
+}
+
+pub(crate) fn profiles_export() -> &'static str {
+    tr(k!("profiles.export"))
+}
+
+pub(crate) fn profiles_exported_banner(count: usize, path: &str) -> String {
+    I18N.plural_format(
+        p_k!("profiles.exported_banner"),
+        count as u64,
+        &[("path", &path)],
+    )
+}
+
+pub(crate) fn profiles_sync() -> &'static str {
+    tr(k!("profiles.sync"))
+}
+
+pub(crate) fn profiles_manage_link() -> &'static str {
+    tr(k!("profiles.manage_link"))
+}
+
+pub(crate) fn profiles_active_badge() -> &'static str {
+    tr(k!("profiles.active_badge"))
+}
+
+pub(crate) fn profiles_default_badge() -> &'static str {
+    tr(k!("profiles.default_badge"))
+}
+
+pub(crate) fn profiles_mod_enabled() -> &'static str {
+    tr(k!("profiles.mod_enabled"))
+}
+
+pub(crate) fn profiles_mod_disabled() -> &'static str {
+    tr(k!("profiles.mod_disabled"))
+}
+
+pub(crate) fn profiles_mod_pak(pak: u32) -> String {
+    let padded = format!("{pak:02}");
+    fmt(k!("profiles.mod_pak"), &[("pak", &padded)])
+}
+
+pub(crate) fn profiles_import_btn() -> &'static str {
+    tr(k!("profiles.import_btn"))
+}
+
+pub(crate) fn profiles_import_title() -> &'static str {
+    tr(k!("profiles.import_title"))
+}
+
+pub(crate) fn profiles_import_tab_bundle() -> &'static str {
+    tr(k!("profiles.import_tab_bundle"))
+}
+
+pub(crate) fn profiles_import_tab_share() -> &'static str {
+    tr(k!("profiles.import_tab_share"))
+}
+
+pub(crate) fn profiles_import_choose_folder() -> &'static str {
+    tr(k!("profiles.import_choose_folder"))
+}
+
+pub(crate) fn profiles_import_source_summary(
+    manager: &str,
+    name: &str,
+    enabled: usize,
+    total: usize,
+) -> String {
+    fmt(
+        k!("profiles.import_source_summary"),
+        &[
+            ("manager", &manager),
+            ("name", &name),
+            ("enabled", &enabled),
+            ("total", &total),
+        ],
+    )
+}
+
+pub(crate) fn profiles_import_dest_new() -> &'static str {
+    tr(k!("profiles.import_dest_new"))
+}
+
+pub(crate) fn profiles_import_dest_active() -> &'static str {
+    tr(k!("profiles.import_dest_active"))
+}
+
+pub(crate) fn profiles_import_run() -> &'static str {
+    tr(k!("profiles.import_run"))
+}
+
+pub(crate) fn profiles_import_bundle_done(
+    imported: usize,
+    adopted: usize,
+    skipped: usize,
+) -> String {
+    fmt(
+        k!("profiles.import_bundle_done"),
+        &[
+            ("imported", &imported),
+            ("adopted", &adopted),
+            ("skipped", &skipped),
+        ],
+    )
+}
+
+pub(crate) fn profiles_share_code_placeholder() -> &'static str {
+    tr(k!("profiles.share_code_placeholder"))
+}
+
+pub(crate) fn profiles_share_fetch() -> &'static str {
+    tr(k!("profiles.share_fetch"))
+}
+
+pub(crate) fn profiles_share_fetching() -> &'static str {
+    tr(k!("profiles.share_fetching"))
+}
+
+pub(crate) fn profiles_share_preview_summary(
+    version: &str,
+    matched: usize,
+    total: usize,
+) -> String {
+    fmt(
+        k!("profiles.share_preview_summary"),
+        &[
+            ("version", &version),
+            ("matched", &matched),
+            ("total", &total),
+        ],
+    )
+}
+
+pub(crate) fn profiles_share_missing_header(count: usize) -> String {
+    I18N.plural_format(p_k!("profiles.share_missing_header"), count as u64, &[])
+}
+
+pub(crate) fn profiles_share_download_import(count: usize) -> String {
+    I18N.plural_format(p_k!("profiles.share_download_import"), count as u64, &[])
+}
+
+pub(crate) fn profiles_share_progress(done: usize, total: usize, name: &str) -> String {
+    fmt(
+        k!("profiles.share_progress"),
+        &[("done", &done), ("total", &total), ("name", &name)],
+    )
+}
+
+pub(crate) fn profiles_share_done_banner(installed: usize, skipped: usize, name: &str) -> String {
+    fmt(
+        k!("profiles.share_done_banner"),
+        &[
+            ("installed", &installed),
+            ("skipped", &skipped),
+            ("name", &name),
+        ],
+    )
+}
+
+pub(crate) fn profiles_share_cancelled() -> &'static str {
+    tr(k!("profiles.share_cancelled"))
+}
+
+pub(crate) fn profiles_share_btn() -> &'static str {
+    tr(k!("profiles.share_btn"))
+}
+
+pub(crate) fn profiles_share_modal_title() -> &'static str {
+    tr(k!("profiles.share_modal_title"))
+}
+
+pub(crate) fn profiles_share_eligible(count: usize) -> String {
+    I18N.plural_format(p_k!("profiles.share_eligible"), count as u64, &[])
+}
+
+pub(crate) fn profiles_share_excluded(count: usize) -> String {
+    I18N.plural_format(p_k!("profiles.share_excluded"), count as u64, &[])
+}
+
+pub(crate) fn profiles_share_none_eligible() -> &'static str {
+    tr(k!("profiles.share_none_eligible"))
+}
+
+pub(crate) fn profiles_share_generate() -> &'static str {
+    tr(k!("profiles.share_generate"))
+}
+
+pub(crate) fn profiles_share_generating() -> &'static str {
+    tr(k!("profiles.share_generating"))
+}
+
+pub(crate) fn profiles_share_code_ready(code: &str) -> String {
+    fmt(k!("profiles.share_code_ready"), &[("code", &code)])
+}
+
+pub(crate) fn profiles_share_copy() -> &'static str {
+    tr(k!("profiles.share_copy"))
+}
+
+pub(crate) fn profiles_share_copied() -> &'static str {
+    tr(k!("profiles.share_copied"))
+}
+
+pub(crate) fn profiles_err_name_required() -> &'static str {
+    tr(k!("profiles.err_name_required"))
 }
 
 // ---- Repair ----
@@ -1942,28 +2215,8 @@ pub(crate) fn repair_reapply() -> &'static str {
     tr(k!("repair.reapply"))
 }
 
-pub(crate) fn repair_remove_old() -> &'static str {
-    tr(k!("repair.remove_old"))
-}
-
-pub(crate) fn repair_mods() -> &'static str {
-    tr(k!("repair.repair_mods"))
-}
-
 pub(crate) fn repair_confirm_kicker() -> &'static str {
     tr(k!("repair.confirm_kicker"))
-}
-
-pub(crate) fn repair_confirm_build_title() -> &'static str {
-    tr(k!("repair.confirm.build_title"))
-}
-
-pub(crate) fn repair_confirm_build_body() -> &'static str {
-    tr(k!("repair.confirm.build_body"))
-}
-
-pub(crate) fn repair_confirm_build_btn() -> &'static str {
-    tr(k!("repair.confirm.build_btn"))
 }
 
 pub(crate) fn repair_confirm_undo_title() -> &'static str {
@@ -1990,14 +2243,347 @@ pub(crate) fn repair_status_label(status: RepairStatus) -> &'static str {
     match status {
         RepairStatus::Works => tr(k!("repair.status.works")),
         RepairStatus::Fixable => tr(k!("repair.status.fixable")),
+        RepairStatus::PartlyFixable => tr(k!("repair.status.partly_fixable")),
         RepairStatus::NeedsUpdate => tr(k!("repair.status.needs_update")),
         RepairStatus::Fixed => tr(k!("repair.status.repaired")),
+        RepairStatus::OriginalFiles => tr(k!("repair.status.original_files")),
         RepairStatus::NotChecked => tr(k!("repair.status.not_checked")),
     }
 }
 
-pub(crate) fn repair_more_changes(count: usize) -> String {
-    I18N.plural_format(p_k!("repair.more_changes"), count as u64, &[])
+pub(crate) fn repair_symptom_label(symptom: ModHealthSymptom) -> &'static str {
+    match symptom {
+        ModHealthSymptom::CameraAim => tr(k!("repair.symptom.camera_aim")),
+        ModHealthSymptom::Animations => tr(k!("repair.symptom.animations")),
+        ModHealthSymptom::Appearance => tr(k!("repair.symptom.appearance")),
+        ModHealthSymptom::Model => tr(k!("repair.symptom.model")),
+        ModHealthSymptom::GameData => tr(k!("repair.symptom.game_data")),
+        ModHealthSymptom::CrashRisk => tr(k!("repair.symptom.crash_risk")),
+    }
+}
+
+pub(crate) fn repair_stage_label(stage: RepairPlanStage, checked: u32, total: u32) -> String {
+    match stage {
+        RepairPlanStage::ReadingGame => tr(k!("repair.stage.reading_game")).to_owned(),
+        RepairPlanStage::CheckingMods => fmt(
+            k!("repair.stage.checking_mods"),
+            &[("checked", &checked), ("total", &total)],
+        ),
+        RepairPlanStage::MergingData => tr(k!("repair.stage.merging_data")).to_owned(),
+        RepairPlanStage::CheckingAnimations => {
+            tr(k!("repair.stage.checking_animations")).to_owned()
+        }
+        RepairPlanStage::RepairingModels => tr(k!("repair.stage.repairing_models")).to_owned(),
+        RepairPlanStage::CheckingProblems => tr(k!("repair.stage.checking_problems")).to_owned(),
+        RepairPlanStage::WritingPackage => tr(k!("repair.stage.writing_package")).to_owned(),
+    }
+}
+
+pub(crate) fn repair_subtitle_with_build(build: u64) -> String {
+    fmt(k!("repair.subtitle_build"), &[("build", &build)])
+}
+
+pub(crate) fn repair_progress_checking(checked: usize, total: usize) -> String {
+    fmt(
+        k!("repair.progress.checking"),
+        &[("checked", &checked), ("total", &total)],
+    )
+}
+
+pub(crate) fn repair_progress_starting() -> &'static str {
+    tr(k!("repair.progress.starting"))
+}
+
+pub(crate) fn repair_copy_diagnostics() -> &'static str {
+    tr(k!("repair.copy_diagnostics"))
+}
+
+pub(crate) fn repair_copy_mod_diag() -> &'static str {
+    tr(k!("repair.copy_mod_diag"))
+}
+
+pub(crate) fn repair_diagnostics_copied() -> &'static str {
+    tr(k!("repair.diagnostics_copied"))
+}
+
+pub(crate) fn repair_overlay_active() -> &'static str {
+    tr(k!("repair.overlay.active"))
+}
+
+pub(crate) fn repair_overlay_stale() -> &'static str {
+    tr(k!("repair.overlay.stale"))
+}
+
+pub(crate) fn repair_overlay_absent() -> &'static str {
+    tr(k!("repair.overlay.absent"))
+}
+
+pub(crate) fn repair_kpi_overlay() -> &'static str {
+    tr(k!("repair.kpi.overlay"))
+}
+
+pub(crate) fn repair_kpi_fixable() -> &'static str {
+    tr(k!("repair.kpi.fixable"))
+}
+
+pub(crate) fn repair_kpi_repaired() -> &'static str {
+    tr(k!("repair.kpi.repaired"))
+}
+
+pub(crate) fn repair_kpi_folder() -> &'static str {
+    tr(k!("repair.kpi.folder"))
+}
+
+pub(crate) fn repair_auto_fix_toggle() -> &'static str {
+    tr(k!("repair.auto_fix_toggle"))
+}
+
+pub(crate) fn repair_fixes_kicker() -> &'static str {
+    tr(k!("repair.fixes_kicker"))
+}
+
+pub(crate) fn repair_remaining_kicker() -> &'static str {
+    tr(k!("repair.remaining_kicker"))
+}
+
+pub(crate) fn repair_single_mod() -> &'static str {
+    tr(k!("repair.single_mod"))
+}
+
+pub(crate) fn repair_use_original_files() -> &'static str {
+    tr(k!("repair.use_original_files"))
+}
+
+pub(crate) fn repair_reenable_repair() -> &'static str {
+    tr(k!("repair.reenable_repair"))
+}
+
+pub(crate) fn repair_disable_mod() -> &'static str {
+    tr(k!("repair.disable_mod"))
+}
+
+pub(crate) fn repair_result_opt_updated() -> &'static str {
+    tr(k!("repair.result.opt_updated"))
+}
+
+pub(crate) fn repair_mod_disabled_banner() -> &'static str {
+    tr(k!("repair.mod_disabled_banner"))
+}
+
+pub(crate) fn repair_show_fewer() -> &'static str {
+    tr(k!("repair.show_fewer"))
+}
+
+pub(crate) fn repair_show_all_changes(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.show_all_changes"), count as u64, &[])
+}
+
+pub(crate) fn repair_search_placeholder() -> &'static str {
+    tr(k!("repair.search_placeholder"))
+}
+
+pub(crate) fn repair_filter_all(count: usize) -> String {
+    fmt(k!("repair.filter.all"), &[("count", &count)])
+}
+
+pub(crate) fn repair_filter_attention(count: usize) -> String {
+    fmt(k!("repair.filter.attention"), &[("count", &count)])
+}
+
+pub(crate) fn repair_filter_fixable(count: usize) -> String {
+    fmt(k!("repair.filter.fixable"), &[("count", &count)])
+}
+
+pub(crate) fn repair_filter_repaired(count: usize) -> String {
+    fmt(k!("repair.filter.repaired"), &[("count", &count)])
+}
+
+pub(crate) fn repair_filter_needs_update(count: usize) -> String {
+    fmt(k!("repair.filter.needs_update"), &[("count", &count)])
+}
+
+pub(crate) fn repair_filter_works(count: usize) -> String {
+    fmt(k!("repair.filter.works"), &[("count", &count)])
+}
+
+pub(crate) fn repair_tab_compat(count: usize) -> String {
+    fmt(k!("repair.tab.compat"), &[("count", &count)])
+}
+
+pub(crate) fn repair_tab_conflicts(count: usize) -> String {
+    fmt(k!("repair.tab.conflicts"), &[("count", &count)])
+}
+
+pub(crate) fn repair_tab_health(count: usize) -> String {
+    fmt(k!("repair.tab.health"), &[("count", &count)])
+}
+
+pub(crate) fn repair_analyze_conflicts() -> &'static str {
+    tr(k!("repair.analyze_conflicts"))
+}
+
+pub(crate) fn repair_analyzing_conflicts() -> &'static str {
+    tr(k!("repair.analyzing_conflicts"))
+}
+
+pub(crate) fn repair_reanalyze_conflicts() -> &'static str {
+    tr(k!("repair.reanalyze_conflicts"))
+}
+
+pub(crate) fn repair_apply_resolutions() -> &'static str {
+    tr(k!("repair.apply_resolutions"))
+}
+
+pub(crate) fn repair_reset_choices() -> &'static str {
+    tr(k!("repair.reset_choices"))
+}
+
+pub(crate) fn repair_review_prompt() -> &'static str {
+    tr(k!("repair.review_prompt"))
+}
+
+pub(crate) fn repair_conflict_load_order() -> &'static str {
+    tr(k!("repair.conflict.load_order"))
+}
+
+pub(crate) fn repair_conflict_keep_vanilla() -> String {
+    tr(k!("repair.conflict.keep_vanilla")).to_owned()
+}
+
+pub(crate) fn repair_section_loc_conflicts(count: usize) -> String {
+    fmt(k!("repair.section.loc_conflicts"), &[("count", &count)])
+}
+
+pub(crate) fn repair_section_data_conflicts(count: usize) -> String {
+    fmt(k!("repair.section.data_conflicts"), &[("count", &count)])
+}
+
+pub(crate) fn repair_section_file_overlaps(count: usize) -> String {
+    fmt(k!("repair.section.file_overlaps"), &[("count", &count)])
+}
+
+pub(crate) fn repair_overlap_detail(winner: &str, pak: u32, shadowed: &str) -> String {
+    let pak_str = format!("{pak:02}");
+    fmt(
+        k!("repair.overlap_detail"),
+        &[
+            ("winner", &winner),
+            ("pak", &pak_str),
+            ("shadowed", &shadowed),
+        ],
+    )
+}
+
+pub(crate) fn repair_section_diagnostics() -> &'static str {
+    tr(k!("repair.section.diagnostics"))
+}
+
+pub(crate) fn repair_no_conflicts_found() -> &'static str {
+    tr(k!("repair.no_conflicts_found"))
+}
+
+pub(crate) fn repair_health_folder_kicker() -> &'static str {
+    tr(k!("repair.health.folder_kicker"))
+}
+
+pub(crate) fn repair_health_clean_partials_btn(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.health.clean_partials_btn"), count as u64, &[])
+}
+
+pub(crate) fn repair_health_quarantine_btn(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.health.quarantine_btn"), count as u64, &[])
+}
+
+pub(crate) fn repair_health_quarantine_kicker(count: usize) -> String {
+    fmt(k!("repair.health.quarantine_kicker"), &[("count", &count)])
+}
+
+pub(crate) fn repair_health_quarantine_confirm_btn() -> &'static str {
+    tr(k!("repair.health.quarantine_confirm_btn"))
+}
+
+pub(crate) fn repair_health_mount_fixed() -> &'static str {
+    tr(k!("repair.health.mount_fixed"))
+}
+
+pub(crate) fn repair_health_cleaned_partials(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.health.cleaned_partials"), count as u64, &[])
+}
+
+pub(crate) fn repair_health_quarantined_count(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.health.quarantined_count"), count as u64, &[])
+}
+
+pub(crate) fn repair_health_restored_file(name: &str) -> String {
+    fmt(k!("repair.health.restored_file"), &[("name", &name)])
+}
+
+pub(crate) fn repair_health_deleted_file(name: &str) -> String {
+    fmt(k!("repair.health.deleted_file"), &[("name", &name)])
+}
+
+pub(crate) fn repair_restore_btn() -> &'static str {
+    tr(k!("repair.restore_btn"))
+}
+
+pub(crate) fn repair_backups_kicker(count: usize) -> String {
+    fmt(k!("repair.backups_kicker"), &[("count", &count)])
+}
+
+pub(crate) fn repair_backups_empty() -> &'static str {
+    tr(k!("repair.backups_empty"))
+}
+
+pub(crate) fn repair_backup_meta(count: usize, size: &str) -> String {
+    I18N.plural_format(p_k!("repair.backup_meta"), count as u64, &[("size", &size)])
+}
+
+pub(crate) fn repair_confirm_crash_title() -> &'static str {
+    tr(k!("repair.confirm.crash_title"))
+}
+
+pub(crate) fn repair_confirm_crash_body() -> &'static str {
+    tr(k!("repair.confirm.crash_body"))
+}
+
+pub(crate) fn repair_confirm_restore_backup_title() -> &'static str {
+    tr(k!("repair.confirm.restore_backup_title"))
+}
+
+pub(crate) fn repair_confirm_restore_backup_body(name: &str) -> String {
+    fmt(k!("repair.confirm.restore_backup_body"), &[("name", &name)])
+}
+
+pub(crate) fn repair_confirm_delete_backup_title() -> &'static str {
+    tr(k!("repair.confirm.delete_backup_title"))
+}
+
+pub(crate) fn repair_confirm_delete_backup_body(name: &str) -> String {
+    fmt(k!("repair.confirm.delete_backup_body"), &[("name", &name)])
+}
+
+pub(crate) fn repair_confirm_quarantine_title() -> &'static str {
+    tr(k!("repair.confirm.quarantine_title"))
+}
+
+pub(crate) fn repair_confirm_quarantine_body() -> &'static str {
+    tr(k!("repair.confirm.quarantine_body"))
+}
+
+pub(crate) fn installed_repair_available_title(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.repair_available_title"), count as u64, &[])
+}
+
+pub(crate) fn launch_fixable_title(count: usize) -> String {
+    I18N.plural_format(p_k!("launch.fixable_title"), count as u64, &[])
+}
+
+pub(crate) fn launch_repair_and_launch() -> &'static str {
+    tr(k!("launch.repair_and_launch"))
+}
+
+pub(crate) fn launch_status_auto_repairing() -> &'static str {
+    tr(k!("launch.status.auto_repairing"))
 }
 
 pub(crate) fn repair_disabled_hint() -> &'static str {
@@ -2326,4 +2912,42 @@ pub(crate) fn installed_modal_backup_fallback() -> &'static str {
 
 pub(crate) fn performance_commented() -> &'static str {
     tr(k!("performance.commented"))
+}
+
+pub(crate) fn repair_diag_hero_id(
+    row: &str,
+    mod_id: &str,
+    requested: i64,
+    assigned: i64,
+) -> String {
+    fmt(
+        k!("repair.diag.hero_id"),
+        &[
+            ("row", &row),
+            ("mod_id", &mod_id),
+            ("requested", &requested),
+            ("assigned", &assigned),
+        ],
+    )
+}
+
+pub(crate) fn repair_diag_hud(path: &str, status: &str, count: usize) -> String {
+    fmt(
+        k!("repair.diag.hud"),
+        &[("path", &path), ("status", &status), ("count", &count)],
+    )
+}
+
+pub(crate) fn repair_diag_animation(path: &str, status: &str, count: usize) -> String {
+    fmt(
+        k!("repair.diag.animation"),
+        &[("path", &path), ("status", &status), ("count", &count)],
+    )
+}
+
+pub(crate) fn repair_diag_baseline(path: &str, status: &str) -> String {
+    fmt(
+        k!("repair.diag.baseline"),
+        &[("path", &path), ("status", &status)],
+    )
 }

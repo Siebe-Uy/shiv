@@ -136,6 +136,48 @@ pub(crate) fn get_with_redirects(
     Err(ApiError::Network(format!("too many redirects for {url}")))
 }
 
+pub(crate) fn post_json_with_redirects(
+    agent: &Agent,
+    url: &str,
+    body: &[u8],
+) -> Result<Response<ureq::Body>, ApiError> {
+    let mut current = url.to_owned();
+    for hops in 0..=MAX_REDIRECTS {
+        let resp = agent
+            .post(&current)
+            .header("Content-Type", "application/json")
+            .send(body)
+            .map_err(|e| map_transport_error(e, &current))?;
+        let status = resp.status().as_u16();
+        if !matches!(status, 307 | 308) {
+            return Ok(resp);
+        }
+        if hops == MAX_REDIRECTS {
+            return Err(ApiError::Network(format!("too many redirects for {url}")));
+        }
+        let Some(location) = resp
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return Err(ApiError::Http {
+                status,
+                url: current,
+            });
+        };
+        let next = resolve_url(&current, location);
+        if is_https(&current) && !is_https(&next) {
+            return Err(ApiError::RedirectRefused(format!(
+                "downgrade from HTTPS to {next}"
+            )));
+        }
+        current = next;
+    }
+    Err(ApiError::Network(format!("too many redirects for {url}")))
+}
+
 fn is_https(url: &str) -> bool {
     url.get(..8)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))

@@ -1,0 +1,910 @@
+//! Background worker actions for Mod Profiles: disk refresh, CRUD, folder opening,
+//! Interchange export/import, and DMM share-code fetch/download/upload.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use shiv_api::{Client, ModDto, SharedProfileMod};
+use shiv_app::game_locator::locate_game;
+use shiv_app::runtime::{open_system_folder, spawn_worker};
+use shiv_core::game::{self, GamePaths};
+use shiv_core::install::{InstallGuard, ModMeta, install_with_cancel};
+use shiv_core::interchange::{self, BundlePreview, ImportReport, RemoteRef};
+use shiv_core::profiles::{self, ProfileSummary};
+
+use super::{BundleDest, Hooks, ProfileRow, ResolvedShareMod, SharePreview};
+use crate::clipboard;
+use crate::i18n;
+use crate::ui_kit::Tone;
+
+/// Worker body: loads profiles and inspects every profile's mod loadout in parallel-safe order.
+fn load_rows_blocking(paths: &GamePaths) -> Result<(String, Vec<ProfileRow>), String> {
+    let data = profiles::load(paths).map_err(|e| e.to_string())?;
+    let rows = data
+        .profiles
+        .into_iter()
+        .map(|profile| {
+            let summary = profiles::inspect_profile(paths, &profile.id)
+                .unwrap_or_else(|_| ProfileSummary::default());
+            ProfileRow { profile, summary }
+        })
+        .collect();
+    Ok((data.active, rows))
+}
+
+pub(crate) fn refresh<S: 'static>(s: &mut S, auto_load_if_setup: bool, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if !write(s).supported {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+
+    spawn_worker(
+        "shiv-rune-profiles-load",
+        move || -> Result<Option<(String, Vec<ProfileRow>)>, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if auto_load_if_setup && !profiles::is_set_up(&paths) {
+                return Ok(None);
+            }
+            load_rows_blocking(&paths).map(Some)
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                p.busy = false;
+                match res {
+                    Ok(Ok(Some((active, rows)))) => {
+                        p.set_up = true;
+                        p.active_id = active;
+                        p.rows = rows;
+                    }
+                    Ok(Ok(None)) => p.set_up = false,
+                    Ok(Err(err)) | Err(err) => p.banner = Some((Tone::Danger, err)),
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn enable_profiles<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).busy {
+        return;
+    }
+    write(s).busy = true;
+    refresh(s, false, hooks);
+}
+
+pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let st = write(s);
+    if st.busy {
+        return;
+    }
+    let name = st.edit_name_input.text.trim().to_owned();
+    let desc = st.edit_desc_input.text.trim().to_owned();
+    let Some(modal) = st.edit_modal.as_mut() else {
+        return;
+    };
+    if name.is_empty() {
+        modal.error = Some(i18n::profiles_err_name_required().into());
+        return;
+    }
+    let profile_id = modal.profile_id.clone();
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    write(s).busy = true;
+
+    spawn_worker(
+        "shiv-rune-profile-save",
+        move || -> Result<String, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let desc_opt = (!desc.is_empty()).then_some(desc.as_str());
+            if let Some(id) = profile_id {
+                let updated =
+                    profiles::update(&paths, &id, &name, desc_opt).map_err(|e| e.to_string())?;
+                Ok(i18n::profiles_updated_banner(&updated.name))
+            } else {
+                let created = profiles::create_with_description(&paths, &name, desc_opt)
+                    .map_err(|e| e.to_string())?;
+                Ok(i18n::profiles_created_banner(&created.name))
+            }
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                p.busy = false;
+                match res {
+                    Ok(Ok(msg)) => {
+                        p.edit_modal = None;
+                        p.banner = Some((Tone::Ok, msg));
+                        refresh(app, true, hooks);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        if let Some(m) = &mut p.edit_modal {
+                            m.error = Some(err);
+                        } else {
+                            p.banner = Some((Tone::Danger, err));
+                        }
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn switch_profile<S: 'static>(s: &mut S, id: String, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).busy || write(s).active_id == id {
+        write(s).picker_open = false;
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    st.busy = true;
+    st.picker_open = false;
+    st.deleting_id = None;
+    let on_switched = hooks.on_switched;
+    let target_name = st
+        .rows
+        .iter()
+        .find(|r| r.profile.id == id)
+        .map_or_else(|| id.clone(), |r| r.profile.name.clone());
+
+    spawn_worker(
+        "shiv-rune-profile-switch",
+        move || -> Result<(), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::profiles_game_running_locked().into());
+            }
+            profiles::switch(&paths, &id).map_err(|e| e.to_string())
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                p.busy = false;
+                match res {
+                    Ok(Ok(())) => {
+                        p.banner = Some((Tone::Ok, i18n::profiles_switched_banner(&target_name)));
+                        refresh(app, true, hooks);
+                        on_switched(app);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        p.banner = Some((Tone::Danger, err));
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn duplicate_profile<S: 'static>(
+    s: &mut S,
+    source_id: String,
+    source_name: &str,
+    hooks: Hooks<S>,
+) {
+    let write = hooks.write;
+    if write(s).busy {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let copy_name = write(s).next_copy_name(source_name);
+    write(s).busy = true;
+
+    spawn_worker(
+        "shiv-rune-profile-duplicate",
+        move || -> Result<String, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::profiles_game_running_locked().into());
+            }
+            let created =
+                profiles::duplicate(&paths, &source_id, &copy_name).map_err(|e| e.to_string())?;
+            Ok(created.name)
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                p.busy = false;
+                match res {
+                    Ok(Ok(name)) => {
+                        p.banner = Some((Tone::Ok, i18n::profiles_duplicated_banner(&name)));
+                        refresh(app, true, hooks);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        p.banner = Some((Tone::Danger, err));
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn delete_profile<S: 'static>(s: &mut S, id: String, name: String, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).busy {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    st.busy = true;
+    st.deleting_id = None;
+
+    spawn_worker(
+        "shiv-rune-profile-delete",
+        move || -> Result<(), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::profiles_game_running_locked().into());
+            }
+            profiles::delete(&paths, &id).map_err(|e| e.to_string())
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                p.busy = false;
+                match res {
+                    Ok(Ok(())) => {
+                        p.banner = Some((Tone::Ok, i18n::profiles_deleted_banner(&name)));
+                        refresh(app, true, hooks);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        p.banner = Some((Tone::Danger, err));
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn open_profile_folder<S: 'static>(s: &mut S, id: String, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    spawn_worker(
+        "shiv-rune-profile-folder",
+        move || -> Result<(), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let dir = if profiles::is_set_up(&paths) {
+                profiles::folder_of(&paths, &id)
+                    .ok_or_else(|| "Profile folder not found".to_owned())?
+            } else {
+                paths.addons.clone()
+            };
+            open_system_folder(&dir)
+        },
+        move |res| {
+            if let Ok(Err(err)) | Err(err) = res {
+                handle.update(move |app, _| {
+                    write(app).banner = Some((Tone::Danger, err));
+                });
+            }
+        },
+    );
+}
+
+pub(crate) fn export_profile_bundle<S: 'static>(
+    s: &mut S,
+    id: String,
+    profile_name: String,
+    hooks: Hooks<S>,
+) {
+    let write = hooks.write;
+    if write(s).busy {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let catalog = (hooks.catalog_snapshot)(s);
+    write(s).busy = true;
+
+    spawn_worker(
+        "shiv-rune-profile-export",
+        move || -> Result<Option<(usize, PathBuf)>, String> {
+            let Some(dest) = rfd::FileDialog::new().pick_folder() else {
+                return Ok(None);
+            };
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let source_dir = if profiles::is_set_up(&paths) {
+                profiles::folder_of(&paths, &id)
+                    .ok_or_else(|| "Profile folder not found".to_owned())?
+            } else {
+                paths.addons.clone()
+            };
+            let remote_map: BTreeMap<&str, RemoteRef> = catalog
+                .iter()
+                .map(|dto| {
+                    (
+                        dto.id.as_str(),
+                        RemoteRef {
+                            submission_id: dto.remote_id.clone(),
+                            is_audio: dto.is_audio,
+                        },
+                    )
+                })
+                .collect();
+            let report = interchange::export_into_with_profile(
+                &source_dir,
+                &dest,
+                Some(&profile_name),
+                &|mod_id| remote_map.get(mod_id).cloned(),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Some((report.exported.len(), dest)))
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                p.busy = false;
+                match res {
+                    Ok(Ok(Some((count, path)))) => {
+                        p.banner = Some((
+                            Tone::Ok,
+                            i18n::profiles_exported_banner(count, &path.display().to_string()),
+                        ));
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(err)) | Err(err) => {
+                        p.banner = Some((Tone::Danger, err));
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn pick_interchange_bundle<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let Some(modal) = write(s).import_modal.as_mut() else {
+        return;
+    };
+    if modal.busy {
+        return;
+    }
+    modal.busy = true;
+    modal.error = None;
+
+    spawn_worker(
+        "shiv-rune-pick-bundle",
+        || -> Result<Option<(PathBuf, BundlePreview)>, String> {
+            let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+                return Ok(None);
+            };
+            let summary = interchange::inspect(&folder).map_err(|e| e.to_string())?;
+            Ok(Some((folder, summary)))
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                let suggested = p
+                    .import_modal
+                    .as_ref()
+                    .and_then(|_| res.as_ref().ok().and_then(|r| r.as_ref().ok()))
+                    .and_then(|opt| opt.as_ref())
+                    .and_then(|(_, sum)| sum.profile_name.clone());
+                let unique = suggested.map(|n| {
+                    if p.rows
+                        .iter()
+                        .any(|r| r.profile.name.eq_ignore_ascii_case(&n))
+                    {
+                        p.next_copy_name(&n)
+                    } else {
+                        n
+                    }
+                });
+                let empty_name = p.import_name_input.text.trim().is_empty();
+                let mut set_name = None;
+                let Some(modal) = p.import_modal.as_mut() else {
+                    return;
+                };
+                modal.busy = false;
+                match res {
+                    Ok(Ok(Some((folder, summary)))) => {
+                        modal.bundle_path = Some(folder);
+                        modal.bundle_preview = Some(summary);
+                        if empty_name && let Some(n) = unique {
+                            set_name = Some(n);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(err)) | Err(err) => {
+                        modal.error = Some(err);
+                    }
+                }
+                if let Some(n) = set_name {
+                    p.import_name_input = rune::TextEdit::new(&n);
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn run_bundle_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    let name = st.import_name_input.text.trim().to_owned();
+    let desc = st.import_desc_input.text.trim().to_owned();
+    let Some(modal) = st.import_modal.as_mut() else {
+        return;
+    };
+    if modal.busy {
+        return;
+    }
+    let Some(bundle_path) = modal.bundle_path.clone() else {
+        return;
+    };
+    let target = modal.bundle_dest;
+    if target == BundleDest::NewProfile && name.is_empty() {
+        modal.error = Some(i18n::profiles_err_name_required().into());
+        return;
+    }
+    modal.busy = true;
+    modal.error = None;
+    let on_switched = hooks.on_switched;
+
+    spawn_worker(
+        "shiv-rune-import-bundle",
+        move || -> Result<ImportReport, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::profiles_game_running_locked().into());
+            }
+            match target {
+                BundleDest::NewProfile => {
+                    let clean =
+                        profiles::check_new_name(&paths, &name).map_err(|e| e.to_string())?;
+                    let staged = profiles::staging_dir(&paths).map_err(|e| e.to_string())?;
+                    let run = (|| -> Result<ImportReport, String> {
+                        let report = interchange::import_into(
+                            &bundle_path,
+                            &staged,
+                            &paths,
+                            || game::running_at(&paths.root),
+                            &|_| None,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let desc_opt = (!desc.is_empty()).then_some(desc.as_str());
+                        profiles::commit_staged_with_description(&paths, &staged, &clean, desc_opt)
+                            .map_err(|e| e.to_string())?;
+                        Ok(report)
+                    })();
+                    if run.is_err() {
+                        let _ = fs::remove_dir_all(&staged);
+                    }
+                    run
+                }
+                BundleDest::ActiveProfile => interchange::import(
+                    &bundle_path,
+                    &paths,
+                    || game::running_at(&paths.root),
+                    &|_| None,
+                )
+                .map_err(|e| e.to_string()),
+            }
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                match res {
+                    Ok(Ok(report)) => {
+                        p.import_modal = None;
+                        p.banner = Some((
+                            Tone::Ok,
+                            i18n::profiles_import_bundle_done(
+                                report.installed.len(),
+                                report.adopted.len(),
+                                report.skipped.len(),
+                            ),
+                        ));
+                        refresh(app, true, hooks);
+                        if target == BundleDest::ActiveProfile {
+                            on_switched(app);
+                        }
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        if let Some(m) = p.import_modal.as_mut() {
+                            m.busy = false;
+                            m.error = Some(err);
+                        }
+                    }
+                }
+            });
+        },
+    );
+}
+
+fn resolve_shared_mods(
+    mods: &[SharedProfileMod],
+    load_order: &[String],
+    catalog: &[ModDto],
+) -> (Vec<ResolvedShareMod>, Vec<String>) {
+    let mut ordered_refs: Vec<&SharedProfileMod> = Vec::with_capacity(mods.len());
+    let mut used = vec![false; mods.len()];
+
+    for rid in load_order {
+        for (idx, m) in mods.iter().enumerate() {
+            if !used[idx] && &m.remote_id == rid {
+                used[idx] = true;
+                ordered_refs.push(m);
+            }
+        }
+    }
+    for (idx, m) in mods.iter().enumerate() {
+        if !used[idx] {
+            ordered_refs.push(m);
+        }
+    }
+
+    let mut matched = Vec::new();
+    let mut missing = Vec::new();
+    for shared in ordered_refs {
+        let want_audio = shared
+            .submission_type
+            .as_deref()
+            .map(|t| t.eq_ignore_ascii_case("sound"));
+        let dto = catalog
+            .iter()
+            .find(|c| {
+                c.remote_id == shared.remote_id
+                    && want_audio.is_none_or(|audio| c.is_audio == audio)
+            })
+            .or_else(|| catalog.iter().find(|c| c.remote_id == shared.remote_id));
+        if let Some(dto) = dto {
+            matched.push(ResolvedShareMod {
+                dto: dto.clone(),
+                shared: shared.clone(),
+            });
+        } else {
+            missing.push(shared.remote_id.clone());
+        }
+    }
+    (matched, missing)
+}
+
+pub(crate) fn fetch_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let api_url = (hooks.api_url)(s);
+    let catalog = (hooks.catalog_snapshot)(s);
+    let st = write(s);
+    let code = st.import_share_code_input.text.trim().to_owned();
+    let Some(modal) = st.import_modal.as_mut() else {
+        return;
+    };
+    if modal.busy {
+        return;
+    }
+    if code.is_empty() {
+        modal.error = Some(i18n::profiles_share_code_placeholder().into());
+        return;
+    }
+    modal.busy = true;
+    modal.error = None;
+    modal.share_preview = None;
+
+    let code_for_ui = code.clone();
+    spawn_worker(
+        "shiv-rune-fetch-share",
+        move || -> Result<SharePreview, String> {
+            let shared = Client::new(&api_url)
+                .get_profile(&code)
+                .map_err(|e| e.to_string())?;
+            let (matched, missing) =
+                resolve_shared_mods(&shared.payload.mods, &shared.payload.load_order, &catalog);
+            Ok(SharePreview {
+                schema_version: shared.version,
+                total_mods: shared.payload.mods.len(),
+                matched,
+                missing_remote_ids: missing,
+            })
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                let suggest = p.next_copy_name(&format!("Shared {code_for_ui}"));
+                let empty_name = p.import_name_input.text.trim().is_empty();
+                let mut set_name = None;
+                let Some(modal) = p.import_modal.as_mut() else {
+                    return;
+                };
+                modal.busy = false;
+                match res {
+                    Ok(Ok(preview)) => {
+                        if empty_name {
+                            set_name = Some(suggest);
+                        }
+                        modal.share_preview = Some(preview);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        modal.error = Some(err);
+                    }
+                }
+                if let Some(n) = set_name {
+                    p.import_name_input = rune::TextEdit::new(&n);
+                }
+            });
+        },
+    );
+}
+
+fn safe_download_url(raw: &str) -> bool {
+    raw.starts_with("https://") && !raw.chars().any(char::is_control)
+}
+
+fn safe_stage_filename(raw: &str, fallback_idx: usize) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() && shiv_api::is_safe_basename(trimmed) {
+        return trimmed.to_owned();
+    }
+    format!("shared-mod-{fallback_idx}.zip")
+}
+
+/// Worker body: downloads and installs a single shared mod into `staged`.
+fn install_shared_mod_blocking(
+    client: &Client,
+    item: &ResolvedShareMod,
+    index: usize,
+    staged: &Path,
+    paths: &GamePaths,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let (url, file_name) = if let Some(dl) = item
+        .shared
+        .selected_downloads
+        .as_ref()
+        .and_then(|list| list.first())
+        .or(item.shared.selected_download.as_ref())
+        .filter(|dl| safe_download_url(&dl.url))
+    {
+        (dl.url.clone(), safe_stage_filename(&dl.file, index))
+    } else {
+        let downloads = client.downloads(&item.dto.id).map_err(|e| e.to_string())?;
+        let first = downloads
+            .into_iter()
+            .find(|f| safe_download_url(&f.url))
+            .ok_or_else(|| "No download URL returned".to_owned())?;
+        (first.url, safe_stage_filename(&first.name, index))
+    };
+
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let archive_path = tmp.path().join(file_name);
+    client
+        .fetch_cancellable(&url, &archive_path, cancel, |_, _| {}, None)
+        .map_err(|e| e.to_string())?;
+
+    let staged_paths = GamePaths {
+        addons: staged.to_path_buf(),
+        ..paths.clone()
+    };
+    let meta = ModMeta {
+        mod_id: item.dto.id.clone(),
+        name: item.dto.name.clone(),
+        version: item.dto.version().map(str::to_owned),
+        version_label: None,
+        thumbnail_url: item.dto.effective_thumbnail_url().map(str::to_owned),
+        nsfw: item.dto.is_nsfw,
+        hero: item.dto.hero.clone(),
+        category: item.dto.category.clone(),
+    };
+    let guard = InstallGuard::acquire(staged).map_err(|e| e.to_string())?;
+    install_with_cancel(
+        &archive_path,
+        meta,
+        &staged_paths,
+        || game::running_at(&paths.root),
+        cancel,
+        guard.permit(),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Worker body: downloads and stages each resolved shared mod with progress updates.
+fn download_shared_mods_blocking<S: 'static>(
+    client: &Client,
+    items: &[super::ResolvedShareMod],
+    staged: &Path,
+    paths: &GamePaths,
+    cancel: &Arc<AtomicBool>,
+    ui_handle: &rune::AppHandle<S>,
+    write: fn(&mut S) -> &mut super::ProfilesState,
+) -> Result<usize, String> {
+    let total = items.len();
+    let mut installed = 0usize;
+    for (idx, item) in items.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = fs::remove_dir_all(staged);
+            return Err(i18n::profiles_share_cancelled().into());
+        }
+        let item_name = item.dto.name.clone();
+        ui_handle.update(move |app, _| {
+            if let Some(m) = write(app).import_modal.as_mut() {
+                m.progress = Some((idx + 1, total, item_name));
+            }
+        });
+        match install_shared_mod_blocking(client, item, idx, staged, paths, cancel) {
+            Ok(()) => installed += 1,
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                let _ = fs::remove_dir_all(staged);
+                return Err(i18n::profiles_share_cancelled().into());
+            }
+            Err(e) => {
+                shiv_app::log::line(format!("Skipped shared mod {}: {e}", item.dto.name));
+            }
+        }
+    }
+    Ok(installed)
+}
+
+pub(crate) fn run_share_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let api_url = (hooks.api_url)(s);
+    let st = write(s);
+    let name = st.import_name_input.text.trim().to_owned();
+    let desc = st.import_desc_input.text.trim().to_owned();
+    let Some(modal) = st.import_modal.as_mut() else {
+        return;
+    };
+    if modal.busy {
+        return;
+    }
+    let Some(preview) = modal.share_preview.clone() else {
+        return;
+    };
+    if preview.matched.is_empty() {
+        return;
+    }
+    if name.is_empty() {
+        modal.error = Some(i18n::profiles_err_name_required().into());
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    modal.cancel = Arc::clone(&cancel);
+    modal.busy = true;
+    modal.error = None;
+    let ui_handle = handle.clone();
+
+    spawn_worker(
+        "shiv-rune-import-share",
+        move || -> Result<(String, usize, usize), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::profiles_game_running_locked().into());
+            }
+            let clean = profiles::check_new_name(&paths, &name).map_err(|e| e.to_string())?;
+            let staged = profiles::staging_dir(&paths).map_err(|e| e.to_string())?;
+            let client = Client::new(&api_url);
+            let installed = download_shared_mods_blocking(
+                &client,
+                &preview.matched,
+                &staged,
+                &paths,
+                &cancel,
+                &ui_handle,
+                write,
+            )?;
+            let skipped = preview.missing_remote_ids.len() + (preview.matched.len() - installed);
+            if installed == 0 {
+                let _ = fs::remove_dir_all(&staged);
+                return Err("None of the shared mods could be installed".to_owned());
+            }
+            let desc_opt = (!desc.is_empty()).then_some(desc.as_str());
+            let created =
+                profiles::commit_staged_with_description(&paths, &staged, &clean, desc_opt)
+                    .map_err(|e| {
+                        let _ = fs::remove_dir_all(&staged);
+                        e.to_string()
+                    })?;
+            Ok((created.name, installed, skipped))
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                match res {
+                    Ok(Ok((created_name, installed, skipped))) => {
+                        p.import_modal = None;
+                        p.banner = Some((
+                            Tone::Ok,
+                            i18n::profiles_share_done_banner(installed, skipped, &created_name),
+                        ));
+                        refresh(app, true, hooks);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        if let Some(m) = p.import_modal.as_mut() {
+                            m.busy = false;
+                            m.progress = None;
+                            m.error = Some(err);
+                        }
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn generate_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let api_url = (hooks.api_url)(s);
+    let Some(modal) = write(s).share_modal.as_mut() else {
+        return;
+    };
+    if modal.busy || modal.shareable_mods.is_empty() {
+        return;
+    }
+    let name = modal.profile_name.clone();
+    let mods = modal.shareable_mods.clone();
+    let load_order = modal.load_order.clone();
+    modal.busy = true;
+    modal.error = None;
+
+    spawn_worker(
+        "shiv-rune-share-profile",
+        move || -> Result<String, String> {
+            Client::new(&api_url)
+                .share_profile(&name, mods, load_order)
+                .map_err(|e| e.to_string())
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let Some(m) = write(app).share_modal.as_mut() else {
+                    return;
+                };
+                m.busy = false;
+                match res {
+                    Ok(Ok(id)) => m.generated_code = Some(id),
+                    Ok(Err(err)) | Err(err) => m.error = Some(err),
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn copy_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(code) = write(s)
+        .share_modal
+        .as_ref()
+        .and_then(|m| m.generated_code.clone())
+    else {
+        return;
+    };
+    let handle = (hooks.handle_of)(s);
+    clipboard::copy_text(code, handle, move |app, res| {
+        if let Some(m) = write(app).share_modal.as_mut() {
+            match res {
+                Ok(()) => m.copied = true,
+                Err(err) => m.error = Some(err),
+            }
+        }
+    });
+}

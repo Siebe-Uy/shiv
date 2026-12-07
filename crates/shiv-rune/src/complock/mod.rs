@@ -11,6 +11,7 @@ use damage_anim::DamageAnimPlayer;
 use rune::tok::TextStyle;
 use rune::{El, ScrollSpec, col, row};
 use rune_kit::{Kit, ScrollBar};
+use shiv_app::builder_bridge::BuilderKind;
 use shiv_app::complock_calc::{
     estimate_fps_gain as calc_fps_gain, resolve_manifest as calc_manifest,
 };
@@ -45,6 +46,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) write: fn(&mut S) -> &mut CompLockState,
     pub(crate) refresh_pack: fn(&mut S),
     pub(crate) open_settings: fn(&mut S),
+    pub(crate) open_builder: fn(&mut S, BuilderKind),
 }
 
 impl<S: 'static> Clone for Hooks<S> {
@@ -106,6 +108,7 @@ pub(crate) struct CompLockState {
     pub(crate) section: CompLockSection,
     pub(crate) fov_value: String,
     pub(crate) hud_choice: usize,
+    pub(crate) hud_enhanced: bool,
     pub(crate) enabled: BTreeSet<String>,
     pub(crate) option_choices: BTreeMap<String, String>,
     pub(crate) collapsed_groups: BTreeSet<String>,
@@ -136,6 +139,7 @@ impl CompLockState {
             section: CompLockSection::All,
             fov_value: String::new(),
             hud_choice: 0,
+            hud_enhanced: false,
             enabled: BTreeSet::new(),
             option_choices: BTreeMap::new(),
             collapsed_groups: BTreeSet::new(),
@@ -175,6 +179,7 @@ impl CompLockState {
             .hud()
             .and_then(|h| h.choices.iter().position(|c| c.default))
             .unwrap_or(0);
+        self.hud_enhanced = false;
         self.enabled.clear();
         self.option_choices.clear();
         self.collapsed_groups.clear();
@@ -256,7 +261,8 @@ impl CompLockState {
             || self.pack.game() != next.game()
             || self.pack.too_old() != next.too_old()
             || self.pack.waiting() != next.waiting()
-            || self.pack.origin() != next.origin();
+            || self.pack.origin() != next.origin()
+            || self.pack.enhanced_hud() != next.enhanced_hud();
         self.pack = next;
         self.recompute_fov_stops();
         self.recompute_derived();
@@ -288,14 +294,26 @@ impl CompLockState {
         let hud = self.pack.hud()?;
         let flags = self.active_hud_flags();
         let refs: Vec<&str> = flags.iter().map(String::as_str).collect();
-        hud.pak_for_flags(self.hud_choice, &refs)
+        self.hud_enhanced
+            .then(|| {
+                self.pack
+                    .enhanced_hud()
+                    .and_then(|enh| enh.pak_for_flags(hud, self.hud_choice, &refs))
+            })
+            .flatten()
+            .or_else(|| hud.pak_for_flags(self.hud_choice, &refs))
     }
 
     pub(crate) fn selected_pak_for(&self, mod_id: &str) -> Option<(String, Pak)> {
         if mod_id == "complock-hud" {
             let hud = self.pack.hud()?;
             let pak = self.selected_hud_pak()?;
-            return Some((hud.title.clone(), pak.clone()));
+            let title = if self.hud_enhanced {
+                pak.title.clone()
+            } else {
+                hud.title.clone()
+            };
+            return Some((title, pak.clone()));
         }
         let opt_id = mod_id.strip_prefix(MOD_PREFIX)?;
         let opt = self.pack.options().iter().find(|o| o.id == opt_id)?;
@@ -352,6 +370,11 @@ impl CompLockState {
             self.hud_choice = idx;
             self.recompute_derived();
         }
+    }
+
+    pub(crate) fn toggle_hud_enhanced(&mut self) {
+        self.hud_enhanced = !self.hud_enhanced;
+        self.recompute_derived();
     }
 
     pub(crate) fn toggle_preview(&mut self, option_id: &str, default_split: u8) {
@@ -445,6 +468,7 @@ pub(crate) fn resolve_manifest(
     let resolved = calc_manifest(
         pack,
         state.hud_choice,
+        state.hud_enhanced,
         &state.fov_value,
         &state.enabled,
         &state.option_choices,
@@ -563,12 +587,12 @@ fn build_feed<S: 'static>(
                 game_running,
                 p,
                 kit,
-                lens,
+                hooks,
                 perf_hooks,
             ));
         }
     }
-    feed.child(cards::web_configurators_card::<S>(perf, p, kit))
+    feed.child(cards::web_configurators_card::<S>(perf, p, kit, hooks))
 }
 
 /// Renders the CompLock Pack Studio screen with real pack deployment and pending `gameinfo.gi` staging.

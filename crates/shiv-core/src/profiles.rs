@@ -21,6 +21,7 @@ const DIR: &str = "shiv_profiles";
 const INDEX: &str = "profiles.json";
 pub const DEFAULT_ID: &str = "default";
 const MAX_NAME: usize = 40;
+const MAX_DESCRIPTION: usize = 200;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileError {
@@ -32,6 +33,8 @@ pub enum ProfileError {
     ForeignLink(PathBuf),
     #[error("the profile name {0:?} is not usable: use 1 to 40 visible characters")]
     BadName(String),
+    #[error("profile description must be at most {MAX_DESCRIPTION} visible characters")]
+    BadDescription,
     #[error("a profile named {0:?} already exists")]
     NameTaken(String),
     #[error("there is no such profile")]
@@ -48,6 +51,34 @@ pub enum ProfileError {
 pub struct Profile {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub last_used: Option<String>,
+}
+
+/// Summary of one mod inside a profile, ordered as Source 2 loads mods.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileModEntry {
+    pub mod_id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub enabled: bool,
+    pub pak_numbers: Vec<u32>,
+    pub size_bytes: u64,
+    pub source_name: Option<String>,
+    pub is_audio: bool,
+}
+
+/// Counts, disk footprint, and ordered mod list for a single profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileSummary {
+    pub total_mods: usize,
+    pub enabled_mods: usize,
+    pub total_bytes: u64,
+    pub mods: Vec<ProfileModEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +173,22 @@ pub fn commit_staged(
     staged: &Path,
     name: &str,
 ) -> Result<Profile, ProfileError> {
+    commit_staged_with_description(paths, staged, name, None)
+}
+
+/// Like [`commit_staged`], attaching an optional validated description.
+///
+/// # Errors
+///
+/// As [`commit_staged`], plus [`ProfileError::BadDescription`].
+pub fn commit_staged_with_description(
+    paths: &GamePaths,
+    staged: &Path,
+    name: &str,
+    description: Option<&str>,
+) -> Result<Profile, ProfileError> {
     let name = clean_name(name)?;
+    let description = clean_description(description)?;
     let profiles = load(paths)?;
     check_free(&profiles, &name, None)?;
     let parent = root(paths);
@@ -159,7 +205,17 @@ pub fn commit_staged(
     let id = unique_id(paths, &name);
     let dest = folder(paths, &id);
     fs::rename(staged, &dest)?;
-    match add(paths, Profile { id, name }) {
+    let now = crate::timestamp::rfc3339_utc_now();
+    match add(
+        paths,
+        Profile {
+            id,
+            name,
+            description,
+            created_at: Some(now),
+            last_used: None,
+        },
+    ) {
         Ok(profile) => Ok(profile),
         Err(e) => {
             let _ = fs::rename(&dest, staged);
@@ -260,6 +316,141 @@ fn clean_name(name: &str) -> Result<String, ProfileError> {
     Ok(name.to_owned())
 }
 
+fn clean_description(description: Option<&str>) -> Result<Option<String>, ProfileError> {
+    let Some(raw) = description else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(ProfileError::BadDescription);
+    }
+    let normalized: String = trimmed
+        .chars()
+        .map(|c| match c {
+            '\r' | '\n' | '\t' => ' ',
+            other => other,
+        })
+        .collect();
+    if normalized.chars().count() > MAX_DESCRIPTION {
+        return Err(ProfileError::BadDescription);
+    }
+    Ok(Some(normalized))
+}
+
+/// Inspect a profile's mods in Source 2 load order along with enabled count and disk usage.
+///
+/// # Errors
+///
+/// Returns [`ProfileError::Unknown`] if `id` is not a valid existing profile directory.
+pub fn inspect_profile(paths: &GamePaths, id: &str) -> Result<ProfileSummary, ProfileError> {
+    let dir = if is_set_up(paths) {
+        safe_folder(paths, id)
+            .filter(|d| d.is_dir())
+            .ok_or(ProfileError::Unknown)?
+    } else if id == DEFAULT_ID {
+        paths.addons.clone()
+    } else {
+        return Err(ProfileError::Unknown);
+    };
+
+    let grouped = crate::sidecar::group(&dir);
+    let mut mods = Vec::with_capacity(grouped.len());
+    let mut enabled_mods = 0usize;
+    let mut total_bytes = 0u64;
+
+    for m in grouped {
+        let enabled = m.vpks.iter().any(|v| v.enabled);
+        if enabled {
+            enabled_mods += 1;
+        }
+        let mut pak_numbers: Vec<u32> = m.vpks.iter().filter_map(|v| v.pak).collect();
+        pak_numbers.sort_unstable();
+        pak_numbers.dedup();
+
+        let mut mod_bytes = 0u64;
+        for v in &m.vpks {
+            if let Ok(meta) = fs::metadata(&v.file) {
+                mod_bytes = mod_bytes.saturating_add(meta.len());
+            }
+            for chunk in &v.chunks {
+                if let Ok(meta) = fs::metadata(chunk) {
+                    mod_bytes = mod_bytes.saturating_add(meta.len());
+                }
+            }
+        }
+        total_bytes = total_bytes.saturating_add(mod_bytes);
+
+        let entry = if let Some(sc) = &m.sidecar {
+            ProfileModEntry {
+                mod_id: sc.mod_id.clone(),
+                name: sc.name.clone(),
+                version: sc
+                    .version_label
+                    .clone()
+                    .or_else(|| sc.version.clone())
+                    .filter(|s| !s.is_empty()),
+                enabled,
+                pak_numbers,
+                size_bytes: mod_bytes,
+                source_name: sc.source.clone(),
+                is_audio: sc.category.as_deref().is_some_and(|c| {
+                    let lc = c.to_ascii_lowercase();
+                    lc.contains("audio")
+                        || lc.contains("sound")
+                        || lc.contains("music")
+                        || lc.contains("vo")
+                }),
+            }
+        } else {
+            let first = m
+                .vpks
+                .first()
+                .and_then(|v| v.file.file_name())
+                .map_or_default(|n| n.to_string_lossy().into_owned());
+            let stem = first.strip_suffix(".disabled").unwrap_or(&first);
+            ProfileModEntry {
+                mod_id: format!("file:{stem}"),
+                name: stem.to_owned(),
+                version: None,
+                enabled,
+                pak_numbers,
+                size_bytes: mod_bytes,
+                source_name: None,
+                is_audio: false,
+            }
+        };
+        mods.push(entry);
+    }
+
+    mods.sort_by(|a, b| {
+        b.enabled
+            .cmp(&a.enabled)
+            .then_with(|| {
+                let pa = a.pak_numbers.first().copied().unwrap_or(u32::MAX);
+                let pb = b.pak_numbers.first().copied().unwrap_or(u32::MAX);
+                pa.cmp(&pb)
+            })
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
+    });
+
+    Ok(ProfileSummary {
+        total_mods: mods.len(),
+        enabled_mods,
+        total_bytes,
+        mods,
+    })
+}
+
 /// Whether profiles are turned on: `addons` is a link to one of ours.
 #[must_use]
 pub fn is_set_up(paths: &GamePaths) -> bool {
@@ -307,6 +498,9 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
             index.profiles.push(Profile {
                 name: id.clone(),
                 id,
+                description: None,
+                created_at: None,
+                last_used: None,
             });
             changed = true;
         }
@@ -328,9 +522,13 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
             };
             let dest = folder(paths, &id);
             fs::rename(&paths.addons, &dest)?;
+            let now = crate::timestamp::rfc3339_utc_now();
             index.profiles.push(Profile {
                 id: id.clone(),
                 name,
+                description: None,
+                created_at: Some(now.clone()),
+                last_used: Some(now),
             });
             changed = true;
             let keep_id = if index.profiles.len() == 1 {
@@ -357,9 +555,13 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
             let dir = folder(paths, &id);
             fs::create_dir_all(&dir)?;
             if !index.profiles.iter().any(|p| p.id == id) {
+                let now = crate::timestamp::rfc3339_utc_now();
                 index.profiles.push(Profile {
                     id: id.clone(),
                     name: "Default".into(),
+                    description: None,
+                    created_at: Some(now.clone()),
+                    last_used: Some(now),
                 });
                 changed = true;
             }
@@ -406,12 +608,37 @@ fn check_free(profiles: &Profiles, name: &str, except: Option<&str>) -> Result<(
 /// when one like it exists; [`ProfileError::Io`] when the folder or index
 /// write fails.
 pub fn create(paths: &GamePaths, name: &str) -> Result<Profile, ProfileError> {
+    create_with_description(paths, name, None)
+}
+
+/// A new, empty profile with an optional description.
+///
+/// # Errors
+///
+/// As [`create`], plus [`ProfileError::BadDescription`].
+pub fn create_with_description(
+    paths: &GamePaths,
+    name: &str,
+    description: Option<&str>,
+) -> Result<Profile, ProfileError> {
     let name = clean_name(name)?;
+    let description = clean_description(description)?;
     let profiles = load(paths)?;
     check_free(&profiles, &name, None)?;
     let id = unique_id(paths, &name);
     fs::create_dir_all(folder(paths, &id))?;
-    append_profile(paths, profiles.profiles, Profile { id, name })
+    let now = crate::timestamp::rfc3339_utc_now();
+    append_profile(
+        paths,
+        profiles.profiles,
+        Profile {
+            id,
+            name,
+            description,
+            created_at: Some(now),
+            last_used: None,
+        },
+    )
 }
 
 fn append_profile(
@@ -440,7 +667,7 @@ fn add(paths: &GamePaths, profile: Profile) -> Result<Profile, ProfileError> {
 pub fn duplicate(paths: &GamePaths, id: &str, name: &str) -> Result<Profile, ProfileError> {
     let name = clean_name(name)?;
     let profiles = load(paths)?;
-    find(&profiles, id)?;
+    let source = find(&profiles, id)?;
     check_free(&profiles, &name, None)?;
     let new_id = unique_id(paths, &name);
     let dest = folder(paths, &new_id);
@@ -448,7 +675,19 @@ pub fn duplicate(paths: &GamePaths, id: &str, name: &str) -> Result<Profile, Pro
         let _ = fs::remove_dir_all(&dest);
         return Err(e.into());
     }
-    append_profile(paths, profiles.profiles, Profile { id: new_id, name })
+    let description = source.description.clone();
+    let now = crate::timestamp::rfc3339_utc_now();
+    append_profile(
+        paths,
+        profiles.profiles,
+        Profile {
+            id: new_id,
+            name,
+            description,
+            created_at: Some(now),
+            last_used: None,
+        },
+    )
 }
 
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
@@ -460,7 +699,7 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
             && entry.file_name().to_str().is_some_and(|name| {
                 matches!(
                     name,
-                    "lock" | "tmp" | "repair-backups" | "reset-backups" | "staging"
+                    "lock" | "tmp" | "repair-backups" | "reset-backups" | "staging" | "quarantine"
                 )
             })
         {
@@ -494,6 +733,34 @@ pub fn rename(paths: &GamePaths, id: &str, name: &str) -> Result<(), ProfileErro
         p.name = name;
     }
     write_index(paths, &index)
+}
+
+/// Update a profile's display name and optional description in place.
+///
+/// # Errors
+///
+/// [`ProfileError::Unknown`], [`ProfileError::BadName`],
+/// [`ProfileError::BadDescription`], [`ProfileError::NameTaken`], or [`ProfileError::Io`].
+pub fn update(
+    paths: &GamePaths,
+    id: &str,
+    name: &str,
+    description: Option<&str>,
+) -> Result<Profile, ProfileError> {
+    let name = clean_name(name)?;
+    let description = clean_description(description)?;
+    let profiles = load(paths)?;
+    find(&profiles, id)?;
+    check_free(&profiles, &name, Some(id))?;
+    let mut index = read_index(paths);
+    let mut updated = None;
+    if let Some(p) = index.profiles.iter_mut().find(|p| p.id == id) {
+        p.name = name;
+        p.description = description;
+        updated = Some(p.clone());
+    }
+    write_index(paths, &index)?;
+    updated.ok_or(ProfileError::Unknown)
 }
 
 /// Delete a profile and its mods. The active profile cannot be deleted.
@@ -531,6 +798,11 @@ pub fn switch(paths: &GamePaths, id: &str) -> Result<(), ProfileError> {
     safe_folder(paths, id).ok_or(ProfileError::Unknown)?;
     let _guard = crate::install::InstallGuard::acquire(&paths.addons)?;
     point_addons(paths, id)?;
+    let mut index = read_index(paths);
+    if let Some(p) = index.profiles.iter_mut().find(|p| p.id == id) {
+        p.last_used = Some(crate::timestamp::rfc3339_utc_now());
+        let _ = write_index(paths, &index);
+    }
     Ok(())
 }
 
@@ -556,13 +828,11 @@ mod tests {
         touch(&paths.addons, "pak01_dir.vpk");
         let p = load(&paths).unwrap();
         assert_eq!(p.active, "default");
-        assert_eq!(
-            p.profiles,
-            [Profile {
-                id: "default".into(),
-                name: "Default".into()
-            }]
-        );
+        assert_eq!(p.profiles.len(), 1);
+        assert_eq!(p.profiles[0].id, "default");
+        assert_eq!(p.profiles[0].name, "Default");
+        assert!(p.profiles[0].created_at.is_some());
+        assert!(p.profiles[0].last_used.is_some());
         assert!(
             fs::symlink_metadata(&paths.addons)
                 .unwrap()
@@ -800,5 +1070,55 @@ mod tests {
                 crate::install::InstallError::AlreadyInstalling
             ))
         ));
+    }
+
+    #[test]
+    fn metadata_legacy_migration_update_and_inspect_profile() {
+        let (_d, paths) = game();
+        load(&paths).unwrap();
+
+        // Legacy index without description / timestamps loads cleanly.
+        fs::write(
+            root(&paths).join(INDEX),
+            br#"{"profiles":[{"id":"default","name":"Default"}]}"#,
+        )
+        .unwrap();
+        let loaded = load(&paths).unwrap();
+        assert_eq!(loaded.profiles[0].description, None);
+        assert_eq!(loaded.profiles[0].created_at, None);
+
+        let extra = create_with_description(&paths, "Ranked", Some("  Zero\tFX  \n")).unwrap();
+        assert_eq!(extra.description.as_deref(), Some("Zero FX"));
+        assert!(extra.created_at.is_some());
+
+        assert!(matches!(
+            create_with_description(&paths, "Bad", Some(&"a".repeat(201))),
+            Err(ProfileError::BadDescription)
+        ));
+        assert!(matches!(
+            create_with_description(&paths, "BadCtrl", Some("hi\u{0007}")),
+            Err(ProfileError::BadDescription)
+        ));
+
+        let updated = update(&paths, &extra.id, "Ranked Clean", Some("Minimal loadout")).unwrap();
+        assert_eq!(updated.name, "Ranked Clean");
+        assert_eq!(updated.description.as_deref(), Some("Minimal loadout"));
+
+        switch(&paths, &extra.id).unwrap();
+        let reloaded = load(&paths).unwrap();
+        let switched_row = reloaded.profiles.iter().find(|p| p.id == extra.id).unwrap();
+        assert!(switched_row.last_used.is_some());
+
+        // Inspect orders enabled lowest pak first, disabled last, with byte totals.
+        let dir = folder(&paths, &extra.id);
+        fs::write(dir.join("pak05_dir.vpk"), vec![1u8; 10]).unwrap();
+        fs::write(dir.join("pak02_dir.vpk"), vec![2u8; 20]).unwrap();
+        fs::write(dir.join("pak01_dir.vpk.disabled"), vec![3u8; 30]).unwrap();
+        let summary = inspect_profile(&paths, &extra.id).unwrap();
+        assert_eq!(summary.total_mods, 3);
+        assert_eq!(summary.enabled_mods, 2);
+        assert_eq!(summary.total_bytes, 60);
+        let ordered: Vec<&str> = summary.mods.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(ordered, ["pak02_dir.vpk", "pak05_dir.vpk", "pak01_dir.vpk"]);
     }
 }

@@ -62,6 +62,18 @@ pub fn fmt_size(bytes: Option<u64>) -> String {
     }
 }
 
+/// Format an exact byte count (for installed mods, backups, and profiles).
+#[must_use]
+pub fn fmt_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        "0 B".into()
+    } else if bytes < 1_000_000 {
+        format!("{} KB", bytes.div_ceil(1000))
+    } else {
+        fmt_mb(bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +92,8 @@ mod tests {
         assert_eq!(fmt_size(Some(0)), "Size unknown");
         assert_eq!(fmt_size(Some(1_001)), "2 KB");
         assert_eq!(fmt_size(Some(2_500_000)), "2.5 MB");
+        assert_eq!(fmt_bytes(0), "0 B");
+        assert_eq!(fmt_bytes(1_001), "2 KB");
+        assert_eq!(fmt_bytes(2_500_000), "2.5 MB");
     }
 }

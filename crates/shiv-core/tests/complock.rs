@@ -1536,3 +1536,116 @@ fn gameinfo_matches_pack_detects_reset_and_ignores_user_fov() {
     entries.remove(target_idx);
     assert!(!complock::gameinfo_matches_pack(&entries, &pack));
 }
+
+#[test]
+fn enhanced_hud_parses_resolves_caches_and_integrates_with_pack_load() {
+    let pack = complock::baked_pack();
+    let hud = pack.hud().expect("baked hud");
+    let def_crc = hud
+        .pak_of_choice(1)
+        .and_then(|p| p.parts.first())
+        .map(|pt| pt.crc)
+        .expect("default hud crc");
+    let nodamage_idx = hud
+        .choices
+        .iter()
+        .position(|c| c.flag.as_deref() == Some("nodamage"))
+        .expect("nodamage choice");
+    let nodamage_crc = hud
+        .pak_of_choice(nodamage_idx)
+        .and_then(|p| p.parts.first())
+        .map(|pt| pt.crc)
+        .expect("nodamage crc");
+
+    let enhanced_json = serde_json::json!({
+        "schema": 1,
+        "game": "6860",
+        "fetched": "2026-12-06",
+        "patches_sha256": "abc123",
+        "enhancements": [
+            {"id": "noZiplineBuff", "title": "Hide Zipline Boost Buff", "desc": "Hides boost buff."}
+        ],
+        "hud": {
+            "default": {
+                "title": "HUD++ (Enhanced)",
+                "upstream_crc": def_crc,
+                "parts": [{
+                    "name": "pak01_dir.vpk",
+                    "size": 1000,
+                    "crc": 0x11223344u32,
+                    "csize": 500,
+                    "url": "/dl/pack/hud_enhanced.1234567890.z"
+                }]
+            },
+            "variants": {
+                "nodamage": {
+                    "title": "HUD++ with hidden damage numbers (Enhanced)",
+                    "upstream_crc": nodamage_crc,
+                    "parts": [{
+                        "name": "pak01_dir.vpk",
+                        "size": 1001,
+                        "crc": 0x55667788u32,
+                        "csize": 501,
+                        "url": "/dl/pack/hud_nodamage_enhanced.abcdef1234.z"
+                    }]
+                }
+            }
+        }
+    })
+    .to_string();
+
+    let parsed = complock::EnhancedHud::parse(&enhanced_json).expect("parse enhanced");
+    assert_eq!(parsed.enhancements.len(), 1);
+    let def_pak = parsed.pak_for_flags(hud, 1, &[]).expect("enhanced def");
+    assert_eq!(
+        def_pak.parts[0].urls[0],
+        format!(
+            "{}/dl/pack/hud_enhanced.1234567890.z",
+            complock::MIRROR_SITE
+        )
+    );
+    assert!(parsed.matches_upstream(hud, 1, &[]));
+    assert!(parsed.matches_upstream(hud, nodamage_idx, &[]));
+    assert_eq!(
+        parsed
+            .pak_for_flags(hud, nodamage_idx, &[])
+            .expect("enhanced nodamage")
+            .parts[0]
+            .crc,
+        0x55667788
+    );
+
+    // Reject path traversal and oversized payloads.
+    let traversal =
+        enhanced_json.replace("/dl/pack/hud_enhanced.1234567890.z", "/dl/pack/../secret.z");
+    assert!(complock::EnhancedHud::parse(&traversal).is_none());
+    let oversized = " ".repeat(complock::MAX_ENHANCED_BYTES + 1);
+    assert!(complock::EnhancedHud::parse(&oversized).is_none());
+
+    // Live load caches to disk, then offline fallback reads cache.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let loaded_live = complock::load_enhanced_hud(|_| Ok(enhanced_json.clone()), Some(dir.path()))
+        .expect("live enhanced");
+    assert_eq!(loaded_live, parsed);
+    assert!(dir.path().join(complock::ENHANCED_CACHE_FILE).is_file());
+
+    let loaded_cached = complock::load_enhanced_hud(|_| Err("offline".into()), Some(dir.path()))
+        .expect("cached enhanced");
+    assert_eq!(loaded_cached, parsed);
+
+    // PackLoad integrates enhanced revisions into published() and release_for().
+    let enh_rev = complock::revision(def_pak);
+    let pack_with_enh = pack.with_enhanced_hud(Some(parsed));
+    match pack_with_enh.published("complock-hud") {
+        shiv_core::drift::Published::Current(revs) => {
+            assert!(revs.contains(&enh_rev), "missing enhanced rev {enh_rev}");
+        }
+        other => panic!("expected Published::Current, got {other:?}"),
+    }
+    assert_eq!(
+        pack_with_enh
+            .release_for("complock-hud", Some(&enh_rev))
+            .map(|p| p.title.as_str()),
+        Some("HUD++ (Enhanced)")
+    );
+}

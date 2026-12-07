@@ -30,7 +30,7 @@ mod compiled_resource;
 mod enum_compatibility;
 mod enum_maps;
 mod hero_rebase;
-mod hud_compatibility;
+pub mod hud_compatibility;
 mod material_compatibility;
 mod model_animation;
 mod model_camera;

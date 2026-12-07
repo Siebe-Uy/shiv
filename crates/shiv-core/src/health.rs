@@ -32,6 +32,24 @@ const PARTIAL_SUFFIXES: [&str; 6] = [
 ];
 /// The mount mods need: `Game citadel/addons`.
 pub const ADDONS_SEARCH_PATH: &str = "citadel/addons";
+/// Folder inside `addons/.shiv/` holding quarantined broken VPKs.
+pub const QUARANTINE_DIR: &str = "quarantine";
+
+/// One quarantined VPK moved out of `addons/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuarantinedFile {
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_secs: Option<u64>,
+}
+
+/// Summary of safe folder maintenance actions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderCleanupReport {
+    pub removed_partials: Vec<String>,
+    pub quarantined_files: Vec<String>,
+    pub skipped: Vec<(String, String)>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FindingKind {
@@ -449,9 +467,274 @@ pub(crate) fn mounts_addons(text: &str) -> Result<bool, kv_parser::KvError> {
     mounts_addons_in(&doc)
 }
 
+fn quarantine_dir(paths: &GamePaths) -> PathBuf {
+    paths.addons.join(".shiv").join(QUARANTINE_DIR)
+}
+
+fn remove_dir_entries_safely(
+    dir: &Path,
+    predicate: impl Fn(&str) -> bool,
+    report: &mut FolderCleanupReport,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        let name = name_of(&path);
+        if !predicate(&name) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            report
+                .skipped
+                .push((name, "Refused symlinked entry".to_owned()));
+            continue;
+        }
+        let res = if meta.is_dir() {
+            fs::remove_dir_all(&path)
+        } else if meta.is_file() {
+            fs::remove_file(&path)
+        } else {
+            continue;
+        };
+        match res {
+            Ok(()) => report.removed_partials.push(name),
+            Err(e) => report.skipped.push((name, e.to_string())),
+        }
+    }
+}
+
+/// Remove leftover `.part`/`.tmp` downloads and stale staging directories
+/// without touching installed `.vpk` files or following symlinks.
+///
+/// # Errors
+///
+/// Returns an error if the game is running or acquiring the install lock fails.
+pub fn clean_partials_with(
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+) -> Result<FolderCleanupReport, String> {
+    if game_running() {
+        return Err("Close Deadlock before cleaning the addons folder".to_owned());
+    }
+    let _guard = crate::install::InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
+    if game_running() {
+        return Err("Close Deadlock before cleaning the addons folder".to_owned());
+    }
+    let mut report = FolderCleanupReport::default();
+    let shiv = paths.addons.join(".shiv");
+    remove_dir_entries_safely(&paths.addons, is_partial, &mut report);
+    remove_dir_entries_safely(&shiv, is_partial, &mut report);
+    remove_dir_entries_safely(&shiv.join("tmp"), |n| !n.is_empty(), &mut report);
+    Ok(report)
+}
+
+/// Move unreadable, truncated, or zero-byte regular VPK files out of `addons`
+/// into `addons/.shiv/quarantine/` so they are preserved rather than deleted.
+///
+/// # Errors
+///
+/// Returns an error if the game is running, acquiring the install lock fails,
+/// or creating the quarantine folder fails.
+pub fn quarantine_broken_vpks_with(
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+) -> Result<FolderCleanupReport, String> {
+    if game_running() {
+        return Err("Close Deadlock before quarantining broken files".to_owned());
+    }
+    let _guard = crate::install::InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
+    if game_running() {
+        return Err("Close Deadlock before quarantining broken files".to_owned());
+    }
+    let mut report = FolderCleanupReport::default();
+    let mut candidates: Vec<PathBuf> = check(paths)
+        .into_iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                FindingKind::UnreadableVpk | FindingKind::TruncatedVpk | FindingKind::ZeroByte
+            )
+        })
+        .filter_map(|f| f.file)
+        .filter(|p| p.parent() == Some(paths.addons.as_path()))
+        .collect();
+    candidates.sort();
+    candidates.dedup();
+    if candidates.is_empty() {
+        return Ok(report);
+    }
+
+    let qdir = quarantine_dir(paths);
+    fs::create_dir_all(&qdir).map_err(|e| e.to_string())?;
+
+    for src in candidates {
+        let name = name_of(&src);
+        let Ok(meta) = fs::symlink_metadata(&src) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            report
+                .skipped
+                .push((name, "Refused non-regular or symlinked file".to_owned()));
+            continue;
+        }
+        let mut dest = qdir.join(&name);
+        let mut suffix = 1u32;
+        while dest.exists() {
+            dest = qdir.join(format!("{name}.{suffix}"));
+            suffix += 1;
+        }
+        match fs::rename(&src, &dest) {
+            Ok(()) => report.quarantined_files.push(name),
+            Err(e) => report.skipped.push((name, e.to_string())),
+        }
+    }
+    Ok(report)
+}
+
+/// List regular files currently held in `addons/.shiv/quarantine/`.
+#[must_use]
+pub fn list_quarantined(paths: &GamePaths) -> Vec<QuarantinedFile> {
+    let qdir = quarantine_dir(paths);
+    let Ok(entries) = fs::read_dir(&qdir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let modified_secs = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        items.push(QuarantinedFile {
+            name: name_of(&path),
+            size_bytes: meta.len(),
+            modified_secs,
+        });
+    }
+    items.sort_by(|a, b| a.name.cmp(&b.name));
+    items
+}
+
+/// Move a quarantined file back to `addons/<name>`, refusing overwrites and symlinks.
+///
+/// # Errors
+///
+/// Returns an error if the game is running, `name` is unsafe, a symlink is
+/// involved, or `addons/<name>` already exists.
+pub fn restore_quarantined_with(
+    paths: &GamePaths,
+    name: &str,
+    game_running: impl Fn() -> bool,
+) -> Result<PathBuf, String> {
+    if game_running() {
+        return Err("Close Deadlock before restoring quarantined files".to_owned());
+    }
+    if !crate::fs_util::is_plain_filename(name) {
+        return Err(format!("Invalid quarantined file name: {name}"));
+    }
+    let _guard = crate::install::InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
+    let src = quarantine_dir(paths).join(name);
+    let meta = fs::symlink_metadata(&src).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("Refusing non-regular quarantined file: {name}"));
+    }
+    let dest = paths.addons.join(name);
+    if fs::symlink_metadata(&dest).is_ok() {
+        return Err(format!(
+            "Cannot restore {name}: a file with that name already exists in addons"
+        ));
+    }
+    fs::rename(&src, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+/// Permanently delete a single regular file inside `addons/.shiv/quarantine/`.
+///
+/// # Errors
+///
+/// Returns an error if the game is running, `name` is unsafe, or removal fails.
+pub fn delete_quarantined_with(
+    paths: &GamePaths,
+    name: &str,
+    game_running: impl Fn() -> bool,
+) -> Result<(), String> {
+    if game_running() {
+        return Err("Close Deadlock before deleting quarantined files".to_owned());
+    }
+    if !crate::fs_util::is_plain_filename(name) {
+        return Err(format!("Invalid quarantined file name: {name}"));
+    }
+    let _guard = crate::install::InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
+    let src = quarantine_dir(paths).join(name);
+    let meta = fs::symlink_metadata(&src).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("Refusing non-regular quarantined file: {name}"));
+    }
+    fs::remove_file(&src).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn clean_partials_and_quarantine_round_trip() {
+        let dir = tempdir().unwrap();
+        let paths = GamePaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(paths.addons.join(".shiv/tmp")).unwrap();
+        fs::create_dir_all(paths.gameinfo.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.gameinfo,
+            "GameInfo { FileSystem { SearchPaths { Game citadel/addons\n } } }",
+        )
+        .unwrap();
+
+        fs::write(paths.addons.join("dl.vpk.part"), b"partial").unwrap();
+        fs::write(paths.addons.join(".shiv/tmp/leftover"), b"tmp").unwrap();
+        fs::write(paths.addons.join("pak01_dir.vpk"), b"").unwrap();
+        fs::write(paths.addons.join("pak02_dir.vpk"), b"corrupt").unwrap();
+
+        assert!(clean_partials_with(&paths, || true).is_err());
+        let cleaned = clean_partials_with(&paths, || false).unwrap();
+        assert!(cleaned.removed_partials.contains(&"dl.vpk.part".to_owned()));
+        assert!(!paths.addons.join("dl.vpk.part").exists());
+        assert!(!paths.addons.join(".shiv/tmp/leftover").exists());
+
+        let q = quarantine_broken_vpks_with(&paths, || false).unwrap();
+        assert_eq!(q.quarantined_files, ["pak01_dir.vpk", "pak02_dir.vpk"]);
+        assert!(!paths.addons.join("pak01_dir.vpk").exists());
+        let listed = list_quarantined(&paths);
+        assert_eq!(listed.len(), 2);
+
+        // Refuses path traversal.
+        assert!(restore_quarantined_with(&paths, "../evil", || false).is_err());
+        assert!(delete_quarantined_with(&paths, "../evil", || false).is_err());
+
+        // Refuses overwriting an existing file on restore.
+        fs::write(paths.addons.join("pak01_dir.vpk"), b"existing").unwrap();
+        assert!(restore_quarantined_with(&paths, "pak01_dir.vpk", || false).is_err());
+        fs::remove_file(paths.addons.join("pak01_dir.vpk")).unwrap();
+
+        restore_quarantined_with(&paths, "pak01_dir.vpk", || false).unwrap();
+        assert!(paths.addons.join("pak01_dir.vpk").exists());
+        delete_quarantined_with(&paths, "pak02_dir.vpk", || false).unwrap();
+        assert!(list_quarantined(&paths).is_empty());
+    }
 
     #[test]
     fn partial_suffixes() {

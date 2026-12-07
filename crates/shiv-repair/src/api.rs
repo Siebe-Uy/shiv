@@ -29,16 +29,19 @@ use crate::localization_overlay::vdata_compatibility::{
     RepairKind as DataRepairKind, WarningReason,
 };
 use crate::localization_overlay::{
-    self, GameIndex, LocalizationModInput, LocalizationOverlayAnalysis,
-    LocalizationOverlayApplyResult, LocalizationOverlayPlan, OVERLAY_VPK_NAME, StandaloneMod,
+    self, CompiledDataBaseline, CompiledDataConflict, GameIndex, HeroIdReassignment,
+    LocalizationConflict, LocalizationModInput, LocalizationOverlayAnalysis,
+    LocalizationOverlayApplyResult, LocalizationOverlayPlan, LocalizationResolution,
+    OVERLAY_VPK_NAME, RepairPlanProgress, RepairPlanStage, StandaloneMod, animation_contract,
+    hud_compatibility,
 };
 use crate::mod_health::{
     self, CompatibilityChoice, FixModsStatus, ModFindings, ModHealthSource, ModHealthStatus,
     ModHealthSymptom,
 };
 use crate::repair_backup::{
-    create_backup_set, latest_backup_set, prune_backups, restore_backup_set,
-    restore_backup_set_except, saved_file,
+    BackupSummary, create_backup_set, delete_backup_set, latest_backup_set, list_backup_sets,
+    prune_backups, restore_backup_set, restore_backup_set_except, saved_file, validate_backup_name,
 };
 use crate::vdata_history::{BaselineStatus, VdataHistoryIndex};
 use serde::{Deserialize, Serialize};
@@ -48,7 +51,7 @@ use shiv_core::game::{self, GamePaths};
 use shiv_core::install::{InstallError, InstallGuard};
 use shiv_core::sidecar;
 use shiv_core::timestamp::rfc3339_utc_now;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -59,6 +62,10 @@ use std::time::SystemTime;
 /// Starts from the old app's `REPAIR_REVISION` at the time of the port.
 const REPAIR_REVISION: u32 = 40;
 const RECEIPT_NAME: &str = "shiv-repair.json";
+const PREFS_NAME: &str = "repair-prefs.json";
+const RESOLUTIONS_NAME: &str = "repair-resolutions.json";
+const MAX_PREFS_BYTES: u64 = 1024 * 1024;
+const MAX_RESOLUTIONS_BYTES: u64 = 4 * 1024 * 1024;
 /// Game data tables learned from the installed game (old `history.rs`), so a
 /// later game update can still tell mod edits from old game values.
 const HISTORY_NAME: &str = "observed-history.bin";
@@ -69,22 +76,28 @@ const DISABLED_EXT: &str = ".disabled";
 pub type ModId = String;
 
 /// The verdict the repair screen shows for a mod.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum RepairStatus {
     /// Nothing to repair (including mods with nothing the engine checks).
     Works,
     /// Repairs are available; [`ModHealth::changes`] lists them.
     Fixable,
+    /// Repairs are available, though some problems remain unaddressed.
+    PartlyFixable,
     /// Problems remain that no repair addresses; the author must update it.
     NeedsUpdate,
     /// The current repair package already holds this mod's repairs.
     Fixed,
+    /// User opted out of repairing this mod ("Use original files").
+    OriginalFiles,
     /// The mod could not be read; [`ModHealth::error`] says why.
     NotChecked,
 }
 
 /// One mod's health and what repairing it would change.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModHealth {
     pub mod_id: ModId,
     /// Sidecar name, or the file name for a VPK without a sidecar.
@@ -104,6 +117,123 @@ pub struct ModHealth {
     pub error: Option<String>,
     /// The engine's detailed verdict (counts, symptoms); `None` when not checked.
     pub detail: Option<mod_health::ModHealth>,
+}
+
+impl ModHealth {
+    /// True when the engine warns this mod still carries a post-repair crash risk.
+    #[must_use]
+    pub fn has_crash_risk(&self) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|d| d.remaining_symptoms.contains(&ModHealthSymptom::CrashRisk))
+    }
+
+    /// True when the repair package can improve this mod (`Fixable` or `PartlyFixable`).
+    #[must_use]
+    pub const fn is_repairable(&self) -> bool {
+        matches!(
+            self.status,
+            RepairStatus::Fixable | RepairStatus::PartlyFixable
+        )
+    }
+
+    /// Categories of issues the repair package resolves for this mod.
+    #[must_use]
+    pub fn fix_symptoms(&self) -> &[ModHealthSymptom] {
+        self.detail
+            .as_ref()
+            .map_or(&[], |d| d.fix_symptoms.as_slice())
+    }
+
+    /// Categories of issues that remain after repair (or need an author update).
+    #[must_use]
+    pub fn remaining_symptoms(&self) -> &[ModHealthSymptom] {
+        self.detail
+            .as_ref()
+            .map_or(&[], |d| d.remaining_symptoms.as_slice())
+    }
+
+    /// Number of automated repairs available/applied.
+    #[must_use]
+    pub fn repairs_count(&self) -> u32 {
+        self.detail.as_ref().map_or(0, |d| d.repairs)
+    }
+
+    /// Number of unaddressed warnings reported for this mod.
+    #[must_use]
+    pub fn warnings_count(&self) -> u32 {
+        self.detail.as_ref().map_or(0, |d| d.warnings)
+    }
+}
+
+/// Per-profile user repair preferences (`addons/.shiv/repair-prefs.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairPrefs {
+    #[serde(default)]
+    pub opted_out: BTreeSet<ModId>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedResolutions {
+    #[serde(default)]
+    resolutions: Vec<LocalizationResolution>,
+}
+
+/// Progress reported during [`scan_with_progress`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub checked: usize,
+    pub total: usize,
+}
+
+/// Two or more enabled mods containing the same VPK resource path (`winner` has lowest pak).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOverlap {
+    pub path: String,
+    pub winner_mod_id: ModId,
+    pub winner_name: String,
+    pub winner_pak: u32,
+    pub shadowed: Vec<ShadowedMod>,
+}
+
+/// One lower-priority mod shadowed by [`FileOverlap::winner_mod_id`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowedMod {
+    pub mod_id: ModId,
+    pub name: String,
+    pub pak: u32,
+}
+
+/// Flattened engine warning item for Compatibility Review & diagnostics export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewWarningItem {
+    pub category: String,
+    pub mod_id: Option<ModId>,
+    pub mod_name: Option<String>,
+    pub file_path: String,
+    pub detail: String,
+}
+
+/// Full cross-mod analysis produced on demand by [`analyze_combined`].
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CombinedReview {
+    pub game_build: Option<u32>,
+    pub mod_names: BTreeMap<ModId, String>,
+    pub localization_conflicts: Vec<LocalizationConflict>,
+    pub compiled_data_conflicts: Vec<CompiledDataConflict>,
+    pub hero_id_reassignments: Vec<HeroIdReassignment>,
+    pub hud_checks: Vec<hud_compatibility::HudCheck>,
+    pub animation_checks: Vec<animation_contract::AnimationDependencyCheck>,
+    pub baselines: Vec<CompiledDataBaseline>,
+    pub warnings: Vec<ReviewWarningItem>,
+    pub file_overlaps: Vec<FileOverlap>,
+    pub saved_resolutions: Vec<LocalizationResolution>,
 }
 
 /// What [`apply`] did.
@@ -130,13 +260,20 @@ pub struct FixReport {
 }
 
 /// Whether the repair package on disk still matches the installed mods and game.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum OverlayState {
     Absent,
     Current,
     /// Mods or the game changed since [`apply`]; the package may now repair
     /// files that are gone or changed. Apply again (or with no mods) to fix it.
     Stale,
+}
+
+/// Directory storing timestamped repair backups for `paths`.
+#[must_use]
+pub fn backups_dir(paths: &GamePaths) -> PathBuf {
+    backup_dir(paths)
 }
 
 /// `game/citadel` of the install.
@@ -295,6 +432,8 @@ pub struct StateSignature {
     overlay_state: OverlayState,
     can_undo: bool,
     has_package: bool,
+    prefs_stamp: Option<(u64, Option<SystemTime>)>,
+    resolutions_stamp: Option<(u64, Option<SystemTime>)>,
 }
 
 /// Single-pass Repair scan result: health verdicts plus overlay and undo state.
@@ -434,8 +573,102 @@ pub fn overlay_state(paths: &GamePaths) -> OverlayState {
     overlay_state_for(paths, ver, &installed, true).0
 }
 
+fn file_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let meta = fs::metadata(path).ok()?;
+    meta.is_file().then(|| (meta.len(), meta.modified().ok()))
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= limit).then_some(bytes)
+}
+
+fn prefs_path(paths: &GamePaths) -> PathBuf {
+    paths.addons.join(".shiv").join(PREFS_NAME)
+}
+
+fn resolutions_path(paths: &GamePaths) -> PathBuf {
+    paths.addons.join(".shiv").join(RESOLUTIONS_NAME)
+}
+
+/// Load per-profile repair opt-outs (`addons/.shiv/repair-prefs.json`).
+#[must_use]
+pub fn load_prefs(paths: &GamePaths) -> RepairPrefs {
+    read_bounded(&prefs_path(paths), MAX_PREFS_BYTES)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Set or clear the `"Use original files"` opt-out for `mod_id` in this profile.
+///
+/// # Errors
+///
+/// Returns an error if acquiring the install lock or writing `repair-prefs.json` fails.
+pub fn set_mod_opted_out(
+    paths: &GamePaths,
+    mod_id: &str,
+    opted_out: bool,
+) -> Result<RepairPrefs, RepairError> {
+    let _guard = acquire_guard(&paths.addons)?;
+    let mut prefs = load_prefs(paths);
+    if opted_out {
+        prefs.opted_out.insert(mod_id.to_owned());
+    } else {
+        prefs.opted_out.remove(mod_id);
+    }
+    let path = prefs_path(paths);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(&prefs)
+        .map_err(|e| RepairError::InvalidInput(format!("Could not encode repair prefs: {e}")))?;
+    write_atomic(&path, &bytes, None)?;
+    Ok(prefs)
+}
+
+/// Load per-profile conflict resolutions (`addons/.shiv/repair-resolutions.json`).
+#[must_use]
+pub fn load_resolutions(paths: &GamePaths) -> Vec<LocalizationResolution> {
+    read_bounded(&resolutions_path(paths), MAX_RESOLUTIONS_BYTES)
+        .and_then(|bytes| serde_json::from_slice::<SavedResolutions>(&bytes).ok())
+        .map_or_else(Vec::new, |s| s.resolutions)
+}
+
+/// Save per-profile conflict resolutions (`addons/.shiv/repair-resolutions.json`),
+/// keeping the latest entry per `conflict_key`.
+///
+/// # Errors
+///
+/// Returns an error if acquiring the install lock or writing the file fails.
+pub fn save_resolutions(
+    paths: &GamePaths,
+    resolutions: &[LocalizationResolution],
+) -> Result<(), RepairError> {
+    let _guard = acquire_guard(&paths.addons)?;
+    let mut deduped: BTreeMap<String, LocalizationResolution> = BTreeMap::new();
+    for res in resolutions {
+        if !res.conflict_key.trim().is_empty() {
+            deduped.insert(res.conflict_key.clone(), res.clone());
+        }
+    }
+    let saved = SavedResolutions {
+        resolutions: deduped.into_values().collect(),
+    };
+    let path = resolutions_path(paths);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(&saved).map_err(|e| {
+        RepairError::InvalidInput(format!("Could not encode conflict choices: {e}"))
+    })?;
+    write_atomic(&path, &bytes, None)?;
+    Ok(())
+}
+
 /// Fast fingerprint of everything a full [`scan`] reads: installed pak stamps,
-/// game build, overlay freshness and undo/package flags.
+/// game build, overlay freshness, undo/package flags, and per-profile repair settings.
 ///
 /// # Errors
 ///
@@ -453,6 +686,8 @@ pub fn state_signature(paths: &GamePaths) -> Result<StateSignature, RepairError>
         overlay_state: state,
         can_undo: can_undo(paths),
         has_package: has_overlay || mounted,
+        prefs_stamp: file_stamp(&prefs_path(paths)),
+        resolutions_stamp: file_stamp(&resolutions_path(paths)),
     })
 }
 
@@ -590,12 +825,16 @@ fn describe(m: &Installed, detail: mod_health::ModHealth, changes: Vec<String>) 
             RepairStatus::Works,
             "Nothing in this mod needs checking".to_owned(),
         ),
-        ModHealthStatus::Fixable | ModHealthStatus::OriginalFiles => (
+        ModHealthStatus::Fixable => (
             RepairStatus::Fixable,
             format!("{repairs} repair{plural} available"),
         ),
+        ModHealthStatus::OriginalFiles => (
+            RepairStatus::OriginalFiles,
+            "Using original files (opted out)".to_owned(),
+        ),
         ModHealthStatus::PartlyFixable => (
-            RepairStatus::Fixable,
+            RepairStatus::PartlyFixable,
             format!("{repairs} repair{plural} available; some problems remain"),
         ),
         ModHealthStatus::Fixed => (RepairStatus::Fixed, "Repaired".to_owned()),
@@ -784,23 +1023,37 @@ fn analyse_queue(
 fn analyse_mods(
     observing: Vec<Result<ObservedMod, RepairError>>,
     observed: &VdataHistoryIndex,
+    on_progress: &(dyn Fn(ScanProgress) + Sync),
 ) -> Vec<ModCheckOutcome> {
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(MAX_ANALYSIS_WORKERS);
-    analyse_on(workers, observing, observed)
+    analyse_on(workers, observing, observed, on_progress)
 }
 
 fn analyse_on(
     workers: usize,
     observing: Vec<Result<ObservedMod, RepairError>>,
     observed: &VdataHistoryIndex,
+    on_progress: &(dyn Fn(ScanProgress) + Sync),
 ) -> Vec<ModCheckOutcome> {
     let count = observing.len();
+    on_progress(ScanProgress {
+        checked: 0,
+        total: count,
+    });
     if workers <= 1 || count <= 1 {
         return observing
             .into_iter()
-            .map(|item| analyse_observed(item, observed))
+            .enumerate()
+            .map(|(i, item)| {
+                let res = analyse_observed(item, observed);
+                on_progress(ScanProgress {
+                    checked: i + 1,
+                    total: count,
+                });
+                res
+            })
             .collect();
     }
     let queue = Mutex::new(observing.into_iter().enumerate());
@@ -827,17 +1080,27 @@ fn analyse_on(
         }
         drop(sender);
         if started == 0 {
+            let mut done = 0usize;
             analyse_queue(&queue, observed, |index, outcome| {
                 if let Some(slot) = slots.get_mut(index) {
                     *slot = Some(outcome);
                 }
+                done += 1;
+                on_progress(ScanProgress {
+                    checked: done,
+                    total: count,
+                });
                 true
             });
         } else {
-            for (index, outcome) in receiver {
+            for (done, (index, outcome)) in receiver.into_iter().enumerate() {
                 if let Some(slot) = slots.get_mut(index) {
                     *slot = Some(outcome);
                 }
+                on_progress(ScanProgress {
+                    checked: done + 1,
+                    total: count,
+                });
             }
         }
     });
@@ -871,7 +1134,7 @@ pub fn analyze(paths: &GamePaths, build_id: u64) -> Vec<ModHealth> {
     let mounted = mounts_overlay(paths);
     let version = version(build_id);
     let (_, applied) = overlay_state_for(paths, version, &installed, mounted);
-    analyze_installed(paths, &installed, version, &applied)
+    analyze_installed(paths, &installed, version, &applied, &|_| {})
 }
 
 /// Single-pass repair scan returning mod health verdicts, overlay status, and
@@ -881,13 +1144,26 @@ pub fn analyze(paths: &GamePaths, build_id: u64) -> Vec<ModHealth> {
 ///
 /// Returns an error when the addons folder cannot be listed.
 pub fn scan(paths: &GamePaths, build_id: u64) -> Result<ScanReport, RepairError> {
+    scan_with_progress(paths, build_id, &|_| {})
+}
+
+/// Like [`scan`], reporting per-mod progress via `on_progress`.
+///
+/// # Errors
+///
+/// Returns an error when the addons folder cannot be listed.
+pub fn scan_with_progress(
+    paths: &GamePaths,
+    build_id: u64,
+    on_progress: &(dyn Fn(ScanProgress) + Sync),
+) -> Result<ScanReport, RepairError> {
     let _cache_scope = localization_overlay::enter_cache_scope();
     let installed = installed(&paths.addons)?;
     let mounted = mounts_overlay(paths);
     let has_overlay = overlay_dir(paths).join(OVERLAY_VPK_NAME).is_file();
     let version = version(build_id);
     let (overlay_state, applied) = overlay_state_for(paths, version, &installed, mounted);
-    let mods = analyze_installed(paths, &installed, version, &applied);
+    let mods = analyze_installed(paths, &installed, version, &applied, on_progress);
     Ok(ScanReport {
         mods,
         overlay_state,
@@ -901,10 +1177,12 @@ fn analyze_installed(
     installed: &[Installed],
     version: Option<u32>,
     applied: &BTreeSet<ModId>,
+    on_progress: &(dyn Fn(ScanProgress) + Sync),
 ) -> Vec<ModHealth> {
     if installed.is_empty() {
         return Vec::new();
     }
+    let prefs = load_prefs(paths);
     let prechecked: Vec<_> = installed.iter().map(precheck_mod).collect();
     let outcomes: Vec<ModCheckOutcome> = if prechecked.iter().any(|res| matches!(res, Ok(Some(_))))
     {
@@ -931,8 +1209,12 @@ fn analyze_installed(
                 observe_prechecked_mod(&game, check, &m.id, &mut observed, version, &mut recorded)
             })
             .collect();
-        analyse_mods(observing, &observed)
+        analyse_mods(observing, &observed, on_progress)
     } else {
+        on_progress(ScanProgress {
+            checked: installed.len(),
+            total: installed.len(),
+        });
         prechecked
             .into_iter()
             .map(|res| match res {
@@ -948,6 +1230,8 @@ fn analyze_installed(
             Ok((findings, changes)) => {
                 let choice = if applied.contains(&m.id) {
                     CompatibilityChoice::Enabled
+                } else if prefs.opted_out.contains(&m.id) {
+                    CompatibilityChoice::OriginalFiles
                 } else {
                     CompatibilityChoice::Unset
                 };
@@ -1017,10 +1301,68 @@ fn select_repairable_mods(
     (selected, skipped)
 }
 
+fn filter_valid_resolutions(
+    analysis: &LocalizationOverlayAnalysis,
+    resolutions: &[LocalizationResolution],
+) -> Vec<LocalizationResolution> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for res in resolutions {
+        if !seen.insert(&res.conflict_key) {
+            continue;
+        }
+        if let Some(conflict) = analysis
+            .conflicts
+            .iter()
+            .find(|c| c.key == res.conflict_key)
+        {
+            if res.use_vanilla {
+                if conflict.vanilla_value.is_some() {
+                    out.push(res.clone());
+                }
+                continue;
+            }
+            let valid_candidate = conflict.candidates.iter().any(|c| {
+                res.winner_mod_id.as_deref() == Some(c.mod_id.as_str())
+                    && res
+                        .winner_source_vpk
+                        .as_deref()
+                        .is_none_or(|v| v == c.source_vpk)
+            });
+            if valid_candidate {
+                out.push(res.clone());
+            }
+        } else if let Some(conflict) = analysis
+            .compiled_data_conflicts
+            .iter()
+            .find(|c| c.key == res.conflict_key)
+        {
+            if res.use_vanilla {
+                if conflict.existed_in_vanilla {
+                    out.push(res.clone());
+                }
+                continue;
+            }
+            let valid_candidate = conflict.candidates.iter().any(|c| {
+                res.winner_mod_id.as_deref() == Some(c.mod_id.as_str())
+                    && res
+                        .winner_source_vpk
+                        .as_deref()
+                        .is_none_or(|v| v == c.source_vpk)
+            });
+            if valid_candidate {
+                out.push(res.clone());
+            }
+        }
+    }
+    out
+}
+
 fn stage_overlay_archive(
     dir: &Path,
     plan: Option<&LocalizationOverlayPlan>,
     selected: &BTreeSet<ModId>,
+    resolutions: &[LocalizationResolution],
 ) -> Result<
     (
         Option<LocalizationOverlayApplyResult>,
@@ -1032,10 +1374,11 @@ fn stage_overlay_archive(
         return Ok((None, None));
     };
     fs::create_dir_all(dir)?;
+    let active = filter_valid_resolutions(&plan.analysis, resolutions);
     // The packer replaces this path; staged beside the package so the
     // final rename stays on one filesystem.
     let path = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
-    let written = plan.write(&path, &[])?;
+    let written = plan.write(&path, &active)?;
     if written.has_overlay {
         Ok((Some(written), Some(path)))
     } else {
@@ -1116,14 +1459,19 @@ struct BuiltApplyPlan {
     gameinfo_permissions: Option<fs::Permissions>,
 }
 
-fn build_apply_plan(
-    citadel: &Path,
-    dir: &Path,
-    gameinfo_path: &Path,
-    inputs: &[LocalizationModInput],
+struct ApplyPlanInputs<'a> {
+    citadel: &'a Path,
+    dir: &'a Path,
+    gameinfo_path: &'a Path,
+    inputs: &'a [LocalizationModInput],
     version: Option<u32>,
+}
+
+fn build_apply_plan(
+    ctx: ApplyPlanInputs<'_>,
     selected: &mut BTreeSet<ModId>,
     skipped: &mut Vec<(ModId, String)>,
+    on_progress: &(dyn Fn(RepairPlanProgress) + Sync),
 ) -> Result<BuiltApplyPlan, RepairError> {
     let mut plan = None;
     let mut learned = None;
@@ -1132,12 +1480,12 @@ fn build_apply_plan(
     let _embedded = VdataHistoryIndex::embedded();
     if !selected.is_empty() {
         let (built, observed, changed) = LocalizationOverlayPlan::build_learning_history(
-            citadel,
-            inputs,
-            load_history(dir),
-            version,
+            ctx.citadel,
+            ctx.inputs,
+            load_history(ctx.dir),
+            ctx.version,
             selected,
-            &|_| {},
+            on_progress,
         )?;
         for id in selected.clone() {
             let repaired = built.analysis.asset_repairs.iter().any(|r| r.mod_id == id)
@@ -1154,9 +1502,9 @@ fn build_apply_plan(
     let mut new_gameinfo = None;
     let mut gameinfo_permissions = None;
     if !selected.is_empty() {
-        let text = fs::read_to_string(gameinfo_path)?;
+        let text = fs::read_to_string(ctx.gameinfo_path)?;
         new_gameinfo = gameinfo::with_overlay(&text)?;
-        gameinfo_permissions = Some(fs::metadata(gameinfo_path)?.permissions());
+        gameinfo_permissions = Some(fs::metadata(ctx.gameinfo_path)?.permissions());
     }
     Ok(BuiltApplyPlan {
         plan,
@@ -1195,6 +1543,22 @@ pub fn apply_with(
     mods: &[ModId],
     game_running: impl Fn() -> bool,
 ) -> Result<FixReport, RepairError> {
+    apply_with_progress(paths, mods, None, game_running, &|_| {})
+}
+
+/// [`apply_with`] accepting optional conflict resolutions (falling back to
+/// saved resolutions on disk when `None`) and reporting stage progress.
+///
+/// # Errors
+///
+/// As [`apply_with`].
+pub fn apply_with_progress(
+    paths: &GamePaths,
+    mods: &[ModId],
+    resolutions: Option<&[LocalizationResolution]>,
+    game_running: impl Fn() -> bool,
+    on_progress: &(dyn Fn(RepairPlanProgress) + Sync),
+) -> Result<FixReport, RepairError> {
     let _cache_scope = localization_overlay::enter_cache_scope();
     // Checked first before taking the lock (and creating `.shiv/lock`): nothing
     // may be written while the game runs.
@@ -1229,14 +1593,31 @@ pub fn apply_with(
         mut new_gameinfo,
         mut gameinfo_permissions,
     } = build_apply_plan(
-        &citadel,
-        &dir,
-        &paths.gameinfo,
-        &inputs,
-        version,
+        ApplyPlanInputs {
+            citadel: &citadel,
+            dir: &dir,
+            gameinfo_path: &paths.gameinfo,
+            inputs: &inputs,
+            version,
+        },
         &mut selected,
         &mut skipped,
+        on_progress,
     )?;
+
+    on_progress(RepairPlanProgress {
+        stage: RepairPlanStage::WritingPackage,
+        checked: 0,
+        total: 1,
+    });
+    let saved_resolutions;
+    let effective_resolutions = match resolutions {
+        Some(list) => list,
+        None => {
+            saved_resolutions = load_resolutions(paths);
+            &saved_resolutions
+        }
+    };
 
     // Removes the package folder again if this call created it and leaves it
     // empty (nothing to repair, or a rolled-back write).
@@ -1244,7 +1625,8 @@ pub fn apply_with(
         dir: dir.clone(),
         existed: dir.is_dir(),
     };
-    let (result, staged) = stage_overlay_archive(&dir, plan.as_ref(), &selected)?;
+    let (result, staged) =
+        stage_overlay_archive(&dir, plan.as_ref(), &selected, effective_resolutions)?;
     if result.is_none() {
         // Nothing to package: remove any leftover mount and receipt too.
         selected.clear();
@@ -1283,7 +1665,7 @@ pub fn apply_with(
     let gameinfo_changed = new_gameinfo.is_some();
     let packed_files = result.as_ref().map_or(0, |result| result.packed_files);
     let fixed: Vec<ModId> = selected.iter().cloned().collect();
-    if let Err(error) = write_apply_outputs(ApplyOutputs {
+    if let Some(error) = write_apply_outputs(ApplyOutputs {
         dir: &dir,
         overlay: &overlay,
         gameinfo_path: &paths.gameinfo,
@@ -1295,10 +1677,17 @@ pub fn apply_with(
         version,
         stamps,
         selected,
-    }) {
+    })
+    .err()
+    {
         rollback_failed_apply(backup.as_ref(), &error);
         return Err(error);
     }
+    on_progress(RepairPlanProgress {
+        stage: RepairPlanStage::WritingPackage,
+        checked: 1,
+        total: 1,
+    });
     if backup.is_some()
         && let Err(error) = prune_backups(&backup_dir(paths), KEEP_BACKUPS)
     {
@@ -1366,35 +1755,11 @@ pub fn restore_last(paths: &GamePaths) -> Result<RestoreReport, RepairError> {
     restore_last_with(paths, || game::running_at(&paths.root))
 }
 
-/// [`restore_last`] with an injectable running-game check.
-///
-/// # Errors
-///
-/// Returns [`RepairError::GameRunning`] when `game_running()` reports true, or
-/// the same backup and `gameinfo.gi` errors as [`restore_last`].
-pub fn restore_last_with(
+fn restore_resolved_backup(
     paths: &GamePaths,
-    game_running: impl Fn() -> bool,
+    root: &Path,
+    backup: PathBuf,
 ) -> Result<RestoreReport, RepairError> {
-    if game_running() {
-        return Err(RepairError::GameRunning);
-    }
-    let _guard = acquire_guard(&paths.addons)?;
-    if game_running() {
-        return Err(RepairError::GameRunning);
-    }
-    let primary = backup_dir(paths);
-    let (root, backup) = if let Some(backup) = latest_backup_set(&primary)? {
-        (primary, backup)
-    } else {
-        let legacy = legacy_backup_dir(paths);
-        let Some(backup) = latest_backup_set(&legacy)? else {
-            return Err(RepairError::BackupRestoreFailed(
-                "There is no repair to undo".to_owned(),
-            ));
-        };
-        (legacy, backup)
-    };
     // Plan the mount edit before anything is written, then restore the backup
     // files before mutating `gameinfo.gi` so a failed restore leaves gameinfo untouched.
     let mount = undo_mount(paths, &backup)?;
@@ -1426,7 +1791,7 @@ pub fn restore_last_with(
             backup
         }
     };
-    if let Err(error) = prune_backups(&root, KEEP_BACKUPS) {
+    if let Err(error) = prune_backups(root, KEEP_BACKUPS) {
         log::warn!("Could not prune repair backups: {error}");
     }
     Ok(RestoreReport {
@@ -1434,6 +1799,353 @@ pub fn restore_last_with(
         restored,
         removed: outcome.removed,
     })
+}
+
+/// [`restore_last`] with an injectable running-game check.
+///
+/// # Errors
+///
+/// Returns [`RepairError::GameRunning`] when `game_running()` reports true, or
+/// the same backup and `gameinfo.gi` errors as [`restore_last`].
+pub fn restore_last_with(
+    paths: &GamePaths,
+    game_running: impl Fn() -> bool,
+) -> Result<RestoreReport, RepairError> {
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
+    let _guard = acquire_guard(&paths.addons)?;
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
+    let primary = backup_dir(paths);
+    let (root, backup) = if let Some(backup) = latest_backup_set(&primary)? {
+        (primary, backup)
+    } else {
+        let legacy = legacy_backup_dir(paths);
+        let Some(backup) = latest_backup_set(&legacy)? else {
+            return Err(RepairError::BackupRestoreFailed(
+                "There is no repair to undo".to_owned(),
+            ));
+        };
+        (legacy, backup)
+    };
+    restore_resolved_backup(paths, &root, backup)
+}
+
+/// List restorable repair backups for `paths`, newest first.
+///
+/// # Errors
+///
+/// Returns an error if the backups directory cannot be listed.
+pub fn list_backups(paths: &GamePaths) -> Result<Vec<BackupSummary>, RepairError> {
+    let mut items = list_backup_sets(&backup_dir(paths))?;
+    if items.is_empty() {
+        items = list_backup_sets(&legacy_backup_dir(paths))?;
+    }
+    Ok(items)
+}
+
+/// Restore a specific named backup set (`addons-backup-repair-...`).
+///
+/// # Errors
+///
+/// Returns [`RepairError::GameRunning`] while Deadlock runs, [`RepairError::InvalidInput`]
+/// on unsafe names, or backup/restore errors.
+pub fn restore_backup_by_name_with(
+    paths: &GamePaths,
+    name: &str,
+    game_running: impl Fn() -> bool,
+) -> Result<RestoreReport, RepairError> {
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
+    let bare = validate_backup_name(name)?;
+    let _guard = acquire_guard(&paths.addons)?;
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
+    let primary = backup_dir(paths);
+    let legacy = legacy_backup_dir(paths);
+    let (root, backup) = if primary.join(bare).is_dir() {
+        let p = primary.join(bare);
+        (primary, p)
+    } else if legacy.join(bare).is_dir() {
+        let p = legacy.join(bare);
+        (legacy, p)
+    } else {
+        return Err(RepairError::BackupRestoreFailed(format!(
+            "Backup {bare} does not exist"
+        )));
+    };
+    if fs::symlink_metadata(&backup)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true)
+    {
+        return Err(RepairError::InvalidInput(format!(
+            "Refusing symlinked backup folder {bare}"
+        )));
+    }
+    restore_resolved_backup(paths, &root, backup)
+}
+
+/// Delete a specific named repair backup set.
+///
+/// # Errors
+///
+/// Returns [`RepairError::GameRunning`] while Deadlock runs, [`RepairError::InvalidInput`]
+/// on invalid names or symlinks, or I/O errors.
+pub fn delete_backup_with(
+    paths: &GamePaths,
+    name: &str,
+    game_running: impl Fn() -> bool,
+) -> Result<(), RepairError> {
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
+    let _guard = acquire_guard(&paths.addons)?;
+    if game_running() {
+        return Err(RepairError::GameRunning);
+    }
+    let primary = backup_dir(paths);
+    if primary.join(name).exists() {
+        delete_backup_set(&primary, name)
+    } else {
+        delete_backup_set(&legacy_backup_dir(paths), name)
+    }
+}
+
+/// Inspect enabled VPK directories in ascending Source 2 pak order and return any
+/// resource paths touched by more than one distinct mod.
+///
+/// # Errors
+///
+/// Returns an error if the addons directory cannot be listed.
+pub fn scan_file_overlaps(paths: &GamePaths) -> Result<Vec<FileOverlap>, RepairError> {
+    let installed = installed(&paths.addons)?;
+    let name_of: BTreeMap<String, String> = installed
+        .iter()
+        .map(|m| (m.id.clone(), m.name.clone()))
+        .collect();
+    let mut owners: BTreeMap<String, (String, Vec<(ModId, u32)>)> = BTreeMap::new();
+
+    for (pak, mod_id, vpk) in mounted(&installed) {
+        let Ok(entries) = vpk_parser::VpkParser::parse_directory_from_file(&vpk.file) else {
+            continue;
+        };
+        let mod_id_owned = mod_id.to_owned();
+        for entry in entries {
+            let normalized = entry.full_path.replace('\\', "/");
+            let trimmed = normalized.trim_start_matches('/');
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            let slot = owners
+                .entry(key)
+                .or_insert_with(|| (trimmed.to_owned(), Vec::new()));
+            if !slot
+                .1
+                .iter()
+                .any(|(existing_id, _)| existing_id == &mod_id_owned)
+            {
+                slot.1.push((mod_id_owned.clone(), pak));
+            }
+        }
+    }
+
+    let mut overlaps = Vec::new();
+    for (_key, (display_path, list)) in owners {
+        let Some((winner_id, winner_pak)) = list.first() else {
+            continue;
+        };
+        if list.len() <= 1 {
+            continue;
+        }
+        let winner_name = name_of
+            .get(winner_id)
+            .cloned()
+            .unwrap_or_else(|| winner_id.clone());
+        let shadowed = list[1..]
+            .iter()
+            .map(|(id, pak)| ShadowedMod {
+                mod_id: id.clone(),
+                name: name_of.get(id).cloned().unwrap_or_else(|| id.clone()),
+                pak: *pak,
+            })
+            .collect();
+        overlaps.push(FileOverlap {
+            path: display_path,
+            winner_mod_id: winner_id.clone(),
+            winner_name,
+            winner_pak: *winner_pak,
+            shadowed,
+        });
+    }
+    overlaps.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(overlaps)
+}
+
+fn collect_review_warnings(
+    analysis: &LocalizationOverlayAnalysis,
+    names: &BTreeMap<ModId, String>,
+) -> Vec<ReviewWarningItem> {
+    let mut out = Vec::new();
+    let label = |id: &str| names.get(id).cloned();
+
+    for w in &analysis.snapshot_warnings {
+        out.push(ReviewWarningItem {
+            category: "Localization Snapshot".to_owned(),
+            mod_id: Some(w.mod_id.clone()),
+            mod_name: label(&w.mod_id),
+            file_path: w.file_path.clone(),
+            detail: format!(
+                "{} of {} tokens differ from historical baseline",
+                w.changed_tokens, w.total_tokens
+            ),
+        });
+    }
+    for w in &analysis.parse_warnings {
+        let detail = w
+            .error
+            .clone()
+            .unwrap_or_else(|| format!("Skipped {} unreadable line(s)", w.skipped_lines.len()));
+        out.push(ReviewWarningItem {
+            category: "Localization Parse".to_owned(),
+            mod_id: Some(w.mod_id.clone()),
+            mod_name: label(&w.mod_id),
+            file_path: w.file_path.clone(),
+            detail,
+        });
+    }
+    for w in &analysis.asset_warnings {
+        if w.kind == AssetWarningKind::OverlappingModel
+            && analysis.unloaded_models.contains(&w.file_path)
+        {
+            continue;
+        }
+        out.push(ReviewWarningItem {
+            category: format!("{:?}", w.kind),
+            mod_id: Some(w.mod_id.clone()),
+            mod_name: label(&w.mod_id),
+            file_path: w.file_path.clone(),
+            detail: w.detail.clone(),
+        });
+    }
+    for w in &analysis.data_warnings {
+        out.push(ReviewWarningItem {
+            category: format!("{:?}", w.kind),
+            mod_id: Some(w.mod_id.clone()),
+            mod_name: label(&w.mod_id),
+            file_path: w.file_path.clone(),
+            detail: format!(
+                "{} ({:?}, row {}, target {} {})",
+                w.field_path, w.reason, w.row_name, w.target_file, w.target_row
+            ),
+        });
+    }
+    out
+}
+
+/// Run a full read-only combined compatibility review across enabled mods
+/// (conflicts, cross-mod file overlaps, hero ID reassignments, HUD & animation
+/// checks, baseline statuses, and engine warnings).
+///
+/// # Errors
+///
+/// Returns an error when installed mods or game files cannot be inspected.
+pub fn analyze_combined(
+    paths: &GamePaths,
+    selected_mods: &[ModId],
+    on_progress: &(dyn Fn(RepairPlanProgress) + Sync),
+) -> Result<CombinedReview, RepairError> {
+    let _cache_scope = localization_overlay::enter_cache_scope();
+    let installed = installed(&paths.addons)?;
+    let mod_names: BTreeMap<ModId, String> = installed
+        .iter()
+        .map(|m| (m.id.clone(), m.name.clone()))
+        .collect();
+    let inputs: Vec<LocalizationModInput> = mounted(&installed)
+        .into_iter()
+        .map(|(_, mod_id, vpk)| LocalizationModInput {
+            mod_id: mod_id.to_owned(),
+            vpks: vec![vpk.file.clone()],
+        })
+        .collect();
+    let version = game_build(paths).and_then(version);
+    if inputs.is_empty() {
+        return Ok(CombinedReview {
+            game_build: version,
+            mod_names,
+            localization_conflicts: Vec::new(),
+            compiled_data_conflicts: Vec::new(),
+            hero_id_reassignments: Vec::new(),
+            hud_checks: Vec::new(),
+            animation_checks: Vec::new(),
+            baselines: Vec::new(),
+            warnings: Vec::new(),
+            file_overlaps: Vec::new(),
+            saved_resolutions: load_resolutions(paths),
+        });
+    }
+
+    let _embedded = VdataHistoryIndex::embedded();
+    let citadel_dir = citadel(paths);
+    let selected: BTreeSet<ModId> = selected_mods.iter().cloned().collect();
+    let (mut plan, _, _) = LocalizationOverlayPlan::build_learning_history(
+        &citadel_dir,
+        &inputs,
+        load_history(&overlay_dir(paths)),
+        version,
+        &selected,
+        on_progress,
+    )?;
+    plan.analysis.refresh_hud_console(&citadel_dir);
+    let warnings = collect_review_warnings(&plan.analysis, &mod_names);
+    let file_overlaps = scan_file_overlaps(paths)?;
+    let saved_resolutions = load_resolutions(paths);
+
+    Ok(CombinedReview {
+        game_build: version,
+        mod_names,
+        localization_conflicts: plan.analysis.conflicts,
+        compiled_data_conflicts: plan.analysis.compiled_data_conflicts,
+        hero_id_reassignments: plan.analysis.hero_id_reassignments,
+        hud_checks: plan.analysis.hud_checks,
+        animation_checks: plan.analysis.animation_checks,
+        baselines: plan.analysis.baselines,
+        warnings,
+        file_overlaps,
+        saved_resolutions,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticsReport<'a> {
+    game_build: Option<u64>,
+    overlay_state: OverlayState,
+    mods: &'a [ModHealth],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<&'a CombinedReview>,
+}
+
+/// Format current Repair verdicts (and optional combined review) as pretty JSON
+/// for clipboard diagnostics export.
+#[must_use]
+pub fn format_diagnostics_json(
+    game_build: Option<u64>,
+    overlay_state: OverlayState,
+    mods: &[ModHealth],
+    review: Option<&CombinedReview>,
+) -> String {
+    let report = DiagnosticsReport {
+        game_build,
+        overlay_state,
+        mods,
+        review,
+    };
+    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
 }
 
 /// How [`restore_last`] treats `gameinfo.gi`.
@@ -2362,13 +3074,13 @@ mod tests {
             };
 
         let (batch_seq, obs_seq) = build_batch();
-        let seq = summarize(analyse_on(1, batch_seq, &obs_seq));
+        let seq = summarize(analyse_on(1, batch_seq, &obs_seq, &|_| {}));
 
         let (batch_par, obs_par) = build_batch();
-        let par = summarize(analyse_on(2, batch_par, &obs_par));
+        let par = summarize(analyse_on(2, batch_par, &obs_par, &|_| {}));
 
         let (batch_zero, obs_zero) = build_batch();
-        let zero = summarize(analyse_on(0, batch_zero, &obs_zero));
+        let zero = summarize(analyse_on(0, batch_zero, &obs_zero, &|_| {}));
 
         assert_eq!(par, seq);
         assert_eq!(zero, seq);
@@ -2376,5 +3088,74 @@ mod tests {
         assert!(matches!(&par[1], Ok((f, ch)) if *f == ModFindings::uncovered() && ch.is_empty()));
         assert!(matches!(&par[2], Err(msg) if msg.contains("synthetic error")));
         assert!(matches!(&par[3], Ok((_, ch)) if !ch.is_empty()));
+    }
+
+    #[test]
+    fn opt_out_prefs_resolutions_overlaps_backups_and_progress_work() {
+        let fx = fixture();
+        let sig_before = state_signature(&fx.paths).unwrap();
+        set_mod_opted_out(&fx.paths, "data", true).unwrap();
+        let sig_opted_out = state_signature(&fx.paths).unwrap();
+        assert_ne!(sig_before, sig_opted_out);
+
+        let mut scan_events = Vec::new();
+        let scan_mu = std::sync::Mutex::new(&mut scan_events);
+        let rep = scan_with_progress(&fx.paths, 100, &|p| {
+            scan_mu.lock().unwrap().push((p.checked, p.total));
+        })
+        .unwrap();
+        assert_eq!(only(&rep.mods).status, RepairStatus::OriginalFiles);
+        assert!(scan_events.last().is_some_and(|&(c, t)| c == 1 && t == 1));
+
+        set_mod_opted_out(&fx.paths, "data", false).unwrap();
+        // Stale resolution saved on disk must be filtered gracefully instead of aborting apply.
+        save_resolutions(
+            &fx.paths,
+            &[LocalizationResolution {
+                conflict_key: "nonexistent::token".into(),
+                winner_mod_id: Some("data".into()),
+                winner_value: Some("x".into()),
+                winner_source_vpk: Some("pak01_dir.vpk".into()),
+                use_vanilla: false,
+            }],
+        )
+        .unwrap();
+        assert_eq!(load_resolutions(&fx.paths).len(), 1);
+
+        let stages = std::sync::Mutex::new(Vec::new());
+        apply_with_progress(&fx.paths, &["data".into()], None, || false, &|p| {
+            stages.lock().unwrap().push(p.stage);
+        })
+        .unwrap();
+        let stages = stages.into_inner().unwrap();
+        assert!(stages.contains(&RepairPlanStage::CheckingMods));
+        assert!(stages.contains(&RepairPlanStage::WritingPackage));
+
+        let backups = list_backups(&fx.paths).unwrap();
+        assert_eq!(backups.len(), 1);
+        let bname = backups[0].name.clone();
+        assert!(restore_backup_by_name_with(&fx.paths, "../bad", || false).is_err());
+        restore_backup_by_name_with(&fx.paths, &bname, || false).unwrap();
+        assert!(!fx.overlay().exists());
+
+        // Add a second mod touching the same path to test file overlaps & diagnostics.
+        pack(
+            &fx._temp.path().join("mod2-src"),
+            vec![("hero_a".into(), hero(1))],
+            &fx.paths.addons.join("pak02_dir.vpk"),
+        );
+        let overlaps = scan_file_overlaps(&fx.paths).unwrap();
+        assert_eq!(overlaps.len(), 1);
+        assert_eq!(overlaps[0].winner_pak, 1);
+        assert_eq!(overlaps[0].shadowed.len(), 1);
+        assert_eq!(overlaps[0].shadowed[0].pak, 2);
+
+        let review = analyze_combined(&fx.paths, &["data".into()], &|_| {}).unwrap();
+        assert_eq!(review.file_overlaps.len(), 1);
+        let diag =
+            format_diagnostics_json(Some(100), OverlayState::Absent, &rep.mods, Some(&review));
+        let parsed: serde_json::Value = serde_json::from_str(&diag).unwrap();
+        assert_eq!(parsed["gameBuild"], 100);
+        assert_eq!(parsed["review"]["fileOverlaps"][0]["winnerPak"], 1);
     }
 }

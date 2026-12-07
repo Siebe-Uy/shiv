@@ -176,7 +176,11 @@ impl PackStore {
         let store_done = store.clone();
         let started = spawn_worker(
             "shiv-complock-pack",
-            move || complock::load_pack(|url| fetch(url), cache.as_deref()),
+            move || {
+                let load = complock::load_pack(|url| fetch(url), cache.as_deref());
+                let enhanced = complock::load_enhanced_hud(|url| fetch(url), cache.as_deref());
+                load.with_enhanced_hud(enhanced)
+            },
             move |result| {
                 let now = Instant::now();
                 *store_done
@@ -227,6 +231,10 @@ fn fetch_artifact(url: &str, user_agent: &str) -> Result<String, String> {
         let cap = u64::try_from(complock::MAX_SITE_HTML_BYTES).unwrap_or(u64::MAX);
         return shiv_api::complock_page_text(url, user_agent, cap).map_err(|e| e.to_string());
     }
+    if url == complock::ENHANCED_HUD_URL {
+        let cap = u64::try_from(complock::MAX_ENHANCED_BYTES).unwrap_or(u64::MAX);
+        return shiv_api::complock_mirror_text(url, user_agent, cap).map_err(|e| e.to_string());
+    }
     let limit = if url == complock::ARTIFACT_META_URL {
         complock::MAX_META_BYTES
     } else {
@@ -265,6 +273,9 @@ mod tests {
         let store = Arc::new(PackStore::new(
             Arc::new(move |url| {
                 calls_in.fetch_add(1, Ordering::SeqCst);
+                if url == complock::ENHANCED_HUD_URL {
+                    return Err("no enhanced".into());
+                }
                 assert_eq!(url, complock::SITE_URL);
                 Ok(html.clone())
             }),
@@ -278,7 +289,7 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!store.is_busy());
         assert!(!store.is_offline());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(store.current().origin(), complock::PackOrigin::Live);
     }
 
@@ -391,7 +402,7 @@ mod tests {
         done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!store.is_busy());
         assert!(!second_called.load(Ordering::SeqCst));
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
     }
 
     #[test]

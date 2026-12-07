@@ -29,6 +29,25 @@ const OPTIONS: &str = include_str!("../assets/complock-options.json");
 /// Where the pack data's part urls download from: they are site-relative.
 pub const SITE: &str = "https://deadlockconfig.com";
 
+/// Where the enhanced HUD++ mirror serves `enhanced.json` and enhanced `.z` parts.
+pub const MIRROR_SITE: &str = "https://complock-mirror.luxus-1e2.workers.dev";
+
+/// Mirror web HP Bar Builder page (`Send to Shiv` bridge supported).
+pub const MIRROR_HPBAR_BUILDER_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/hpbars/";
+
+/// Mirror web Hitsound Builder page (`Send to Shiv` bridge supported).
+pub const MIRROR_HITSOUND_BUILDER_URL: &str =
+    "https://complock-mirror.luxus-1e2.workers.dev/hitsound/";
+
+/// Published Enhanced HUD++ catalog URL on the mirror worker.
+pub const ENHANCED_HUD_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/enhanced.json";
+
+/// Hard byte cap on `enhanced.json` before parsing.
+pub const MAX_ENHANCED_BYTES: usize = 64 * 1024;
+
+/// Cached Enhanced HUD++ catalog filename inside the shiv cache directory.
+pub const ENHANCED_CACHE_FILE: &str = "enhanced.json";
+
 /// CompLock's home page.
 pub const SITE_URL: &str = "https://deadlockconfig.com/";
 
@@ -653,6 +672,265 @@ pub struct Hud {
     pub shots: Vec<PreviewShot>,
 }
 
+/// A single enhancement included in [`EnhancedHud`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudEnhancement {
+    pub id: String,
+    pub title: String,
+    pub desc: String,
+}
+
+/// Side-by-side Enhanced HUD++ variants built on top of CompLock's HUD++.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnhancedHud {
+    pub game: String,
+    pub fetched: String,
+    pub patches_sha256: String,
+    pub enhancements: Vec<HudEnhancement>,
+    pub default_pak: Option<Pak>,
+    pub default_upstream_crc: Option<u32>,
+    pub variants: BTreeMap<String, Pak>,
+    pub variant_upstream_crcs: BTreeMap<String, u32>,
+}
+
+fn hud_flag_combinations<'a>(
+    hud: &'a Hud,
+    index: usize,
+    extra_flags: &[&'a str],
+) -> (Option<&'a str>, Option<String>) {
+    let choice_flag = hud.choices.get(index).and_then(|c| c.flag.as_deref());
+    let mut flags: Vec<&str> = Vec::with_capacity(extra_flags.len() + 1);
+    if let Some(f) = choice_flag.filter(|f| !f.is_empty()) {
+        flags.push(f);
+    }
+    for &f in extra_flags {
+        if !f.is_empty() && !flags.contains(&f) {
+            flags.push(f);
+        }
+    }
+    let combined = if flags.is_empty() {
+        None
+    } else {
+        flags.sort_unstable();
+        Some(flags.join("+"))
+    };
+    (choice_flag, combined)
+}
+
+#[derive(Deserialize)]
+struct RawEnhancement {
+    id: String,
+    title: String,
+    #[serde(default)]
+    desc: String,
+}
+
+#[derive(Deserialize)]
+struct RawEnhancedPart {
+    name: String,
+    size: u64,
+    crc: u32,
+    csize: u64,
+    #[serde(deserialize_with = "url_list")]
+    url: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RawEnhancedEntry {
+    title: String,
+    upstream_crc: u32,
+    parts: Vec<RawEnhancedPart>,
+}
+
+#[derive(Deserialize)]
+struct RawEnhancedHudTable {
+    #[serde(default)]
+    default: Option<RawEnhancedEntry>,
+    #[serde(default)]
+    variants: BTreeMap<String, RawEnhancedEntry>,
+}
+
+#[derive(Deserialize)]
+struct RawEnhancedDoc {
+    schema: u64,
+    game: String,
+    #[serde(default)]
+    fetched: String,
+    #[serde(default)]
+    patches_sha256: String,
+    #[serde(default)]
+    enhancements: Vec<RawEnhancement>,
+    hud: RawEnhancedHudTable,
+}
+
+fn convert_enhanced_entry(entry: RawEnhancedEntry) -> Option<(Pak, u32)> {
+    if entry.parts.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(entry.parts.len());
+    for part in entry.parts {
+        if part.name.is_empty() || part.size == 0 || part.csize == 0 || part.url.is_empty() {
+            return None;
+        }
+        let mut urls = Vec::with_capacity(part.url.len());
+        for raw_url in part.url {
+            urls.push(resolve_enhanced_url(&raw_url)?);
+        }
+        parts.push(Part {
+            name: part.name,
+            size: part.size,
+            crc: part.crc,
+            csize: part.csize,
+            urls,
+        });
+    }
+    Some((
+        Pak {
+            title: entry.title,
+            parts,
+        },
+        entry.upstream_crc,
+    ))
+}
+
+impl EnhancedHud {
+    /// Parse and validate an `enhanced.json` payload, resolving relative `/dl/pack/*.z`
+    /// URLs against [`MIRROR_SITE`].
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.len() > MAX_ENHANCED_BYTES {
+            return None;
+        }
+        let doc: RawEnhancedDoc = serde_json::from_str(text).ok()?;
+        if doc.schema != ARTIFACT_SCHEMA
+            || doc.game.is_empty()
+            || !doc.game.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+
+        let (default_pak, default_upstream_crc) = match doc.hud.default {
+            Some(entry) => {
+                let (pak, crc) = convert_enhanced_entry(entry)?;
+                (Some(pak), Some(crc))
+            }
+            None => (None, None),
+        };
+        let mut variants = BTreeMap::new();
+        let mut variant_upstream_crcs = BTreeMap::new();
+        for (flag, entry) in doc.hud.variants {
+            let (pak, crc) = convert_enhanced_entry(entry)?;
+            variants.insert(flag.clone(), pak);
+            variant_upstream_crcs.insert(flag, crc);
+        }
+        if default_pak.is_none() && variants.is_empty() {
+            return None;
+        }
+
+        Some(Self {
+            game: doc.game,
+            fetched: doc.fetched,
+            patches_sha256: doc.patches_sha256,
+            enhancements: doc
+                .enhancements
+                .into_iter()
+                .map(|e| HudEnhancement {
+                    id: e.id,
+                    title: e.title,
+                    desc: e.desc,
+                })
+                .collect(),
+            default_pak,
+            default_upstream_crc,
+            variants,
+            variant_upstream_crcs,
+        })
+    }
+
+    /// Resolve the enhanced HUD++ pak matching `hud`'s choice `index` and `extra_flags`.
+    #[must_use]
+    pub fn pak_for_flags(&self, hud: &Hud, index: usize, extra_flags: &[&str]) -> Option<&Pak> {
+        let (choice_flag, combined) = hud_flag_combinations(hud, index, extra_flags);
+        if let Some(key) = combined.as_deref()
+            && let Some(pak) = self.variants.get(key)
+        {
+            return Some(pak);
+        }
+        choice_flag
+            .and_then(|f| self.variants.get(f))
+            .or(self.default_pak.as_ref())
+    }
+
+    /// The upstream pak CRC this enhanced build was patched from for `index` and `extra_flags`.
+    #[must_use]
+    pub fn upstream_crc_for_flags(
+        &self,
+        hud: &Hud,
+        index: usize,
+        extra_flags: &[&str],
+    ) -> Option<u32> {
+        let (choice_flag, combined) = hud_flag_combinations(hud, index, extra_flags);
+        if let Some(key) = combined.as_deref()
+            && let Some(&crc) = self.variant_upstream_crcs.get(key)
+        {
+            return Some(crc);
+        }
+        choice_flag
+            .and_then(|f| self.variant_upstream_crcs.get(f).copied())
+            .or(self.default_upstream_crc)
+    }
+
+    /// True when this enhanced build matches the upstream HUD++ pak CRC for `index` and `extra_flags`.
+    #[must_use]
+    pub fn matches_upstream(&self, hud: &Hud, index: usize, extra_flags: &[&str]) -> bool {
+        let Some(expected) = hud
+            .pak_for_flags(index, extra_flags)
+            .and_then(|p| p.parts.first())
+            .map(|pt| pt.crc)
+        else {
+            return false;
+        };
+        self.upstream_crc_for_flags(hud, index, extra_flags) == Some(expected)
+    }
+
+    /// Every enhanced HUD++ pak (default plus all variants).
+    pub fn all_paks(&self) -> impl Iterator<Item = &Pak> {
+        self.default_pak.iter().chain(self.variants.values())
+    }
+
+    /// True when any enhanced HUD++ pak carries `revision(pak) == rev`.
+    #[must_use]
+    pub fn contains_revision(&self, rev: &str) -> bool {
+        self.all_paks().any(|pak| revision(pak) == rev)
+    }
+}
+
+fn resolve_enhanced_url(raw_url: &str) -> Option<String> {
+    if raw_url.is_empty()
+        || raw_url
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        || raw_url.contains('\\')
+    {
+        return None;
+    }
+    if raw_url.starts_with("https://") || is_loopback_http(raw_url) {
+        return Some(raw_url.to_owned());
+    }
+    let name = raw_url.strip_prefix("/dl/pack/")?;
+    if name.is_empty()
+        || name.contains('/')
+        || name == "."
+        || name == ".."
+        || !Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("z"))
+    {
+        return None;
+    }
+    Some(format!("{MIRROR_SITE}{raw_url}"))
+}
+
 impl Hud {
     /// The pak the choice at `index` installs: its flag's variant when one
     /// exists, else the base pak.
@@ -666,22 +944,11 @@ impl Hud {
     /// choice flag alone, then `default_pak`.
     #[must_use]
     pub fn pak_for_flags(&self, index: usize, extra_flags: &[&str]) -> Option<&Pak> {
-        let choice_flag = self.choices.get(index).and_then(|c| c.flag.as_deref());
-        let mut flags: Vec<&str> = Vec::with_capacity(extra_flags.len() + 1);
-        if let Some(f) = choice_flag.filter(|f| !f.is_empty()) {
-            flags.push(f);
-        }
-        for &f in extra_flags {
-            if !f.is_empty() && !flags.contains(&f) {
-                flags.push(f);
-            }
-        }
-        if !flags.is_empty() {
-            flags.sort_unstable();
-            let combined = flags.join("+");
-            if let Some(pak) = self.variants.get(&combined) {
-                return Some(pak);
-            }
+        let (choice_flag, combined) = hud_flag_combinations(self, index, extra_flags);
+        if let Some(key) = combined.as_deref()
+            && let Some(pak) = self.variants.get(key)
+        {
+            return Some(pak);
         }
         choice_flag
             .and_then(|f| self.variants.get(f))
@@ -992,6 +1259,7 @@ pub struct PackLoad {
     gameinfo_text: String,
     data: PackData,
     entries: Arc<[ConfigEntry]>,
+    enhanced_hud: Option<EnhancedHud>,
 }
 
 impl PackLoad {
@@ -1074,6 +1342,19 @@ impl PackLoad {
         self.data.hud.as_ref()
     }
 
+    /// Side-by-side Enhanced HUD++ catalog fetched from the mirror, when available.
+    #[must_use]
+    pub fn enhanced_hud(&self) -> Option<&EnhancedHud> {
+        self.enhanced_hud.as_ref()
+    }
+
+    /// Attach or replace the side-by-side Enhanced HUD++ catalog on this pack load.
+    #[must_use]
+    pub fn with_enhanced_hud(mut self, enhanced: Option<EnhancedHud>) -> Self {
+        self.enhanced_hud = enhanced;
+        self
+    }
+
     /// The gameinfo card, when the pack data has one.
     #[must_use]
     pub fn gameinfo_card(&self) -> Option<&GameinfoCard> {
@@ -1125,20 +1406,36 @@ impl PackLoad {
     /// What this pack publishes for a Shiv-installed CompLock pak.
     #[must_use]
     pub fn published(&self, mod_id: &str) -> crate::drift::Published {
-        published_in(self.data.hud.as_ref(), &self.data.options, mod_id)
+        published_in(
+            self.data.hud.as_ref(),
+            self.enhanced_hud.as_ref(),
+            &self.data.options,
+            mod_id,
+        )
     }
 
     /// What this pack publishes for an unmanaged CompLock pak, matched by title.
     #[must_use]
     pub fn published_for_title(&self, title: &str) -> crate::drift::Published {
-        published_for_title_in(self.data.hud.as_ref(), &self.data.options, title)
+        published_for_title_in(
+            self.data.hud.as_ref(),
+            self.enhanced_hud.as_ref(),
+            &self.data.options,
+            title,
+        )
     }
 
     /// The pak this pack installs for `mod_id`, matching `version` when
     /// still published, else the default pak.
     #[must_use]
     pub fn release_for(&self, mod_id: &str, version: Option<&str>) -> Option<&Pak> {
-        release_for_in(self.data.hud.as_ref(), &self.data.options, mod_id, version)
+        release_for_in(
+            self.data.hud.as_ref(),
+            self.enhanced_hud.as_ref(),
+            &self.data.options,
+            mod_id,
+            version,
+        )
     }
 
     /// The last pak slot this pack names (`1..=last_slot()`).
@@ -1164,6 +1461,11 @@ impl PackLoad {
                 if let Some(pak) = &choice.pak {
                     out.push((hud_id.clone(), pak));
                 }
+            }
+        }
+        if let Some(enhanced) = self.enhanced_hud() {
+            for pak in enhanced.all_paks() {
+                out.push((hud_id.clone(), pak));
             }
         }
         for opt in self.options() {
@@ -1196,6 +1498,7 @@ fn baked_pack_cell() -> &'static Arc<PackLoad> {
             gameinfo_text,
             data: parse_pack(OPTIONS).unwrap_or_default(),
             entries,
+            enhanced_hud: None,
         })
     })
 }
@@ -1411,6 +1714,32 @@ pub fn load_pack(
         let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &meta_text);
     }
     load
+}
+
+/// Fetch the side-by-side Enhanced HUD++ catalog from [`ENHANCED_HUD_URL`],
+/// caching to `cache_dir/enhanced.json` on success and falling back to that
+/// cache when offline or unparseable.
+#[must_use]
+pub fn load_enhanced_hud(
+    fetch: impl FnOnce(&str) -> Result<String, String>,
+    cache_dir: Option<&Path>,
+) -> Option<EnhancedHud> {
+    if let Ok(text) = fetch(ENHANCED_HUD_URL)
+        && let Some(parsed) = EnhancedHud::parse(&text)
+    {
+        if let Some(dir) = cache_dir {
+            let _ = write_cache_file(dir, ENHANCED_CACHE_FILE, &text);
+        }
+        return Some(parsed);
+    }
+    let dir = cache_dir?;
+    let path = dir.join(ENHANCED_CACHE_FILE);
+    let max_bytes = u64::try_from(MAX_ENHANCED_BYTES).unwrap_or(u64::MAX);
+    if std::fs::metadata(&path).ok()?.len() > max_bytes {
+        return None;
+    }
+    let cached_text = std::fs::read_to_string(&path).ok()?;
+    EnhancedHud::parse(&cached_text)
 }
 
 enum SiteOutcome {
@@ -1703,6 +2032,7 @@ fn pack_from_artifact(
         gameinfo_text: raw.gameinfo,
         data,
         entries,
+        enhanced_hud: None,
     }
 }
 
@@ -2302,7 +2632,7 @@ pub fn revision(pak: &Pak) -> String {
 /// other id is not CompLock's: [`crate::drift::Published::Unknown`].
 #[must_use]
 pub fn published(mod_id: &str) -> crate::drift::Published {
-    published_in(hud(), options(), mod_id)
+    published_in(hud(), None, options(), mod_id)
 }
 
 /// The pak a reset of `mod_id` reinstalls: the published pak whose
@@ -2311,7 +2641,7 @@ pub fn published(mod_id: &str) -> crate::drift::Published {
 /// when the pack no longer publishes the mod.
 #[must_use]
 pub fn release_for(mod_id: &str, version: Option<&str>) -> Option<&'static Pak> {
-    release_for_in(hud(), options(), mod_id, version)
+    release_for_in(hud(), None, options(), mod_id, version)
 }
 
 /// When the site stamped `mod_id` (`complock-*`) as updated, falling back
@@ -2323,6 +2653,7 @@ pub fn updated_date(mod_id: &str) -> Option<&'static str> {
 
 fn published_in(
     hud: Option<&Hud>,
+    enhanced: Option<&EnhancedHud>,
     options: &[PackOption],
     mod_id: &str,
 ) -> crate::drift::Published {
@@ -2330,7 +2661,7 @@ fn published_in(
     if is_legacy_generated_id(mod_id) || !mod_id.starts_with(MOD_PREFIX) {
         return Published::Unknown;
     }
-    let paks = releases_in(hud, options, mod_id);
+    let paks = releases_in(hud, enhanced, options, mod_id);
     if paks.is_empty() {
         return Published::Gone;
     }
@@ -2339,11 +2670,12 @@ fn published_in(
 
 fn release_for_in<'a>(
     hud: Option<&'a Hud>,
+    enhanced: Option<&'a EnhancedHud>,
     options: &'a [PackOption],
     mod_id: &str,
     version: Option<&str>,
 ) -> Option<&'a Pak> {
-    let paks = releases_in(hud, options, mod_id);
+    let paks = releases_in(hud, enhanced, options, mod_id);
     paks.iter()
         .find(|p| version.is_some_and(|v| revision(p) == v))
         .or_else(|| paks.first())
@@ -2406,18 +2738,27 @@ pub fn slot_of(name: &str) -> Option<u32> {
     (digits.len() == 2).then(|| digits.parse().ok()).flatten()
 }
 
-fn releases_in<'a>(hud: Option<&'a Hud>, options: &'a [PackOption], mod_id: &str) -> Vec<&'a Pak> {
+fn releases_in<'a>(
+    hud: Option<&'a Hud>,
+    enhanced: Option<&'a EnhancedHud>,
+    options: &'a [PackOption],
+    mod_id: &str,
+) -> Vec<&'a Pak> {
     let Some(id) = mod_id.strip_prefix(MOD_PREFIX) else {
         return Vec::new();
     };
     if id == HUD_ID {
-        hud.map_or_else(Vec::new, |h| {
+        let mut out: Vec<&'a Pak> = hud.map_or_else(Vec::new, |h| {
             h.default_pak
                 .iter()
                 .chain(h.variants.values())
                 .chain(h.choices.iter().filter_map(|c| c.pak.as_ref()))
                 .collect()
-        })
+        });
+        if let Some(enh) = enhanced {
+            out.extend(enh.all_paks());
+        }
+        out
     } else {
         options
             .iter()
@@ -2702,11 +3043,12 @@ pub(crate) fn inspect_vpk_paths_and_builder(
 /// revision is on disk cannot be told from the title.
 #[must_use]
 pub fn published_for_title(title: &str) -> crate::drift::Published {
-    published_for_title_in(hud(), options(), title)
+    published_for_title_in(hud(), None, options(), title)
 }
 
 fn published_for_title_in(
     hud: Option<&Hud>,
+    enhanced: Option<&EnhancedHud>,
     options: &[PackOption],
     title: &str,
 ) -> crate::drift::Published {
@@ -2730,6 +3072,11 @@ fn published_for_title_in(
                 .chain(h.default_pak.iter().map(|p| p.title.as_str()))
                 .chain(h.variants.values().map(|p| p.title.as_str()))
         }))
+        .chain(
+            enhanced
+                .into_iter()
+                .flat_map(|e| e.all_paks().map(|p| p.title.as_str())),
+        )
         .any(|t| key(t) == wanted);
     if paks {
         Published::Unknown
@@ -3163,6 +3510,8 @@ mod tests {
             SITE_URL,
             HPBAR_BUILDER_URL,
             HITSOUND_BUILDER_URL,
+            MIRROR_HPBAR_BUILDER_URL,
+            MIRROR_HITSOUND_BUILDER_URL,
             HOPPCX_URL,
             JCSTANI_URL,
             KOFI_URL,

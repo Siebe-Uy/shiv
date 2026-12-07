@@ -101,3 +101,28 @@ fn resolve_target(target: ClipboardTarget) -> Option<ResolvedClipboard> {
         }),
     }
 }
+
+/// Write `text` to the OS clipboard on a background worker thread.
+pub(crate) fn copy_text<S: 'static>(
+    text: String,
+    handle: Option<AppHandle<S>>,
+    on_done: impl FnOnce(&mut S, Result<(), String>) + Send + 'static,
+) {
+    let Some(handle) = handle else {
+        return;
+    };
+    spawn_worker(
+        "shiv-rune-clip-copy",
+        move || -> Result<(), String> {
+            let mut board = Clipboard::new().map_err(|e| e.to_string())?;
+            board.set_text(text).map_err(|e| e.to_string())
+        },
+        move |res| {
+            let flattened = match res {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) | Err(e) => Err(e),
+            };
+            handle.update(move |app, _| on_done(app, flattened));
+        },
+    );
+}

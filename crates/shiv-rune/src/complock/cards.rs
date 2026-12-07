@@ -7,10 +7,11 @@ use rune::{El, Link, LinkPaint, Span, SurfaceFit, col, el, icon, rich, row, spac
 use rune_kit::{
     Button, ButtonVariant, Collapsible, ControlSize, Divider, Kit, SegmentedControl, Switch,
 };
+use shiv_app::builder_bridge::BuilderKind;
 use shiv_app::runtime::{open_system_link, spawn_open_link};
 use shiv_core::complock::{
-    BuilderPak, Choice, DISCORD_URL, GameinfoCard, HITSOUND_BUILDER_URL, HOPPCX_URL,
-    HPBAR_BUILDER_URL, Hud, JCSTANI_URL, KOFI_URL, PackLoad, PackOption, SITE_URL, site_url,
+    BuilderPak, Choice, DISCORD_URL, GameinfoCard, HOPPCX_URL, Hud, JCSTANI_URL, KOFI_URL,
+    PackLoad, PackOption, SITE_URL, site_url,
 };
 
 use super::fov_receipt::fov_studio;
@@ -47,28 +48,6 @@ pub(super) fn section_bar<S: 'static>(
                     c.section = sec;
                     c.sync_damage_anim();
                 }
-            })
-            .build(kit),
-    )
-}
-
-pub(super) fn open_url_btn<S: 'static>(
-    key: &'static str,
-    label: &'static str,
-    url: &'static str,
-    kit: &Kit,
-) -> El {
-    el().key(key).child(
-        Button::new(label)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .on_press(move |_: &mut S| {
-                spawn_open_link(
-                    "shiv-rune-link",
-                    url.to_owned(),
-                    Arc::new(open_system_link),
-                    |_| {},
-                );
             })
             .build(kit),
     )
@@ -185,9 +164,10 @@ pub(super) fn option_group<S: 'static>(
     game_running: bool,
     p: &Palette,
     kit: &Kit,
-    lens: fn(&mut S) -> &mut CompLockState,
+    hooks: Hooks<S>,
     perf_hooks: performance::Hooks<S>,
 ) -> El {
+    let lens = hooks.write;
     let group_id = grp.id.clone();
     let open = !state.collapsed_groups.contains(&group_id);
     let active_in_group = group_opts
@@ -214,7 +194,7 @@ pub(super) fn option_group<S: 'static>(
                 game_running,
                 p,
                 kit,
-                lens,
+                hooks,
                 perf_hooks,
             ));
         }
@@ -365,14 +345,21 @@ pub(super) fn hud_card<S: 'static>(
     }
 
     let extra_flags = state.active_hud_flags();
+    let enhanced_el = hud_enhanced_row(state, hud, &extra_flags, p, kit, lens);
     let hud_pak_action = state.selected_hud_pak().map_or_else(el, |pak| {
+        let btn_title = if state.hud_enhanced {
+            pak.title.as_str()
+        } else {
+            hud.title.as_str()
+        };
         performance::pack_action_button(
             perf,
             "complock-hud",
-            &hud.title,
+            btn_title,
             pak,
             performance::PackSource::HudChoice {
                 choice: state.hud_choice,
+                enhanced: state.hud_enhanced,
                 extra_flags,
             },
             &state.fov_value,
@@ -438,13 +425,104 @@ pub(super) fn hud_card<S: 'static>(
                 .font(KICKER)
                 .color(p.text_subtle),
         )
-        .child(choices_row);
+        .child(choices_row)
+        .child(enhanced_el);
 
     if shots_open && !hud.shots.is_empty() {
         card = card.child(hud_shots_strip(state, hud, p));
     }
 
     card
+}
+
+fn hud_enhanced_row<S: 'static>(
+    state: &CompLockState,
+    hud: &Hud,
+    extra_flags: &[String],
+    p: &Palette,
+    kit: &Kit,
+    lens: fn(&mut S) -> &mut CompLockState,
+) -> El {
+    let active = state.hud_enhanced;
+    let refs: Vec<&str> = extra_flags.iter().map(String::as_str).collect();
+    let enhanced_info = state.pack.enhanced_hud().and_then(|enh| {
+        enh.pak_for_flags(hud, state.hud_choice, &refs)?;
+        Some((enh, enh.matches_upstream(hud, state.hud_choice, &refs)))
+    });
+    let available = enhanced_info.is_some();
+    let mut toggle = Switch::new(active && available)
+        .label(i18n::complock_hud_enhanced())
+        .hide_label()
+        .on_toggle(move |s: &mut S| lens(s).toggle_hud_enhanced());
+    if !available {
+        toggle = toggle.state(rune_kit::State::Disabled);
+    }
+
+    let mut title_row = row().w_full().gap(8.0).center_y().child(
+        text(i18n::complock_hud_enhanced())
+            .font(type_::LABEL)
+            .color(if active && available {
+                p.accent
+            } else {
+                p.text
+            }),
+    );
+    if let Some((enh, matches_upstream)) = enhanced_info {
+        for item in &enh.enhancements {
+            title_row = title_row.child(status_chip(&item.title, active, p));
+        }
+        if !matches_upstream {
+            title_row = title_row.child(ui_kit::pill(
+                i18n::complock_hud_enhanced_syncing(),
+                p.warn_soft,
+                p.warn.alpha(0.4),
+                p.warn,
+            ));
+        }
+    } else {
+        title_row = title_row.child(status_chip(
+            i18n::complock_hud_enhanced_unavailable(),
+            false,
+            p,
+        ));
+    }
+
+    row()
+        .key("hud-enhanced-row")
+        .w_full()
+        .padding(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(if active && available {
+            p.surface_raised
+        } else {
+            p.sunken
+        })
+        .border(
+            1.0,
+            if active && available {
+                p.accent
+            } else {
+                p.border
+            },
+        )
+        .child(el().key("hud-enhanced-toggle").child(toggle.build(kit)))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink()
+                .gap(3.0)
+                .child(title_row)
+                .child(
+                    text(i18n::complock_hud_enhanced_desc())
+                        .font(type_::LABEL)
+                        .color(p.text_muted)
+                        .w_full()
+                        .wrap(),
+                ),
+        )
 }
 
 fn damage_choice_card<S: 'static>(
@@ -606,9 +684,11 @@ fn option_card<S: 'static>(
     game_running: bool,
     p: &Palette,
     kit: &Kit,
-    lens: fn(&mut S) -> &mut CompLockState,
+    hooks: Hooks<S>,
     perf_hooks: performance::Hooks<S>,
 ) -> El {
+    let lens = hooks.write;
+    let open_builder = hooks.open_builder;
     let installed_on_disk = option_installed_on_disk(&opt.id, perf);
     let enabled = state.enabled.contains(&opt.id) || installed_on_disk;
     let preview_open = state.expanded_preview.as_deref() == Some(opt.id.as_str());
@@ -651,12 +731,15 @@ fn option_card<S: 'static>(
                 p,
             ));
         }
-        hpbars_bar = hpbars_bar.child(open_url_btn::<S>(
-            "cl-hpbar-builder",
-            i18n::complock_open_hpbars_builder(),
-            HPBAR_BUILDER_URL,
-            kit,
-        ));
+        hpbars_bar = hpbars_bar.child(
+            el().key("cl-hpbar-builder").child(
+                Button::new(i18n::complock_open_hpbars_builder())
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Regular)
+                    .on_press(move |s: &mut S| open_builder(s, BuilderKind::HpBars))
+                    .build(kit),
+            ),
+        );
         card = card.child(hpbars_bar);
     }
 
@@ -823,7 +906,13 @@ fn option_card_top<S: 'static>(
     top
 }
 
-pub(super) fn web_configurators_card<S: 'static>(perf: &PerfState, p: &Palette, kit: &Kit) -> El {
+pub(super) fn web_configurators_card<S: 'static>(
+    perf: &PerfState,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let open_builder = hooks.open_builder;
     let installed = perf.builder_hitsound;
     let mut header = row()
         .w_full()
@@ -851,14 +940,7 @@ pub(super) fn web_configurators_card<S: 'static>(perf: &PerfState, p: &Palette, 
             Button::new(i18n::complock_hitsound_btn())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
-                .on_press(|_: &mut S| {
-                    spawn_open_link(
-                        "shiv-rune-hitsound",
-                        HITSOUND_BUILDER_URL.to_owned(),
-                        Arc::new(open_system_link),
-                        |_| {},
-                    );
-                })
+                .on_press(move |s: &mut S| open_builder(s, BuilderKind::Hitsound))
                 .build(kit),
         ),
     );

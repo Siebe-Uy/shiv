@@ -145,6 +145,7 @@ pub struct AppSettings {
     pub game_path_override: Option<String>,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
+    pub auto_fix_mods: bool,
 }
 
 impl Default for AppSettings {
@@ -157,6 +158,7 @@ impl Default for AppSettings {
             show_nsfw_by_default: false,
             game_path_override: None,
             auto_check_updates: default_auto_check_updates(),
+            auto_fix_mods: false,
         }
     }
 }
@@ -310,12 +312,14 @@ mod tests {
             show_nsfw_by_default: true,
             game_path_override: Some("/games/Deadlock".into()),
             auto_check_updates: false,
+            auto_fix_mods: true,
         };
         save_to(&path, &custom).unwrap();
         assert_eq!(load_from(&path), custom);
 
         let all_false = AppSettings::default();
         assert!(all_false.auto_check_updates);
+        assert!(!all_false.auto_fix_mods);
         save_to(&path, &all_false).unwrap();
         assert_eq!(load_from(&path), all_false);
 
@@ -323,6 +327,7 @@ mod tests {
         fs::write(&legacy_path, b"{}").unwrap();
         let legacy = load_from(&legacy_path);
         assert!(legacy.auto_check_updates);
+        assert!(!legacy.auto_fix_mods);
         assert_eq!(legacy.nav_layout, NavLayout::Sidebar);
     }
 

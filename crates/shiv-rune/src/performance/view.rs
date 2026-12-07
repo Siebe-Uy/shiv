@@ -23,6 +23,7 @@ const CONVAR_ROW_PITCH: f32 = 60.0;
 pub(crate) enum PackSource {
     HudChoice {
         choice: usize,
+        enhanced: bool,
         extra_flags: Vec<String>,
     },
     Option {
@@ -36,10 +37,17 @@ impl PackSource {
         match self {
             Self::HudChoice {
                 choice,
+                enhanced,
                 extra_flags,
             } => pack.hud().and_then(|h| {
                 let refs: Vec<&str> = extra_flags.iter().map(String::as_str).collect();
-                h.pak_for_flags(*choice, &refs)
+                (*enhanced)
+                    .then(|| {
+                        pack.enhanced_hud()
+                            .and_then(|enh| enh.pak_for_flags(h, *choice, &refs))
+                    })
+                    .flatten()
+                    .or_else(|| h.pak_for_flags(*choice, &refs))
             }),
             Self::Option { opt_id, choice_id } => {
                 let opt = pack.options().iter().find(|o| &o.id == opt_id)?;

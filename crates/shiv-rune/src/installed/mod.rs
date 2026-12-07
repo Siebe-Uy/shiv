@@ -12,13 +12,15 @@ use std::sync::atomic::AtomicBool;
 
 use rune::{AppHandle, TextEdit};
 use shiv_api::ModDto;
+use shiv_app::builder_bridge::BuilderKind;
 use shiv_app::describe;
 use shiv_app::pack_store::PackStore;
-use shiv_core::complock::{self, PackLoad};
+use shiv_core::complock::{self, BuilderPak, PackLoad};
 use shiv_core::drift::{self, Drift, Published};
 use shiv_core::registry::{AddedSource, split_mod_id};
 use shiv_core::reset::{Backup, latest_backup};
 use shiv_core::sidecar::{self, InstalledMod};
+use shiv_repair::RepairStatus;
 
 use crate::activity::ActivityState;
 use crate::conflict::ConflictState;
@@ -57,6 +59,7 @@ pub(crate) struct RowItem {
     pub(crate) vpks: Vec<(PathBuf, bool)>,
     pub(crate) has_update: bool,
     pub(crate) update_label: Option<String>,
+    pub(crate) builder_pak: Option<BuilderPak>,
 }
 
 #[derive(Clone, Default)]
@@ -104,6 +107,7 @@ pub(crate) struct InstalledState {
     pub(crate) loading: bool,
     pub(crate) error: Option<String>,
     pub(crate) repair_stale: bool,
+    pub(crate) health_by_id: BTreeMap<String, (RepairStatus, bool)>,
     pub(crate) rows: Vec<RowItem>,
     pub(crate) pak_inputs: BTreeMap<String, TextEdit>,
     pub(crate) local_source_input: TextEdit,
@@ -134,6 +138,7 @@ impl InstalledState {
             loading: false,
             error: None,
             repair_stale: false,
+            health_by_id: BTreeMap::new(),
             rows: Vec::new(),
             pak_inputs: BTreeMap::new(),
             local_source_input: TextEdit::new(""),
@@ -182,6 +187,20 @@ impl InstalledState {
         self.rows = rows;
         self.rebuild_index();
         self.bump_list_version();
+    }
+
+    pub(crate) fn set_health_map(&mut self, health: BTreeMap<String, (RepairStatus, bool)>) {
+        if self.health_by_id != health {
+            self.health_by_id = health;
+            self.bump_list_version();
+        }
+    }
+
+    pub(crate) fn fixable_count(&self) -> usize {
+        self.health_by_id
+            .values()
+            .filter(|(st, _)| matches!(st, RepairStatus::Fixable | RepairStatus::PartlyFixable))
+            .count()
     }
 
     pub(crate) fn index_of(&self, id: &str) -> Option<usize> {
@@ -266,6 +285,7 @@ impl InstalledState {
                 vpks: Vec::new(),
                 has_update: false,
                 update_label: None,
+                builder_pak: None,
             },
             RowItem {
                 id: "mod-0".into(),
@@ -285,6 +305,7 @@ impl InstalledState {
                 vpks: Vec::new(),
                 has_update: true,
                 update_label: Some("2026-12-01".into()),
+                builder_pak: None,
             },
             RowItem {
                 id: "local-custom".into(),
@@ -304,6 +325,7 @@ impl InstalledState {
                 vpks: Vec::new(),
                 has_update: false,
                 update_label: None,
+                builder_pak: None,
             },
         ];
         self.pak_inputs.clear();
@@ -312,6 +334,11 @@ impl InstalledState {
         self.pak_inputs.insert("mod-0".into(), TextEdit::new("2"));
         self.pak_inputs
             .insert("local-custom".into(), TextEdit::new("3"));
+        self.health_by_id.clear();
+        self.health_by_id
+            .insert("complock-hud".into(), (RepairStatus::Fixed, false));
+        self.health_by_id
+            .insert("mod-0".into(), (RepairStatus::Fixable, false));
         self.rebuild_index();
         self.bump_list_version();
     }
@@ -335,6 +362,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) open_repair: fn(&mut S),
     pub(crate) refresh_pack: fn(&mut S, bool),
     pub(crate) update_browse_mod: fn(&mut S, String),
+    pub(crate) open_builder: fn(&mut S, BuilderKind),
     pub(crate) on_mods_changed: fn(&mut S),
 }
 
@@ -480,6 +508,7 @@ pub(super) fn build_row_item(
         vpks: m.vpks.iter().map(|v| (v.file.clone(), v.enabled)).collect(),
         has_update,
         update_label,
+        builder_pak,
     }
 }
 

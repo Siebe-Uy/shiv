@@ -65,7 +65,14 @@ fn active_screen_content(
             perf_hooks(),
         ),
         Screen::Performance => performance::view(&s.perf, s.launch.running, p, kit, perf_hooks()),
-        Screen::Repair => repair::view(&s.repair, s.launch.running, p, kit, repair_hooks()),
+        Screen::Repair => repair::view(
+            &s.repair,
+            s.app_settings.auto_fix_mods,
+            s.launch.running,
+            p,
+            kit,
+            repair_hooks(),
+        ),
         Screen::Profiles => profiles::view(&s.profiles, s.launch.running, p, kit, profiles_hooks()),
         Screen::Activity => activity::view(&s.activity, p, kit, activity_hooks()),
         Screen::Settings => settings::view(
@@ -116,6 +123,7 @@ const fn settings_hooks() -> settings::Hooks<State> {
         pick_steam_account: State::pick_steam_account,
         toggle_tracker_site: State::toggle_tracker_site,
         open_registries_in_browse: State::open_registries_in_browse,
+        auto_fix_mods: State::set_auto_fix_mods,
     }
 }
 
@@ -134,6 +142,17 @@ const fn sources_hooks() -> settings::SourcesHooks<State> {
 fn active_overlay(s: &State, p: &Palette, kit: &Kit) -> Option<El> {
     if let Some(ov) = installed::overlay_view(&s.installed, p, kit, installed_hooks()) {
         return Some(ov);
+    }
+    if let Some(modal) =
+        profiles::modal_view(&s.profiles, s.launch.running, p, kit, profiles_hooks())
+    {
+        return Some(modal);
+    }
+    if s.app_settings.nav_layout == NavLayout::TopBar
+        && let Some(picker) =
+            profiles::topbar_picker_overlay(&s.profiles, s.launch.running, p, profiles_hooks())
+    {
+        return Some(picker);
     }
     if let Some(modal) = conflict::modal_view(&s.conflict, p, kit, conflict_hooks()) {
         return Some(modal);
@@ -696,6 +715,12 @@ fn top_bar(s: &State, p: &Palette) -> El {
 
 fn top_bar_controls(s: &State, p: &Palette) -> El {
     let mut strip = row().gap(5.0).center_y();
+    if shiv_core::profiles::supported()
+        && !s.app_settings.hidden.profiles
+        && s.profiles.active_name().is_some()
+    {
+        strip = strip.child(profiles::topbar_switcher(&s.profiles, p, profiles_hooks()));
+    }
     for (site, url) in resolved_tracker_links(s) {
         strip = strip.child(tracker_icon_button(site, url, 18.0, p));
     }

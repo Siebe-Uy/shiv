@@ -305,6 +305,32 @@ fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
     .on_submit(move |s: &mut S, _| apply_cb(s))
     .build(p, kit);
 
+    let browse_btn = el().key("settings-game-browse").child(
+        Button::new(i18n::game_browse())
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .icon(&icons::FOLDER)
+            .on_press(move |s: &mut S| browse_cb(s))
+            .build(kit),
+    );
+    let apply_btn = el().key("settings-game-apply").child(
+        Button::new(i18n::game_apply())
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| apply_cb(s))
+            .build(kit),
+    );
+    let reset_btn = {
+        let mut btn = Button::new(i18n::game_reset())
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| reset_cb(s));
+        if app.game_path_override.is_none() {
+            btn = btn.state(KitState::Disabled);
+        }
+        el().key("settings-game-reset").child(btn.build(kit))
+    };
+
     let mut card = col()
         .w_full()
         .gap(10.0)
@@ -339,35 +365,9 @@ fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(el().grow(1.0).min_w(0.0).child(input))
-                .child(
-                    el().key("settings-game-browse").child(
-                        Button::new(i18n::game_browse())
-                            .variant(ButtonVariant::Outline)
-                            .control_size(ControlSize::Regular)
-                            .icon(&icons::FOLDER)
-                            .on_press(move |s: &mut S| browse_cb(s))
-                            .build(kit),
-                    ),
-                )
-                .child(
-                    el().key("settings-game-apply").child(
-                        Button::new(i18n::game_apply())
-                            .variant(ButtonVariant::Outline)
-                            .control_size(ControlSize::Regular)
-                            .on_press(move |s: &mut S| apply_cb(s))
-                            .build(kit),
-                    ),
-                )
-                .child({
-                    let mut btn = Button::new(i18n::game_reset())
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Regular)
-                        .on_press(move |s: &mut S| reset_cb(s));
-                    if app.game_path_override.is_none() {
-                        btn = btn.state(KitState::Disabled);
-                    }
-                    el().key("settings-game-reset").child(btn.build(kit))
-                }),
+                .child(browse_btn)
+                .child(apply_btn)
+                .child(reset_btn),
         );
 
     if let Some(err) = &ui.game_path_error {
@@ -380,7 +380,16 @@ fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
         );
     }
 
-    card
+    let af_cb = hooks.auto_fix_mods;
+    let af_val = app.auto_fix_mods;
+    card.child(
+        el().key("settings-auto-fix-mods").child(
+            Switch::new(af_val)
+                .label(i18n::repair_auto_fix_toggle())
+                .on_toggle(move |s: &mut S| af_cb(s, !af_val))
+                .build(kit),
+        ),
+    )
 }
 
 fn steam_trackers_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {

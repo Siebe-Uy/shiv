@@ -19,10 +19,24 @@ pub mod repair_backup;
 pub mod vdata_history;
 
 pub use api::{
-    FixReport, ModHealth, ModId, OverlayState, RemoveReport, RepairStatus, RestoreReport,
-    ScanReport, StateSignature, analyze, apply, apply_with, can_undo, game_build,
-    gameinfo_backup_path, has_package, overlay_dir, overlay_state, remove_package,
-    remove_package_with, restore_last, restore_last_with, scan, state_signature,
+    CombinedReview, FileOverlap, FixReport, ModHealth, ModId, OverlayState, RemoveReport,
+    RepairPrefs, RepairStatus, RestoreReport, ReviewWarningItem, ScanProgress, ScanReport,
+    ShadowedMod, StateSignature, analyze, analyze_combined, apply, apply_with, apply_with_progress,
+    backups_dir, can_undo, delete_backup_with, format_diagnostics_json, game_build,
+    gameinfo_backup_path, has_package, list_backups, load_prefs, load_resolutions, overlay_dir,
+    overlay_state, remove_package, remove_package_with, restore_backup_by_name_with, restore_last,
+    restore_last_with, save_resolutions, scan, scan_file_overlaps, scan_with_progress,
+    set_mod_opted_out, state_signature,
 };
 pub use error::RepairError;
-pub use mod_health::FixModsStatus;
+pub use localization_overlay::{
+    CompiledDataBaseline, CompiledDataConflict, HeroIdReassignment, LocalizationConflict,
+    LocalizationResolution, RepairPlanProgress, RepairPlanStage,
+    animation_contract::{
+        AnimationDependencyCheck, AnimationDependencyIssueKind, AnimationDependencyStatus,
+    },
+    hud_compatibility::{HudCheck, HudCheckStatus},
+};
+pub use mod_health::{FixModsStatus, ModHealthSymptom};
+pub use repair_backup::BackupSummary;
+pub use vdata_history::BaselineStatus;

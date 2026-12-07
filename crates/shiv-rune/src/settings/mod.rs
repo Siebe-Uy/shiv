@@ -140,6 +140,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) pick_steam_account: fn(&mut S, u32),
     pub(crate) toggle_tracker_site: fn(&mut S, TrackerSite, bool),
     pub(crate) open_registries_in_browse: fn(&mut S),
+    pub(crate) auto_fix_mods: fn(&mut S, bool),
 }
 
 impl<S: 'static> Clone for Hooks<S> {

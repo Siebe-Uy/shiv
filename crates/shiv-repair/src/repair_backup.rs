@@ -389,6 +389,127 @@ pub fn latest_backup_set(directory: &Path) -> Result<Option<PathBuf>, Error> {
     }))
 }
 
+/// Summary metadata for one restorable backup set on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSummary {
+    pub name: String,
+    pub path: PathBuf,
+    pub created_label: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub files: Vec<String>,
+}
+
+/// Validate that `name` is a bare active repair backup directory name.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidInput`] if `name` contains path separators, `..`,
+/// or does not begin with [`REPAIR_BACKUP_PREFIX`].
+pub fn validate_backup_name(name: &str) -> Result<&str, Error> {
+    let bare = bare_file_name(name)?;
+    if !bare.starts_with(REPAIR_BACKUP_PREFIX) {
+        return Err(Error::InvalidInput(format!(
+            "Invalid backup directory name: {name}"
+        )));
+    }
+    Ok(bare)
+}
+
+fn format_backup_label(name: &str) -> String {
+    let suffix = name.strip_prefix(REPAIR_BACKUP_PREFIX).unwrap_or(name);
+    let b = suffix.as_bytes();
+    // Compact UTC stamps look like `20261120T123456123456789Z`.
+    if b.len() >= 15
+        && b[8] == b'T'
+        && b[..8].iter().all(u8::is_ascii_digit)
+        && b[9..15].iter().all(u8::is_ascii_digit)
+    {
+        return format!(
+            "{}-{}-{} {}:{}:{} UTC",
+            &suffix[0..4],
+            &suffix[4..6],
+            &suffix[6..8],
+            &suffix[9..11],
+            &suffix[11..13],
+            &suffix[13..15],
+        );
+    }
+    suffix.to_owned()
+}
+
+/// List restorable version-2 repair backup sets under `directory`, newest first.
+///
+/// # Errors
+///
+/// Returns an error when reading `directory` fails (missing directory yields empty vec).
+pub fn list_backup_sets(directory: &Path) -> Result<Vec<BackupSummary>, Error> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut items = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if !name.starts_with(REPAIR_BACKUP_PREFIX) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let Ok(index) = read_index(&path) else {
+            continue;
+        };
+        if index.version < INDEX_VERSION || index.entries.is_empty() {
+            continue;
+        }
+        let files: Vec<String> = index.entries.iter().map(|e| e.name.clone()).collect();
+        let files_dir = path.join("files");
+        let mut total_bytes = 0u64;
+        for f in &files {
+            if let Ok(m) = fs::metadata(files_dir.join(f)) {
+                total_bytes = total_bytes.saturating_add(m.len());
+            }
+        }
+        items.push(BackupSummary {
+            created_label: format_backup_label(&name),
+            name,
+            path,
+            file_count: files.len(),
+            total_bytes,
+            files,
+        });
+    }
+    items.sort_by(|a, b| b.name.cmp(&a.name));
+    Ok(items)
+}
+
+/// Delete a validated non-symlink backup set folder inside `directory`.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidInput`] on invalid backup names or symlinks, or I/O errors.
+pub fn delete_backup_set(directory: &Path, name: &str) -> Result<(), Error> {
+    let bare = validate_backup_name(name)?;
+    let target = directory.join(bare);
+    let meta = fs::symlink_metadata(&target)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(Error::InvalidInput(format!(
+            "{} is not a real backup directory",
+            target.display()
+        )));
+    }
+    fs::remove_dir_all(&target)?;
+    Ok(())
+}
+
 /// Remove `restored-*` backup sets and prune active `addons-backup-repair-*`
 /// sets down to the newest `keep` entries.
 pub fn prune_backups(directory: &Path, keep: usize) -> Result<(), Error> {
@@ -621,5 +742,35 @@ mod tests {
         assert!(!dir.join("addons-backup-repair-20260101T000002Z").exists());
         assert!(dir.join("addons-backup-repair-20260101T000003Z").exists());
         assert!(dir.join("addons-backup-repair-20260101T000004Z").exists());
+    }
+
+    #[test]
+    fn list_and_delete_backup_sets_validate_and_summarize() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("pak01_dir.vpk"), b"12345").unwrap();
+        let backups = root.path().join("backups");
+        let b1 = create_backup_set(&backups, &[(&a, "pak01_dir.vpk")], &[]).unwrap();
+        let b1_name = b1.file_name().unwrap().to_str().unwrap().to_owned();
+
+        let listed = list_backup_sets(&backups).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, b1_name);
+        assert_eq!(listed[0].file_count, 1);
+        assert_eq!(listed[0].total_bytes, 5);
+        assert!(listed[0].created_label.ends_with("UTC"));
+
+        assert!(matches!(
+            delete_backup_set(&backups, "../backups"),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            delete_backup_set(&backups, "other-dir"),
+            Err(Error::InvalidInput(_))
+        ));
+
+        delete_backup_set(&backups, &b1_name).unwrap();
+        assert!(list_backup_sets(&backups).unwrap().is_empty());
     }
 }

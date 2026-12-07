@@ -10,12 +10,19 @@ fn stub<F>(n: usize, handler: F) -> String
 where
     F: Fn(&tiny_http::Request) -> Response<std::io::Cursor<Vec<u8>>> + Send + 'static,
 {
+    stub_mut(n, move |req| handler(req))
+}
+
+fn stub_mut<F>(n: usize, handler: F) -> String
+where
+    F: Fn(&mut tiny_http::Request) -> Response<std::io::Cursor<Vec<u8>>> + Send + 'static,
+{
     let server = Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.server_addr().to_ip().unwrap());
     thread::spawn(move || {
         for _ in 0..n {
-            let Ok(req) = server.recv() else { return };
-            let resp = handler(&req);
+            let Ok(mut req) = server.recv() else { return };
+            let resp = handler(&mut req);
             let _ = req.respond(resp);
         }
     });
@@ -479,4 +486,77 @@ fn fetch_cancellable_follows_allowed_cross_origin_redirect_and_refuses_disallowe
     assert!(matches!(err, ApiError::RedirectRefused(_)), "{err:?}");
     assert!(!err.to_string().contains("could not parse"), "{err}");
     assert!(!bad_dest.exists());
+}
+
+#[test]
+fn get_profile_parses_v1_to_v3_and_rejects_bad_ids() {
+    let client_bad = Client::new("http://127.0.0.1:1");
+    assert!(matches!(
+        client_bad.get_profile("  "),
+        Err(ApiError::Parse(_))
+    ));
+    assert!(matches!(
+        client_bad.get_profile("../evil"),
+        Err(ApiError::Parse(_))
+    ));
+
+    let url = stub(2, |req| match req.url() {
+        "/v2/profiles/abc-123" => json(
+            r#"{"version":"3","payload":{"mods":[{"remoteId":"123","submissionType":"mod"}],"loadOrder":["123"]}}"#,
+        ),
+        "/v2/profiles/v99" => json(r#"{"version":"99","payload":{"mods":[]}}"#),
+        _ => Response::from_string("not found").with_status_code(404),
+    });
+
+    let profile = Client::new(&url).get_profile("abc-123").unwrap();
+    assert_eq!(profile.version, "3");
+    assert_eq!(profile.payload.mods.len(), 1);
+    assert_eq!(profile.payload.mods[0].remote_id, "123");
+    assert_eq!(
+        profile.payload.mods[0].submission_type.as_deref(),
+        Some("mod")
+    );
+    assert_eq!(profile.payload.load_order, ["123"]);
+
+    assert!(matches!(
+        Client::new(&url).get_profile("v99"),
+        Err(ApiError::Parse(_))
+    ));
+}
+
+#[test]
+fn share_profile_posts_v3_payload_with_zero_telemetry_hardware_id() {
+    use shiv_api::SharedProfileMod;
+    let url = stub_mut(2, |req| {
+        assert_eq!(req.url(), "/v2/profiles");
+        assert_eq!(req.method().as_str(), "POST");
+        let body = req.as_reader();
+        let val: serde_json::Value = serde_json::from_reader(body).unwrap();
+        assert_eq!(val["hardwareId"], "shiv");
+        assert_eq!(val["version"], "3");
+        if val["name"] == "Fail" {
+            json(r#"{"id":null,"status":"error","error":"rate limited"}"#)
+        } else {
+            assert_eq!(val["profile"]["version"], "3");
+            assert_eq!(val["profile"]["payload"]["mods"][0]["remoteId"], "42");
+            json(r#"{"id":"share-xyz","status":"success"}"#)
+        }
+    });
+    let client = Client::new(&url);
+    let mods = vec![SharedProfileMod {
+        remote_id: "42".into(),
+        submission_type: Some("mod".into()),
+        selected_download: None,
+        selected_downloads: None,
+        file_tree: None,
+    }];
+    let id = client
+        .share_profile("Ranked", mods.clone(), vec!["42".into()])
+        .unwrap();
+    assert_eq!(id, "share-xyz");
+
+    let err = client
+        .share_profile("Fail", mods, vec!["42".into()])
+        .expect_err("server error status must fail");
+    assert!(err.to_string().contains("rate limited"), "{err}");
 }

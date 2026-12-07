@@ -1,0 +1,757 @@
+//! Background worker actions for Mod Repair: scanning with live progress,
+//! single/batch/custom-resolution applies, opt-out toggling, mod disabling,
+//! combined compatibility review, folder health repairs, backup management, and clipboard export.
+
+use shiv_app::game_locator::{game_running_here, locate_game};
+use shiv_app::runtime::{open_system_folder, release_freed_memory, spawn_worker};
+use shiv_core::addons;
+use shiv_core::game;
+use shiv_core::health::{self, Finding, QuarantinedFile};
+use shiv_core::install::InstallGuard;
+use shiv_core::mount::fix_addons_mount;
+use shiv_core::sidecar;
+use shiv_repair::{
+    BackupSummary, CombinedReview, FixReport, LocalizationResolution, ModId, RemoveReport,
+    RestoreReport, ScanReport, StateSignature, analyze_combined, apply_with_progress, backups_dir,
+    delete_backup_with, format_diagnostics_json, game_build, list_backups, remove_package_with,
+    restore_backup_by_name_with, restore_last_with, save_resolutions, scan_with_progress,
+    set_mod_opted_out, state_signature,
+};
+
+use super::{ConfirmAction, Hooks, ProgressState};
+use crate::clipboard;
+use crate::i18n;
+use crate::ui_kit::Tone;
+
+struct ScanBundle {
+    sig: StateSignature,
+    build: Option<u64>,
+    report: ScanReport,
+    findings: Vec<Finding>,
+    quarantined: Vec<QuarantinedFile>,
+    backups: Vec<BackupSummary>,
+}
+
+enum ActionResult {
+    Applied {
+        report: FixReport,
+        summary_names: Vec<String>,
+        notes: Vec<String>,
+    },
+    Removed {
+        report: RemoveReport,
+    },
+    Restored {
+        report: RestoreReport,
+    },
+}
+
+pub(crate) fn scan_if_needed<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).scanning || write(s).busy {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    let prev_sig = if force { None } else { st.last_sig.clone() };
+    st.scanning = true;
+    st.progress = Some(ProgressState {
+        label: i18n::repair_scanning_mods().into(),
+        fraction: None,
+    });
+    let ui_handle = handle.clone();
+    let on_scan_updated = hooks.on_scan_updated;
+
+    spawn_worker(
+        "shiv-rune-repair-scan",
+        move || -> Result<Option<ScanBundle>, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let sig = state_signature(&paths).map_err(|e| e.to_string())?;
+            if prev_sig.as_ref() == Some(&sig) {
+                return Ok(None);
+            }
+            let build = game_build(&paths);
+            let report = scan_with_progress(&paths, build.unwrap_or(0), &|prog| {
+                let label = i18n::repair_progress_checking(prog.checked, prog.total);
+                let frac = progress_frac(prog.checked, prog.total);
+                ui_handle.update(move |app, _| {
+                    write(app).progress = Some(ProgressState {
+                        label,
+                        fraction: frac,
+                    });
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            let findings = health::check(&paths);
+            let quarantined = health::list_quarantined(&paths);
+            let backups = list_backups(&paths).unwrap_or_default();
+            release_freed_memory();
+            Ok(Some(ScanBundle {
+                sig,
+                build,
+                report,
+                findings,
+                quarantined,
+                backups,
+            }))
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let r = write(app);
+                r.scanning = false;
+                r.progress = None;
+                match res {
+                    Ok(Ok(Some(b))) => {
+                        r.last_sig = Some(b.sig);
+                        r.game_build = b.build;
+                        r.mods = b.report.mods;
+                        r.overlay_state = b.report.overlay_state;
+                        r.can_undo = b.report.can_undo;
+                        r.has_package = b.report.has_package;
+                        r.folder_findings = b.findings;
+                        r.quarantined = b.quarantined;
+                        r.backups = b.backups;
+                        on_scan_updated(app);
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(err)) | Err(err) => {
+                        r.result_banner = Some((
+                            Tone::Danger,
+                            i18n::repair_result_scan_failed().into(),
+                            vec![err],
+                        ));
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn run_apply_safe<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let ids = (hooks.write)(s).safe_apply_targets(None);
+    run_apply_targets(s, ids, None, false, hooks);
+}
+
+pub(crate) fn run_apply_single<S: 'static>(s: &mut S, mod_id: ModId, hooks: Hooks<S>) {
+    let ids = (hooks.write)(s).safe_apply_targets(Some(&mod_id));
+    run_apply_targets(s, ids, Some(mod_id), false, hooks);
+}
+
+pub(crate) fn apply_with_resolutions<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let ids = (hooks.write)(s).safe_apply_targets(None);
+    run_apply_targets(s, ids, None, true, hooks);
+}
+
+fn run_apply_targets<S: 'static>(
+    s: &mut S,
+    ids: Vec<ModId>,
+    clear_opt_out_id: Option<ModId>,
+    save_draft_resolutions: bool,
+    hooks: Hooks<S>,
+) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    if st.busy || st.scanning {
+        return;
+    }
+    let drafts: Option<Vec<LocalizationResolution>> =
+        save_draft_resolutions.then(|| st.draft_resolutions.values().cloned().collect());
+    let name_lookup: Vec<(String, String)> = st
+        .mods
+        .iter()
+        .map(|m| (m.mod_id.clone(), m.name.clone()))
+        .collect();
+    st.busy = true;
+    st.confirm = None;
+    st.progress = Some(ProgressState {
+        label: i18n::repair_progress_starting().into(),
+        fraction: None,
+    });
+    let ui_handle = handle.clone();
+    let on_changed = hooks.on_repair_changed;
+
+    spawn_worker(
+        "shiv-rune-repair-apply",
+        move || -> Result<ActionResult, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if let Some(id) = clear_opt_out_id {
+                set_mod_opted_out(&paths, &id, false).map_err(|e| e.to_string())?;
+            }
+            if let Some(ref res) = drafts {
+                save_resolutions(&paths, res).map_err(|e| e.to_string())?;
+            }
+            let report = apply_with_progress(
+                &paths,
+                &ids,
+                drafts.as_deref(),
+                game_running_here,
+                &|prog| {
+                    let label = i18n::repair_stage_label(prog.stage, prog.checked, prog.total);
+                    let frac = progress_frac(prog.checked as usize, prog.total as usize);
+                    ui_handle.update(move |app, _| {
+                        write(app).progress = Some(ProgressState {
+                            label,
+                            fraction: frac,
+                        });
+                    });
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            let summary_names = report
+                .fixed
+                .iter()
+                .map(|id| {
+                    name_lookup
+                        .iter()
+                        .find(|(k, _)| k == id)
+                        .map_or_else(|| id.clone(), |(_, n)| n.clone())
+                })
+                .collect();
+            let mut notes = report.notes.clone();
+            for (id, why) in &report.skipped {
+                notes.push(format!("{id}: {why}"));
+            }
+            release_freed_memory();
+            Ok(ActionResult::Applied {
+                report,
+                summary_names,
+                notes,
+            })
+        },
+        move |res| handle_action_result(&handle, res, on_changed, hooks),
+    );
+}
+
+pub(crate) fn save_and_apply_drafts<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    apply_with_resolutions(s, hooks);
+}
+
+pub(crate) fn confirm_modal_action<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(action) = write(s).confirm.take() else {
+        return;
+    };
+    match action {
+        ConfirmAction::RepairCrashRisk(id) => run_apply_single(s, id, hooks),
+        ConfirmAction::Remove => run_package_op(s, false, hooks),
+        ConfirmAction::Undo => run_package_op(s, true, hooks),
+        ConfirmAction::RestoreBackup(name) => restore_backup(s, name, hooks),
+        ConfirmAction::DeleteBackup(name) => delete_backup(s, name, hooks),
+        ConfirmAction::QuarantineBroken => quarantine_broken(s, hooks),
+    }
+}
+
+fn run_package_op<S: 'static>(s: &mut S, is_undo: bool, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).busy || write(s).scanning {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    write(s).busy = true;
+    let on_changed = hooks.on_repair_changed;
+
+    spawn_worker(
+        "shiv-rune-repair-pkg",
+        move || -> Result<ActionResult, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let out = if is_undo {
+                let report =
+                    restore_last_with(&paths, game_running_here).map_err(|e| e.to_string())?;
+                ActionResult::Restored { report }
+            } else {
+                let report =
+                    remove_package_with(&paths, game_running_here).map_err(|e| e.to_string())?;
+                ActionResult::Removed { report }
+            };
+            release_freed_memory();
+            Ok(out)
+        },
+        move |res| handle_action_result(&handle, res, on_changed, hooks),
+    );
+}
+
+fn handle_action_result<S: 'static>(
+    handle: &rune::AppHandle<S>,
+    res: Result<Result<ActionResult, String>, String>,
+    on_changed: fn(&mut S, String, Vec<String>),
+    hooks: Hooks<S>,
+) {
+    let write = hooks.write;
+    handle.update(move |app, _| {
+        let r = write(app);
+        r.busy = false;
+        r.progress = None;
+        match res {
+            Ok(Ok(ActionResult::Applied {
+                report,
+                summary_names,
+                notes,
+            })) => {
+                r.notes.clone_from(&notes);
+                let mut details = vec![i18n::repair_result_applied_summary(
+                    report.fixed.len(),
+                    report.packed_files,
+                )];
+                details.extend(notes);
+                r.result_banner = Some((Tone::Ok, i18n::repair_result_built().into(), details));
+                r.invalidate_signature();
+                r.clear_review();
+                let summary =
+                    i18n::repair_result_applied_summary(report.fixed.len(), report.packed_files);
+                on_changed(app, summary, summary_names);
+                scan_if_needed(app, true, hooks);
+            }
+            Ok(Ok(ActionResult::Restored { report })) => {
+                let summary = i18n::repair_result_restored_summary(
+                    report.restored.len(),
+                    report.removed.len(),
+                );
+                r.notes.clear();
+                r.result_banner = Some((
+                    Tone::Ok,
+                    i18n::repair_result_restored().into(),
+                    vec![summary.clone()],
+                ));
+                r.invalidate_signature();
+                r.clear_review();
+                on_changed(app, summary, Vec::new());
+                scan_if_needed(app, true, hooks);
+            }
+            Ok(Ok(ActionResult::Removed { report })) => {
+                let summary = i18n::repair_result_removed_files(report.removed.len());
+                r.notes.clear();
+                r.result_banner = Some((
+                    Tone::Info,
+                    i18n::repair_result_removed().into(),
+                    vec![summary.clone()],
+                ));
+                r.invalidate_signature();
+                r.clear_review();
+                on_changed(app, summary, Vec::new());
+                scan_if_needed(app, true, hooks);
+            }
+            Ok(Err(err)) | Err(err) => {
+                r.result_banner = Some((
+                    Tone::Danger,
+                    i18n::repair_result_action_failed().into(),
+                    vec![err],
+                ));
+            }
+        }
+    });
+}
+
+pub(crate) fn toggle_original_files<S: 'static>(
+    s: &mut S,
+    mod_id: ModId,
+    opt_out: bool,
+    was_fixed: bool,
+    hooks: Hooks<S>,
+) {
+    let write = hooks.write;
+    if write(s).busy || write(s).scanning {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let mut target_ids = write(s).safe_apply_targets(None);
+    if opt_out {
+        target_ids.retain(|id| id != &mod_id);
+    } else if !target_ids.contains(&mod_id) {
+        target_ids.push(mod_id.clone());
+    }
+    write(s).busy = true;
+    let on_changed = hooks.on_repair_changed;
+
+    spawn_worker(
+        "shiv-rune-repair-opt",
+        move || -> Result<Option<FixReport>, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::repair_game_running_locked().into());
+            }
+            set_mod_opted_out(&paths, &mod_id, opt_out).map_err(|e| e.to_string())?;
+            if was_fixed || !opt_out {
+                let rep =
+                    apply_with_progress(&paths, &target_ids, None, game_running_here, &|_| {})
+                        .map_err(|e| e.to_string())?;
+                return Ok(Some(rep));
+            }
+            Ok(None)
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let r = write(app);
+                r.busy = false;
+                match res {
+                    Ok(Ok(Some(rep))) => {
+                        let summary =
+                            i18n::repair_result_applied_summary(rep.fixed.len(), rep.packed_files);
+                        r.result_banner = Some((
+                            Tone::Ok,
+                            i18n::repair_result_opt_updated().into(),
+                            vec![summary.clone()],
+                        ));
+                        r.invalidate_signature();
+                        r.clear_review();
+                        on_changed(app, summary, Vec::new());
+                        scan_if_needed(app, true, hooks);
+                    }
+                    Ok(Ok(None)) => {
+                        r.invalidate_signature();
+                        r.clear_review();
+                        scan_if_needed(app, true, hooks);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        r.result_banner = Some((
+                            Tone::Danger,
+                            i18n::repair_result_action_failed().into(),
+                            vec![err],
+                        ));
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn disable_mod<S: 'static>(s: &mut S, mod_id: ModId, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).busy || write(s).scanning {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    write(s).busy = true;
+    let on_changed = hooks.on_repair_changed;
+
+    spawn_worker(
+        "shiv-rune-repair-disable",
+        move || -> Result<(), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::repair_game_running_locked().into());
+            }
+            let _guard = InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
+            let found = sidecar::group(&paths.addons).into_iter().find(|g| {
+                if let Some(sc) = &g.sidecar {
+                    sc.mod_id == mod_id
+                } else if let Some(first) = g.vpks.first() {
+                    let name = first
+                        .file
+                        .file_name()
+                        .map_or_default(|n| n.to_string_lossy().into_owned());
+                    let stem = name.strip_suffix(".disabled").unwrap_or(&name);
+                    format!("file:{stem}") == mod_id
+                } else {
+                    false
+                }
+            });
+            let Some(installed) = found else {
+                return Err(i18n::installed_err_mod_missing().into());
+            };
+            for vpk in &installed.vpks {
+                addons::set_enabled(vpk, false).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let r = write(app);
+                r.busy = false;
+                match res {
+                    Ok(Ok(())) => {
+                        r.invalidate_signature();
+                        r.clear_review();
+                        r.result_banner = Some((
+                            Tone::Info,
+                            i18n::repair_mod_disabled_banner().into(),
+                            Vec::new(),
+                        ));
+                        on_changed(app, i18n::repair_mod_disabled_banner().into(), Vec::new());
+                        scan_if_needed(app, true, hooks);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        r.result_banner = Some((
+                            Tone::Danger,
+                            i18n::repair_result_action_failed().into(),
+                            vec![err],
+                        ));
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn load_combined_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    if st.analyzing_review || st.busy || st.scanning {
+        return;
+    }
+    let selected = st.safe_apply_targets(None);
+    st.analyzing_review = true;
+    st.progress = Some(ProgressState {
+        label: i18n::repair_analyzing_conflicts().into(),
+        fraction: None,
+    });
+    let ui_handle = handle.clone();
+
+    spawn_worker(
+        "shiv-rune-repair-review",
+        move || -> Result<CombinedReview, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let review = analyze_combined(&paths, &selected, &|prog| {
+                let label = i18n::repair_stage_label(prog.stage, prog.checked, prog.total);
+                let frac = progress_frac(prog.checked as usize, prog.total as usize);
+                ui_handle.update(move |app, _| {
+                    write(app).progress = Some(ProgressState {
+                        label,
+                        fraction: frac,
+                    });
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            release_freed_memory();
+            Ok(review)
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let r = write(app);
+                r.analyzing_review = false;
+                r.progress = None;
+                match res {
+                    Ok(Ok(rev)) => {
+                        r.draft_resolutions.clear();
+                        for res_item in &rev.saved_resolutions {
+                            r.draft_resolutions
+                                .insert(res_item.conflict_key.clone(), res_item.clone());
+                        }
+                        r.review = Some(rev);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        r.result_banner = Some((
+                            Tone::Danger,
+                            i18n::repair_result_scan_failed().into(),
+                            vec![err],
+                        ));
+                    }
+                }
+            });
+        },
+    );
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn progress_frac(checked: usize, total: usize) -> Option<f32> {
+    (total > 0).then(|| (checked as f32 / total as f32).clamp(0.0, 1.0))
+}
+
+pub(crate) fn copy_diagnostics<S: 'static>(
+    s: &mut S,
+    single_mod_id: Option<&str>,
+    hooks: Hooks<S>,
+) {
+    let write = hooks.write;
+    let st = write(s);
+    let mods_slice: Vec<_> = match single_mod_id {
+        Some(id) => st.mods.iter().filter(|m| m.mod_id == id).cloned().collect(),
+        None => st.mods.clone(),
+    };
+    let json = format_diagnostics_json(
+        st.game_build,
+        st.overlay_state,
+        &mods_slice,
+        st.review.as_ref(),
+    );
+    let handle = (hooks.handle_of)(s);
+    clipboard::copy_text(json, handle, move |app, res| {
+        let r = write(app);
+        match res {
+            Ok(()) => {
+                r.result_banner = Some((
+                    Tone::Ok,
+                    i18n::repair_diagnostics_copied().into(),
+                    Vec::new(),
+                ));
+            }
+            Err(err) => {
+                r.result_banner = Some((
+                    Tone::Danger,
+                    i18n::repair_result_action_failed().into(),
+                    vec![err],
+                ));
+            }
+        }
+    });
+}
+
+pub(crate) fn fix_gameinfo_mount<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    run_folder_task(s, hooks, FolderOp::FixMount);
+}
+
+pub(crate) fn clean_partials<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    run_folder_task(s, hooks, FolderOp::CleanPartials);
+}
+
+fn quarantine_broken<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    run_folder_task(s, hooks, FolderOp::QuarantineBroken);
+}
+
+pub(crate) fn restore_quarantined<S: 'static>(s: &mut S, name: String, hooks: Hooks<S>) {
+    run_folder_task(s, hooks, FolderOp::RestoreQuarantined(name));
+}
+
+pub(crate) fn delete_quarantined<S: 'static>(s: &mut S, name: String, hooks: Hooks<S>) {
+    run_folder_task(s, hooks, FolderOp::DeleteQuarantined(name));
+}
+
+fn restore_backup<S: 'static>(s: &mut S, name: String, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).busy || write(s).scanning {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    write(s).busy = true;
+    let on_changed = hooks.on_repair_changed;
+
+    spawn_worker(
+        "shiv-rune-restore-backup",
+        move || -> Result<ActionResult, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let report = restore_backup_by_name_with(&paths, &name, game_running_here)
+                .map_err(|e| e.to_string())?;
+            Ok(ActionResult::Restored { report })
+        },
+        move |res| handle_action_result(&handle, res, on_changed, hooks),
+    );
+}
+
+fn delete_backup<S: 'static>(s: &mut S, name: String, hooks: Hooks<S>) {
+    run_folder_task(s, hooks, FolderOp::DeleteBackup(name));
+}
+
+pub(crate) fn open_backups_folder<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    spawn_worker(
+        "shiv-rune-open-backups",
+        || -> Result<(), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let dir = backups_dir(&paths);
+            if !dir.is_dir() {
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            }
+            open_system_folder(&dir)
+        },
+        move |res| {
+            if let Ok(Err(err)) | Err(err) = res {
+                handle.update(move |app, _| {
+                    write(app).result_banner = Some((
+                        Tone::Danger,
+                        i18n::repair_result_action_failed().into(),
+                        vec![err],
+                    ));
+                });
+            }
+        },
+    );
+}
+
+enum FolderOp {
+    FixMount,
+    CleanPartials,
+    QuarantineBroken,
+    RestoreQuarantined(String),
+    DeleteQuarantined(String),
+    DeleteBackup(String),
+}
+
+fn run_folder_task<S: 'static>(s: &mut S, hooks: Hooks<S>, op: FolderOp) {
+    let write = hooks.write;
+    if write(s).busy || write(s).scanning {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    write(s).busy = true;
+    let on_changed = hooks.on_repair_changed;
+
+    spawn_worker(
+        "shiv-rune-health-op",
+        move || -> Result<String, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            match op {
+                FolderOp::FixMount => {
+                    fix_addons_mount(&paths).map_err(|e| e.to_string())?;
+                    Ok(i18n::repair_health_mount_fixed().into())
+                }
+                FolderOp::CleanPartials => {
+                    let rep = health::clean_partials_with(&paths, game_running_here)?;
+                    Ok(i18n::repair_health_cleaned_partials(
+                        rep.removed_partials.len(),
+                    ))
+                }
+                FolderOp::QuarantineBroken => {
+                    let rep = health::quarantine_broken_vpks_with(&paths, game_running_here)?;
+                    Ok(i18n::repair_health_quarantined_count(
+                        rep.quarantined_files.len(),
+                    ))
+                }
+                FolderOp::RestoreQuarantined(name) => {
+                    health::restore_quarantined_with(&paths, &name, game_running_here)?;
+                    Ok(i18n::repair_health_restored_file(&name))
+                }
+                FolderOp::DeleteQuarantined(name) => {
+                    health::delete_quarantined_with(&paths, &name, game_running_here)?;
+                    Ok(i18n::repair_health_deleted_file(&name))
+                }
+                FolderOp::DeleteBackup(name) => {
+                    delete_backup_with(&paths, &name, game_running_here)
+                        .map_err(|e| e.to_string())?;
+                    Ok(i18n::repair_health_deleted_file(&name))
+                }
+            }
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let r = write(app);
+                r.busy = false;
+                match res {
+                    Ok(Ok(msg)) => {
+                        r.result_banner = Some((Tone::Ok, msg.clone(), Vec::new()));
+                        r.invalidate_signature();
+                        r.clear_review();
+                        on_changed(app, msg, Vec::new());
+                        scan_if_needed(app, true, hooks);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        r.result_banner = Some((
+                            Tone::Danger,
+                            i18n::repair_result_action_failed().into(),
+                            vec![err],
+                        ));
+                    }
+                }
+            });
+        },
+    );
+}

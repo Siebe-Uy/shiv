@@ -41,12 +41,15 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::{App, AppHandle, AppSpec, GpuMemoryPolicy, Key, TextEdit, Tx, Waker};
 use shiv_api::{Client, ModDto, NativeListing, NativeSourceClient, is_https_or_loopback};
+use shiv_app::builder_bridge::{
+    BuilderBridge, BuilderInstallAction, BuilderInstallEvent, BuilderKind,
+};
 use shiv_app::game_locator::{locate_game, set_game_root_override};
 use shiv_app::link_target::ClipboardTarget;
 use shiv_app::pack_store::PackStore;
@@ -182,6 +185,7 @@ pub(crate) struct State {
     is_sample: bool,
     boot_started: bool,
     load_started: bool,
+    builder_bridge: Arc<Mutex<Option<Arc<BuilderBridge>>>>,
     handle: Option<AppHandle<State>>,
     probe: ActiveProbe,
 }
@@ -221,6 +225,7 @@ impl State {
             is_sample: false,
             boot_started: false,
             load_started: false,
+            builder_bridge: Arc::new(Mutex::new(None)),
             handle: None,
             probe,
         }
@@ -249,7 +254,8 @@ impl State {
             || self.conflict.has_modal()
             || self.browse.download_picker.is_some()
             || self.browse.registries_modal_open
-            || self.repair.confirm.is_some()
+            || self.repair.has_modal()
+            || self.profiles.has_modal()
             || self.installed.has_modal()
     }
 
@@ -315,6 +321,70 @@ impl State {
         if self.screen == Screen::Installed || (changed && !self.installed.rows.is_empty()) {
             installed::reload(self, false, installed_hooks());
         }
+    }
+
+    fn open_builder(&mut self, kind: BuilderKind) {
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        let slot = Arc::clone(&self.builder_bridge);
+        let err_handle = handle.clone();
+        spawn_worker(
+            "shiv-builder-open",
+            move || -> Result<(), String> {
+                let mut guard = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let bridge = if let Some(existing) = guard.as_ref() {
+                    Arc::clone(existing)
+                } else {
+                    let ev_handle = handle.clone();
+                    let created = BuilderBridge::start(Arc::new(move |ev| {
+                        ev_handle.update(move |app, _| app.on_builder_pak_installed(ev));
+                    }))
+                    .map_err(|e| e.to_string())?;
+                    *guard = Some(Arc::clone(&created));
+                    created
+                };
+                drop(guard);
+                let url = bridge.builder_url(kind);
+                open_system_link(&url)
+            },
+            move |res| {
+                if let Ok(Err(err)) | Err(err) = res {
+                    let msg = i18n::complock_builder_open_failed(&err);
+                    err_handle.update(move |app, _| {
+                        app.perf.pack_banner = Some((ui_kit::Tone::Danger, msg));
+                    });
+                }
+            },
+        );
+    }
+
+    fn on_builder_pak_installed(&mut self, ev: BuilderInstallEvent) {
+        let msg = match ev.action {
+            BuilderInstallAction::Installed => i18n::complock_builder_installed(&ev.name),
+            BuilderInstallAction::Updated => i18n::complock_builder_updated(&ev.name),
+        };
+        let act_kind = match ev.action {
+            BuilderInstallAction::Installed => ActivityKind::Installed,
+            BuilderInstallAction::Updated => ActivityKind::Replaced,
+        };
+        self.activity.record_entry(
+            act_kind,
+            ev.name,
+            msg.clone(),
+            ev.pak,
+            None,
+            Some(i18n::nav_complock().into()),
+            Some(format!("complock-{}", ev.kind.as_str())),
+            None,
+        );
+        self.perf.pack_banner = Some((ui_kit::Tone::Ok, msg.clone()));
+        self.installed.banner = Some((ui_kit::Tone::Ok, msg));
+        self.on_mods_changed();
+        performance::refresh_disk_state(self, false, perf_hooks());
+        installed::reload(self, false, installed_hooks());
     }
 
     fn update_installed_mod(&mut self, id: String) {
@@ -480,6 +550,13 @@ impl State {
     fn set_auto_updates(&mut self, on: bool) {
         if self.app_settings.auto_check_updates != on {
             self.app_settings.auto_check_updates = on;
+            self.save_app_settings();
+        }
+    }
+
+    fn set_auto_fix_mods(&mut self, on: bool) {
+        if self.app_settings.auto_fix_mods != on {
+            self.app_settings.auto_fix_mods = on;
             self.save_app_settings();
         }
     }
@@ -1081,6 +1158,9 @@ impl State {
             self.refresh_complock_pack(false);
             browse::refresh_installed_ids(self, browse_hooks());
             launch::check_health(self, false, launch_hooks());
+            if shiv_core::profiles::supported() {
+                profiles::refresh(self, true, profiles_hooks());
+            }
             self.refresh_screen_data(self.screen);
             if self.app_settings.auto_check_updates {
                 updater::check_for_updates(
@@ -1119,7 +1199,12 @@ impl State {
     }
 
     fn on_profiles_switched(&mut self) {
+        self.repair.invalidate_signature();
+        self.repair.clear_review();
         self.on_mods_changed();
+        if self.screen != Screen::Repair {
+            repair::scan_if_needed(self, true, repair_hooks());
+        }
         crosshair::reload(self, true, crosshair_hooks());
         self.reload_game_and_sources();
     }
@@ -1295,6 +1380,7 @@ pub(crate) fn installed_hooks() -> installed::Hooks<State> {
         open_repair: |s| s.set_screen(Screen::Repair),
         refresh_pack: State::refresh_complock_pack,
         update_browse_mod: State::update_installed_mod,
+        open_builder: State::open_builder,
         on_mods_changed: State::on_mods_changed,
     }
 }
@@ -1304,6 +1390,7 @@ pub(crate) fn complock_hooks() -> complock::Hooks<State> {
         write: |s| &mut s.complock,
         refresh_pack: |s| s.refresh_complock_pack(true),
         open_settings: |s| s.set_screen(Screen::Settings),
+        open_builder: State::open_builder,
     }
 }
 
@@ -1335,6 +1422,7 @@ pub(crate) fn repair_hooks() -> repair::Hooks<State> {
     repair::Hooks {
         write: |s| &mut s.repair,
         handle_of: |s| s.handle.clone(),
+        set_auto_fix: State::set_auto_fix_mods,
         on_repair_changed: |s, summary, pkgs| {
             let detail = if pkgs.is_empty() {
                 summary
@@ -1353,6 +1441,10 @@ pub(crate) fn repair_hooks() -> repair::Hooks<State> {
             );
             s.on_mods_changed();
         },
+        on_scan_updated: |s| {
+            s.installed.set_health_map(s.repair.health_map());
+            s.launch.fixable_mods = s.repair.safe_fixable_count();
+        },
     }
 }
 
@@ -1360,7 +1452,10 @@ pub(crate) fn profiles_hooks() -> profiles::Hooks<State> {
     profiles::Hooks {
         write: |s| &mut s.profiles,
         handle_of: |s| s.handle.clone(),
+        api_url: |s| s.api_url.clone(),
+        catalog_snapshot: |s| s.browse.mods_arc(),
         on_switched: State::on_profiles_switched,
+        open_profiles_screen: |s| s.set_screen(Screen::Profiles),
     }
 }
 
@@ -1368,7 +1463,12 @@ pub(crate) fn launch_hooks() -> launch::Hooks<State> {
     launch::Hooks {
         write: |s| &mut s.launch,
         handle_of: |s| s.handle.clone(),
+        auto_fix_enabled: |s| s.app_settings.auto_fix_mods,
         open_repair: |s| s.set_screen(Screen::Repair),
+        on_repair_finished: |s| {
+            s.repair.invalidate_signature();
+            repair::scan_if_needed(s, true, repair_hooks());
+        },
         on_game_toggled: |s| {
             s.complock.set_game_running(s.launch.running);
             launch::check_health(s, true, launch_hooks());
@@ -1503,6 +1603,14 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
         }
         if st.browse.hero_menu_open {
             st.browse.hero_menu_open = false;
+            return true;
+        }
+        if st.profiles.picker_open || st.profiles.has_modal() {
+            st.profiles.close_modals();
+            return true;
+        }
+        if st.repair.confirm.is_some() {
+            st.repair.confirm = None;
             return true;
         }
     }
@@ -2021,9 +2129,15 @@ pub(crate) mod tests {
             for sample in [
                 i18n::activity_active_transfers(3),
                 i18n::installed_subtitle_count(7),
+                i18n::installed_repair_available_title(2),
+                i18n::launch_fixable_title(3),
                 i18n::profiles_mod_count(5),
+                i18n::profiles_show_mods(4),
+                i18n::profiles_exported_banner(2, "/tmp/export"),
                 i18n::repair_n_mods(2),
                 i18n::repair_result_applied_summary(2, 4),
+                i18n::repair_backup_meta(3, "12 MB"),
+                i18n::repair_health_cleaned_partials(2),
                 i18n::performance_staged_preset(shiv_core::perf::Tier::Sweaty, 1),
                 i18n::settings_sources_configured_count(2),
                 i18n::crosshair_steam_account("64826869"),
@@ -2498,5 +2612,236 @@ pub(crate) mod tests {
 
         s.update_installed_mod("complock-nonexistent".to_owned());
         assert_eq!(s.screen, Screen::CompLock);
+    }
+
+    #[test]
+    fn complock_hud_enhanced_toggle_switches_selected_pak_and_manifest() {
+        let pack_json = r#"{
+          "game": "6860",
+          "gameinfo": "GameInfo { ConVars { \"r_a\" \"1\" } }",
+          "files": {
+            "hud.vpk": {"title": "HUD++", "parts": [{"name": "pak01_dir.vpk", "size": 100, "crc": 11, "csize": 50, "url": ["/dl/hud.z"]}]},
+            "hud_nd.vpk": {"title": "HUD++ NoDmg", "parts": [{"name": "pak01_dir.vpk", "size": 110, "crc": 22, "csize": 55, "url": ["/dl/hud_nd.z"]}]},
+            "opt_a.vpk": {"title": "Opt A", "parts": [{"name": "pak02_dir.vpk", "size": 80, "crc": 3, "csize": 40, "url": ["/dl/oa.z"]}]}
+          },
+          "base": [{
+            "id": "hud",
+            "title": "HUD++",
+            "pak": "hud.vpk",
+            "variants": {"nodamage": "hud_nd.vpk"},
+            "choice": [
+              {"id": "cumulative", "title": "Cumulative", "default": true},
+              {"id": "hidden", "title": "Hidden", "flag": "nodamage"}
+            ]
+          }],
+          "option": [
+            {"id": "opta", "group": "g", "title": "Opt A", "pak": "opt_a.vpk"}
+          ]
+        }"#;
+        let enhanced_json = r#"{
+          "schema": 1,
+          "game": "6860",
+          "fetched": "2026-12-06",
+          "patches_sha256": "deadbeef",
+          "enhancements": [{"id": "noZiplineBuff", "title": "Hide Zipline Boost Buff", "desc": "Hides boost."}],
+          "hud": {
+            "default": {
+              "title": "HUD++ (Enhanced)",
+              "upstream_crc": 11,
+              "parts": [{"name": "pak01_dir.vpk", "size": 200, "crc": 111, "csize": 75, "url": "/dl/pack/hud_enhanced.123456.z"}]
+            },
+            "variants": {
+              "nodamage": {
+                "title": "HUD++ NoDmg (Enhanced)",
+                "upstream_crc": 22,
+                "parts": [{"name": "pak01_dir.vpk", "size": 210, "crc": 222, "csize": 85, "url": "/dl/pack/hud_nd_enhanced.654321.z"}]
+              }
+            }
+          }
+        }"#;
+        let html = format!(
+            "<html><body><script id=\"pack-data\" type=\"application/json\">{pack_json}</script></body></html>"
+        );
+        let enh = enhanced_json.to_owned();
+        let store = Arc::new(PackStore::new(
+            Arc::new(move |url| {
+                if url == shiv_core::complock::ENHANCED_HUD_URL {
+                    Ok(enh.clone())
+                } else {
+                    Ok(html.clone())
+                }
+            }),
+            None,
+        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        PackStore::refresh(&store, move || {
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap_or_else(|_| unreachable!());
+
+        let mut cl = complock::CompLockState::with_store(store);
+        cl.reset_defaults();
+        assert!(!cl.hud_enhanced);
+        assert_eq!(cl.selected_hud_pak().map(|p| p.parts[0].crc), Some(11));
+
+        cl.toggle_hud_enhanced();
+        assert!(cl.hud_enhanced);
+        let (enh_title, enh_pak) = cl
+            .selected_pak_for("complock-hud")
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(enh_title, "HUD++ (Enhanced)");
+        assert_eq!(enh_pak.parts[0].crc, 111);
+        let (manifest, bytes) = complock::resolve_manifest(&cl.pack, &cl);
+        assert_eq!(manifest[0].title, "HUD++ (Enhanced)");
+        assert_eq!(bytes, 75);
+
+        cl.select_hud_choice(1);
+        let (nd_title, nd_pak) = cl
+            .selected_pak_for("complock-hud")
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(nd_title, "HUD++ NoDmg (Enhanced)");
+        assert_eq!(nd_pak.parts[0].crc, 222);
+    }
+
+    #[test]
+    fn profiles_screen_modals_and_topbar_switcher_work_end_to_end() {
+        let _i18n_guard = lock_i18n();
+        let mut s = State::new_for_test();
+        s.screen = Screen::Profiles;
+        s.profiles.seed_showcase();
+        s.installed.seed_showcase();
+
+        let mut rt = Runtime::new(
+            s,
+            shell::view,
+            (1320.0, 900.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("profile-default").is_some());
+        assert!(rt.find("profile-comp").is_some());
+
+        let (x, y) = rt.find("prof-expand-comp").expect("expand button on comp");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.update(|st, _| {
+            assert!(
+                st.profiles.expanded_ids.contains("comp"),
+                "clicking expand should toggle comp profile drawer"
+            );
+        });
+
+        rt.update(|st, _| st.profiles.open_create_modal());
+        rt.frame(0.0);
+        assert!(rt.find("profile-edit-modal").is_some());
+
+        rt.update(|st, _| {
+            st.profiles.edit_modal = None;
+            st.profiles.open_import_modal();
+        });
+        rt.frame(0.0);
+        assert!(rt.find("profile-import-modal").is_some());
+
+        rt.update(|st, _| {
+            let cat = st.browse.mods_arc();
+            st.profiles.import_modal = None;
+            st.profiles.open_share_modal("default", &cat);
+        });
+        rt.frame(0.0);
+        assert!(rt.find("profile-share-modal").is_some());
+
+        rt.update(|st, tx| {
+            let esc = rune::KeyEvent {
+                key: Key::Escape,
+                mods: rune::Mods::default(),
+            };
+            assert!(on_key_capture_event(st, &esc, tx));
+            assert!(!st.profiles.has_modal());
+            st.set_nav_layout(NavLayout::TopBar);
+        });
+        rt.frame(0.0);
+        let (sx, sy) = rt
+            .find("topbar-profile-switcher")
+            .expect("topbar switcher pill");
+        rt.pointer_move(sx, sy);
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(0.0);
+        assert!(rt.find("topbar-profile-popover").is_some());
+
+        rt.update(|st, tx| {
+            let esc = rune::KeyEvent {
+                key: Key::Escape,
+                mods: rune::Mods::default(),
+            };
+            assert!(on_key_capture_event(st, &esc, tx));
+            assert!(!st.profiles.picker_open);
+        });
+    }
+
+    #[test]
+    fn repair_screen_tabs_filters_modals_and_installed_banner_work() {
+        let _i18n_guard = lock_i18n();
+        let mut s = State::new_for_test();
+        s.screen = Screen::Repair;
+        s.repair.seed_showcase();
+        s.installed.seed_showcase();
+
+        let mut rt = Runtime::new(
+            s,
+            shell::view,
+            (1320.0, 900.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("repair-mod-haze-crimson").is_some());
+        assert!(rt.find("repair-mod-complock-hud").is_some());
+
+        let (fx, fy) = rt.find("filter-fixable").expect("fixable filter pill");
+        rt.pointer_move(fx, fy);
+        rt.pointer_down(fx, fy);
+        rt.pointer_up(fx, fy);
+        rt.frame(0.0);
+        assert!(rt.find("repair-mod-haze-crimson").is_some());
+        assert!(rt.find("repair-mod-complock-hud").is_none());
+
+        rt.update(|st, _| st.repair.tab = repair::RepairTab::Conflicts);
+        rt.frame(0.0);
+        assert!(rt.find("repair-conflicts-scroll").is_some());
+
+        rt.update(|st, _| st.repair.tab = repair::RepairTab::HealthAndBackups);
+        rt.frame(0.0);
+        assert!(rt.find("repair-health-scroll").is_some());
+        assert!(
+            rt.find("backup-addons-backup-repair-20261203T175500Z")
+                .is_some()
+        );
+
+        rt.update(|st, _| {
+            st.repair.confirm = Some(repair::ConfirmAction::QuarantineBroken);
+        });
+        rt.frame(0.0);
+        assert!(rt.find("repair-confirm-modal").is_some());
+
+        rt.update(|st, tx| {
+            let esc = rune::KeyEvent {
+                key: Key::Escape,
+                mods: rune::Mods::default(),
+            };
+            assert!(on_key_capture_event(st, &esc, tx));
+            assert!(st.repair.confirm.is_none());
+            st.screen = Screen::Installed;
+        });
+        rt.frame(0.0);
+        assert!(rt.find("inst-repair-avail").is_some());
     }
 }

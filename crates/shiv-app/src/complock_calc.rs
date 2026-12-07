@@ -214,6 +214,7 @@ pub fn format_signed_pct(frac: f64) -> String {
 pub fn resolve_manifest(
     pack: &PackLoad,
     hud_choice: usize,
+    hud_enhanced: bool,
     fov_value: &str,
     enabled: &BTreeSet<String>,
     option_choices: &BTreeMap<String, String>,
@@ -239,7 +240,13 @@ pub fn resolve_manifest(
     }
 
     if let Some(hud) = pack.hud()
-        && let Some(pak) = hud.pak_for_flags(hud_choice, &extra_flags)
+        && let Some(pak) = hud_enhanced
+            .then(|| {
+                pack.enhanced_hud()
+                    .and_then(|enh| enh.pak_for_flags(hud, hud_choice, &extra_flags))
+            })
+            .flatten()
+            .or_else(|| hud.pak_for_flags(hud_choice, &extra_flags))
     {
         let bytes = pak.download_size();
         total_bytes += bytes;
@@ -322,7 +329,7 @@ mod tests {
         assert!(avg.is_finite() && avg > 0.0);
         assert!(low.is_finite() && low > 0.0);
 
-        let manifest = resolve_manifest(&pack, 0, "2.25", &enabled, &BTreeMap::new());
+        let manifest = resolve_manifest(&pack, 0, false, "2.25", &enabled, &BTreeMap::new());
         assert!(manifest.convar_count > pack.entries().len());
     }
 
@@ -353,12 +360,13 @@ mod tests {
         );
         let pack = complock::load_pack(|_| Ok(html.clone()), None);
         assert_eq!(pack.origin(), complock::PackOrigin::Live);
-        let without_opt = resolve_manifest(&pack, 0, "0", &BTreeSet::new(), &BTreeMap::new());
+        let without_opt =
+            resolve_manifest(&pack, 0, false, "0", &BTreeSet::new(), &BTreeMap::new());
         assert_eq!(without_opt.paks[0].title, "HUD A");
         assert_eq!(without_opt.total_bytes, 50);
 
         let enabled = BTreeSet::from(["opt1".to_owned()]);
-        let with_opt = resolve_manifest(&pack, 0, "0", &enabled, &BTreeMap::new());
+        let with_opt = resolve_manifest(&pack, 0, false, "0", &enabled, &BTreeMap::new());
         assert_eq!(with_opt.paks[0].title, "HUD A+Opt");
         assert_eq!(with_opt.total_bytes, 120);
     }

@@ -251,11 +251,38 @@ pub(crate) static PLAY_VANILLA: Icon = Icon {
 };
 
 /// Checkmark icon.
-#[allow(dead_code)]
 pub(crate) static CHECK: Icon = Icon {
     name: "shiv-check",
     view: 16.0,
     body: r#"<path d="M3 8.5L6.25 11.75L13 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Pencil edit icon.
+pub(crate) static EDIT: Icon = Icon {
+    name: "shiv-edit",
+    view: 16.0,
+    body: r#"<path d="M11.2 2.8a1.3 1.3 0 0 1 1.84 1.84L6.2 11.5L3.25 12.25L4 9.3Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Share nodes icon.
+pub(crate) static SHARE: Icon = Icon {
+    name: "shiv-share",
+    view: 16.0,
+    body: r#"<circle cx="11.75" cy="3.75" r="1.75" stroke="currentColor" stroke-width="1.3" fill="none"/><circle cx="4.25" cy="8" r="1.75" stroke="currentColor" stroke-width="1.3" fill="none"/><circle cx="11.75" cy="12.25" r="1.75" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M5.75 7.15L10.25 4.6M5.75 8.85L10.25 11.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+};
+
+/// Import tray icon.
+pub(crate) static IMPORT: Icon = Icon {
+    name: "shiv-import",
+    view: 16.0,
+    body: r#"<path d="M8 2.25V9.75M5.25 7L8 9.75L10.75 7M3 10.75V12.5A1 1 0 0 0 4 13.5H12A1 1 0 0 0 13 12.5V10.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Downward chevron for dropdowns and expandable rows.
+pub(crate) static CHEVRON_DOWN: Icon = Icon {
+    name: "shiv-chevron-down",
+    view: 16.0,
+    body: r#"<path d="M4 6.25L8 10.25L12 6.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
 /// Clipboard copy icon.

@@ -27,6 +27,9 @@ pub const ASSET_ORIGINS: &[&str] = &[
 /// The origin CompLock's live pack page is fetched from.
 pub const COMPLOCK_SITE_ORIGIN: &str = "https://deadlockconfig.com";
 
+/// The origin CompLock's enhanced mirror worker is fetched from.
+pub const COMPLOCK_MIRROR_ORIGIN: &str = "https://complock-mirror.luxus-1e2.workers.dev";
+
 /// A release answer with its asset list stays far under this.
 const RELEASE_JSON_LIMIT: u64 = 2 * 1024 * 1024;
 
@@ -168,6 +171,20 @@ pub fn release_asset_text(url: &str, user_agent: &str, limit: u64) -> Result<Str
 /// not valid UTF-8.
 pub fn complock_page_text(url: &str, user_agent: &str, limit: u64) -> Result<String, ApiError> {
     pinned_text(url, &[COMPLOCK_SITE_ORIGIN.to_owned()], user_agent, limit)
+}
+
+/// Download CompLock mirror JSON metadata (`enhanced.json`), pinned to
+/// [`COMPLOCK_MIRROR_ORIGIN`] on every hop and capped at `limit` bytes.
+///
+/// # Errors
+///
+/// [`ApiError::Http`] for a non-2xx answer; [`ApiError::Network`] for a
+/// transport failure or a body exceeding `limit`;
+/// [`ApiError::RedirectRefused`] when `url` or any redirect target sits
+/// outside [`COMPLOCK_MIRROR_ORIGIN`]; [`ApiError::Parse`] when the body is
+/// not valid UTF-8.
+pub fn complock_mirror_text(url: &str, user_agent: &str, limit: u64) -> Result<String, ApiError> {
+    pinned_text(url, &[COMPLOCK_MIRROR_ORIGIN.to_owned()], user_agent, limit)
 }
 
 /// The digest of [`asset_digest`]'s answer: the first token of a
@@ -354,6 +371,23 @@ mod tests {
         assert!(
             matches!(userinfo_err, ApiError::RedirectRefused(_)),
             "{userinfo_err:?}"
+        );
+
+        let mirror_http_err = complock_mirror_text(
+            "http://complock-mirror.luxus-1e2.workers.dev/enhanced.json",
+            "shiv",
+            1024,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(mirror_http_err, ApiError::RedirectRefused(_)),
+            "{mirror_http_err:?}"
+        );
+        let mirror_evil_err =
+            complock_mirror_text("https://evil.example/enhanced.json", "shiv", 1024).unwrap_err();
+        assert!(
+            matches!(mirror_evil_err, ApiError::RedirectRefused(_)),
+            "{mirror_evil_err:?}"
         );
 
         let server = tiny_http::Server::http("127.0.0.1:0").expect("stub");

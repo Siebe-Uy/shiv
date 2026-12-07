@@ -14,7 +14,7 @@ use shiv_core::health::{self, Finding, FindingKind};
 use shiv_core::launch::launch_cancellable;
 use shiv_core::mount::fix_addons_mount;
 use shiv_core::vanilla;
-use shiv_repair::{OverlayState, overlay_state};
+use shiv_repair::{OverlayState, RepairStatus, apply_with, game_build, overlay_state, scan};
 
 use crate::i18n;
 use crate::icons;
@@ -37,6 +37,8 @@ pub(crate) struct LaunchState {
     pub(crate) status_error: bool,
     pub(crate) findings: Vec<Finding>,
     pub(crate) repair_stale: bool,
+    pub(crate) fixable_mods: usize,
+    pub(crate) auto_fixing: bool,
     pub(crate) dialog_open: bool,
     pub(crate) dialog_pending_launch: bool,
     pub(crate) fixing_mount: bool,
@@ -57,6 +59,8 @@ impl LaunchState {
             status_error: false,
             findings: Vec::new(),
             repair_stale: false,
+            fixable_mods: 0,
+            auto_fixing: false,
             dialog_open: false,
             dialog_pending_launch: false,
             fixing_mount: false,
@@ -68,7 +72,7 @@ impl LaunchState {
     }
 
     pub(crate) fn problem_count(&self) -> usize {
-        self.findings.len() + usize::from(self.repair_stale)
+        self.findings.len() + usize::from(self.repair_stale) + usize::from(self.fixable_mods > 0)
     }
 
     pub(crate) fn has_missing_mount(&self) -> bool {
@@ -97,7 +101,9 @@ impl Drop for LaunchState {
 pub(crate) struct Hooks<S: 'static> {
     pub(crate) write: fn(&mut S) -> &mut LaunchState,
     pub(crate) handle_of: fn(&S) -> Option<AppHandle<S>>,
+    pub(crate) auto_fix_enabled: fn(&S) -> bool,
     pub(crate) open_repair: fn(&mut S),
+    pub(crate) on_repair_finished: fn(&mut S),
     pub(crate) on_game_toggled: fn(&mut S),
 }
 
@@ -168,8 +174,17 @@ pub(crate) fn check_health<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) 
 
 pub(crate) fn request_launch<S: 'static>(s: &mut S, vanilla_mode: bool, hooks: Hooks<S>) {
     let write = hooks.write;
+    let auto_fix = (hooks.auto_fix_enabled)(s);
     let st = write(s);
-    if st.busy || st.running {
+    if st.busy || st.running || st.auto_fixing {
+        return;
+    }
+    if !vanilla_mode
+        && st.findings.is_empty()
+        && (st.repair_stale || st.fixable_mods > 0)
+        && auto_fix
+    {
+        repair_and_launch(s, hooks);
         return;
     }
     if !vanilla_mode && st.problem_count() > 0 {
@@ -178,6 +193,67 @@ pub(crate) fn request_launch<S: 'static>(s: &mut S, vanilla_mode: bool, hooks: H
         return;
     }
     start_launch_now(s, vanilla_mode, hooks);
+}
+
+pub(crate) fn repair_and_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).auto_fixing || write(s).busy || write(s).running {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let on_repair_finished = hooks.on_repair_finished;
+    let st = write(s);
+    st.dialog_open = false;
+    st.auto_fixing = true;
+    st.status_error = false;
+    st.status_text = Some(i18n::launch_status_auto_repairing().into());
+
+    spawn_worker(
+        "shiv-rune-repair-launch",
+        || -> Result<(), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let build = game_build(&paths).unwrap_or(0);
+            let rep = scan(&paths, build).map_err(|e| e.to_string())?;
+            let ids: Vec<String> = rep
+                .mods
+                .into_iter()
+                .filter(|m| {
+                    m.enabled
+                        && ((m.is_repairable() && !m.has_crash_risk())
+                            || m.status == RepairStatus::Fixed)
+                })
+                .map(|m| m.mod_id)
+                .collect();
+            if !ids.is_empty() || rep.overlay_state == OverlayState::Stale {
+                let root = paths.root.clone();
+                apply_with(&paths, &ids, move || running_at(&root)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let l = write(app);
+                l.auto_fixing = false;
+                on_repair_finished(app);
+                match res {
+                    Ok(Ok(())) => {
+                        let l = write(app);
+                        l.repair_stale = false;
+                        l.fixable_mods = 0;
+                        start_launch_now(app, false, hooks);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        let l = write(app);
+                        l.status_error = true;
+                        l.status_text = Some(err);
+                        l.dialog_open = true;
+                    }
+                }
+            });
+        },
+    );
 }
 
 pub(crate) fn open_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
@@ -722,6 +798,24 @@ fn dialog_problems_list<S: 'static>(
             kit,
         ));
     }
+    if state.fixable_mods > 0 && !state.repair_stale {
+        list = list.child(ui_kit::banner(
+            "launch-fixable-mods",
+            ui_kit::Tone::Info,
+            i18n::launch_fixable_title(state.fixable_mods),
+            None,
+            Some((
+                i18n::open_repair_label(),
+                Box::new(move |s: &mut S| {
+                    write(s).dialog_open = false;
+                    open_repair(s);
+                }),
+            )),
+            None,
+            p,
+            kit,
+        ));
+    }
     for (i, finding) in state.findings.iter().enumerate() {
         list = list.child(
             col()
@@ -791,6 +885,16 @@ pub(crate) fn dialog_view<S: 'static>(
             fix_btn = fix_btn.state(rune_kit::State::Disabled);
         }
         actions.push(el().key("launch-dlg-fix").child(fix_btn.build(kit)));
+    }
+    if state.repair_stale || state.fixable_mods > 0 {
+        let mut r_btn = Button::new(i18n::launch_repair_and_launch())
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| repair_and_launch(s, hooks));
+        if state.auto_fixing {
+            r_btn = r_btn.state(rune_kit::State::Disabled);
+        }
+        actions.push(el().key("launch-dlg-repair").child(r_btn.build(kit)));
     }
     let primary_label = if state.problem_count() > 0 {
         i18n::launch_anyway()

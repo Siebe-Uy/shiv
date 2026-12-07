@@ -6,6 +6,7 @@
     allow(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)
 )]
 
+pub mod builder_bridge;
 pub mod cli;
 pub mod complock_calc;
 pub mod describe;

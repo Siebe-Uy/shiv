@@ -5,11 +5,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ureq::Agent;
 
-use crate::dto::{DownloadFile, DownloadsResponse, ModDto, parse_catalog_reader};
+use crate::dto::{
+    DownloadFile, DownloadsResponse, ModDto, ShareProfileRequest, ShareProfileResponse,
+    SharedProfile, SharedProfileMod, SharedProfilePayload, parse_catalog_reader,
+};
 use crate::error::ApiError;
-use crate::http::{encode_segment, get_with_redirects, shared_api_agent, shared_download_agent};
+use crate::http::{
+    encode_segment, get_with_redirects, post_json_with_redirects, shared_api_agent,
+    shared_download_agent,
+};
 
 const JSON_LIMIT: u64 = 64 * 1024 * 1024;
+const PROFILE_JSON_LIMIT: u64 = 2 * 1024 * 1024;
+const MAX_SHARED_MODS: usize = 500;
 const MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Blocking HTTP client for the Deadlock Mods API and artifact downloads.
@@ -119,6 +127,115 @@ impl Client {
     pub fn downloads(&self, id: &str) -> Result<Vec<DownloadFile>, ApiError> {
         let url = format!("{}/v2/mods/{}/downloads", self.base, encode_segment(id));
         Ok(self.get_json::<DownloadsResponse>(&url)?.downloads)
+    }
+
+    /// Fetch a DMM shared profile (`GET /v2/profiles/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Parse`] if `id` is empty/malformed, the payload
+    /// exceeds bounds, or the schema version is unsupported; [`ApiError::Http`]
+    /// or [`ApiError::Network`] on server/transport failures.
+    pub fn get_profile(&self, id: &str) -> Result<SharedProfile, ApiError> {
+        let trimmed = id.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 128
+            || trimmed.chars().any(char::is_control)
+            || trimmed.contains(['/', '\\', '?'])
+        {
+            return Err(ApiError::Parse("invalid shared profile code".into()));
+        }
+        let url = format!("{}/v2/profiles/{}", self.base, encode_segment(trimmed));
+        let mut resp = get_with_redirects(&self.api, &url, &[], None)?;
+        if resp
+            .body()
+            .content_length()
+            .is_some_and(|n| n > PROFILE_JSON_LIMIT)
+        {
+            return Err(ApiError::Network(format!(
+                "profile response exceeds {PROFILE_JSON_LIMIT} byte limit"
+            )));
+        }
+        let reader = LimitedReader {
+            inner: resp.body_mut().as_reader(),
+            remaining: PROFILE_JSON_LIMIT,
+        };
+        let profile: SharedProfile =
+            serde_json::from_reader(BufReader::new(reader)).map_err(|e| {
+                if e.is_io() {
+                    ApiError::Network(e.to_string())
+                } else {
+                    ApiError::Parse(e.to_string())
+                }
+            })?;
+        if !matches!(profile.version.as_str(), "1" | "2" | "3") {
+            return Err(ApiError::Parse(format!(
+                "unsupported profile version {}",
+                profile.version
+            )));
+        }
+        if profile.payload.mods.len() > MAX_SHARED_MODS {
+            return Err(ApiError::Parse(format!(
+                "shared profile exceeds {MAX_SHARED_MODS} mod limit"
+            )));
+        }
+        Ok(profile)
+    }
+
+    /// Upload a v3 profile snapshot to DMM's public sharing endpoint (`POST /v2/profiles`)
+    /// and return its share ID. Uses a constant non-identifying `hardwareId` (`"shiv"`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Parse`] if inputs fail validation or JSON fails,
+    /// [`ApiError::Http`] or [`ApiError::Network`] if the request fails or the
+    /// API reports `status: "error"`.
+    pub fn share_profile(
+        &self,
+        name: &str,
+        mods: Vec<SharedProfileMod>,
+        load_order: Vec<String>,
+    ) -> Result<String, ApiError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || mods.is_empty() || mods.len() > MAX_SHARED_MODS {
+            return Err(ApiError::Parse(
+                "profile must have a non-empty name and at least one catalog mod".into(),
+            ));
+        }
+        let req_body = ShareProfileRequest {
+            hardware_id: "shiv".to_owned(),
+            name: trimmed.to_owned(),
+            version: "3".to_owned(),
+            profile: SharedProfile {
+                version: "3".to_owned(),
+                payload: SharedProfilePayload { mods, load_order },
+            },
+        };
+        let bytes = serde_json::to_vec(&req_body).map_err(|e| ApiError::Parse(e.to_string()))?;
+        let url = format!("{}/v2/profiles", self.base);
+        let mut resp = post_json_with_redirects(&self.api, &url, &bytes)?;
+        let reader = LimitedReader {
+            inner: resp.body_mut().as_reader(),
+            remaining: PROFILE_JSON_LIMIT,
+        };
+        let answer: ShareProfileResponse = serde_json::from_reader(BufReader::new(reader))
+            .map_err(|e| {
+                if e.is_io() {
+                    ApiError::Network(e.to_string())
+                } else {
+                    ApiError::Parse(e.to_string())
+                }
+            })?;
+        if answer.status == "success"
+            && let Some(id) = answer.id.filter(|s| !s.trim().is_empty())
+        {
+            return Ok(id);
+        }
+        Err(ApiError::Network(
+            answer
+                .error
+                .unwrap_or_else(|| "profile sharing failed".to_owned()),
+        ))
     }
 
     /// `Ok(None)` when the server answers 304 for `etag`; otherwise the new

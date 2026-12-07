@@ -5,9 +5,12 @@ use std::sync::atomic::Ordering;
 use rune::tok::{radius, type_};
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar, Switch};
+use shiv_app::builder_bridge::BuilderKind;
 use shiv_app::runtime::release_freed_memory;
+use shiv_core::complock::BuilderPak;
 use shiv_core::drift::Drift;
 use shiv_core::sidecar::Move;
+use shiv_repair::RepairStatus;
 
 use super::worker::{
     browse_local_file, confirm_uninstall, move_order, open_restore_modal, process_next_drop,
@@ -119,6 +122,21 @@ pub(crate) fn view<S: 'static>(
             p,
             kit,
         ));
+    } else if state.fixable_count() > 0 {
+        let count = state.fixable_count();
+        page = page.child(ui_kit::banner(
+            "inst-repair-avail",
+            Tone::Info,
+            i18n::installed_repair_available_title(count),
+            None,
+            Some((
+                i18n::open_repair_label(),
+                Box::new(move |s: &mut S| open_repair(s)),
+            )),
+            None,
+            p,
+            kit,
+        ));
     }
     if let Some((tone, msg)) = &state.banner {
         page = page.child(ui_kit::banner(
@@ -203,7 +221,12 @@ fn installed_list_view<S: 'static>(
         .scroll_bar_styled(ui_kit::scrollbar_style(p, kit).row_pitch(INSTALLED_ROW_PITCH))
 }
 
-fn build_title_row(item: &RowItem, p: &Palette) -> El {
+fn build_title_row<S: 'static>(
+    item: &RowItem,
+    health: Option<(RepairStatus, bool)>,
+    p: &Palette,
+    open_repair: fn(&mut S),
+) -> El {
     let source_pill = match item.source_kind {
         SourceKind::CompLock => ui_kit::pill(
             &item.source_label,
@@ -244,7 +267,7 @@ fn build_title_row(item: &RowItem, p: &Palette) -> El {
             p.warn,
         ));
     }
-    match item.drift {
+    title_row = match item.drift {
         Drift::Modified => title_row.child(ui_kit::pill(
             i18n::installed_badge_modified(),
             p.warn_soft,
@@ -264,7 +287,32 @@ fn build_title_row(item: &RowItem, p: &Palette) -> El {
             p.danger,
         )),
         Drift::Pristine | Drift::Untracked => title_row,
+    };
+    if let Some((status, crash_risk)) = health {
+        let (fill, border, fg) = if crash_risk || status == RepairStatus::NeedsUpdate {
+            (p.danger_soft, p.danger.alpha(0.5), p.danger)
+        } else if status == RepairStatus::Fixed {
+            (p.ok_soft, p.ok.alpha(0.45), p.ok)
+        } else if matches!(
+            status,
+            RepairStatus::Fixable | RepairStatus::PartlyFixable | RepairStatus::OriginalFiles
+        ) {
+            (p.accent_soft, p.accent.alpha(0.45), p.accent)
+        } else {
+            (p.pill, p.border, p.text_subtle)
+        };
+        title_row = title_row.child(
+            el().cursor(Cursor::Pointer)
+                .child(ui_kit::pill(
+                    i18n::repair_status_label(status),
+                    fill,
+                    border,
+                    fg,
+                ))
+                .on_press(move |s: &mut S| open_repair(s)),
+        );
     }
+    title_row
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -282,7 +330,12 @@ fn mod_card<S: 'static>(
     let id = item.id.clone();
     let thumb = build_thumb_slot(thumbs, thumb_pixels, state.show_nsfw, item, p);
     let slot_controls = build_slot_controls(state, item, idx, game_running, p, kit, hooks);
-    let title_row = build_title_row(item, p);
+    let title_row = build_title_row(
+        item,
+        state.health_by_id.get(&item.id).copied(),
+        p,
+        hooks.open_repair,
+    );
 
     let open_id = item.id.clone();
     let open_name = item.name.clone();
@@ -449,48 +502,11 @@ fn build_card_actions<S: 'static>(
     let id = item.id.clone();
 
     if let Some(tr) = state.transfers.get(&id) {
-        return col()
-            .w(160.0)
-            .gap(4.0)
-            .child(
-                text(if tr.installing {
-                    i18n::installing_ellipsis().to_owned()
-                } else {
-                    i18n::installed_downloading_pct(tr.pct)
-                })
-                .font(MICRO_MONO)
-                .color(p.accent),
-            )
-            .child(
-                Progress::new((!tr.installing).then_some(f32::from(tr.pct) / 100.0)).build(kit),
-            );
+        return transfer_progress_box(tr, p, kit);
     }
 
     if state.uninstall_confirm.as_deref() == Some(id.as_str()) {
-        let keep_cb = write;
-        let del_id = id.clone();
-        return row()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(i18n::installed_delete_files_confirm())
-                    .font(type_::LABEL)
-                    .color(p.danger),
-            )
-            .child(
-                Button::new(i18n::keep_label())
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut S| keep_cb(s).set_uninstall_confirm(None))
-                    .build(kit),
-            )
-            .child(
-                Button::new(i18n::delete_label())
-                    .variant(ButtonVariant::Danger)
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut S| confirm_uninstall(s, del_id.clone(), hooks))
-                    .build(kit),
-            );
+        return uninstall_confirm_row(&id, p, kit, hooks);
     }
 
     let mut r = row().gap(6.0).center_y();
@@ -508,6 +524,9 @@ fn build_card_actions<S: 'static>(
             ubtn = ubtn.state(rune_kit::State::Disabled);
         }
         r = r.child(ubtn.build(kit));
+    }
+    if let Some(bp) = item.builder_pak {
+        r = r.child(customize_builder_button(bp, kit, hooks));
     }
     if item.can_restore {
         let res_id = id.clone();
@@ -546,6 +565,62 @@ fn build_card_actions<S: 'static>(
             dbtn.build(kit).label(uninstall_lbl).help(uninstall_lbl)
         });
     r
+}
+
+fn transfer_progress_box(tr: &super::ActiveTransferBar, p: &Palette, kit: &Kit) -> El {
+    col()
+        .w(160.0)
+        .gap(4.0)
+        .child(
+            text(if tr.installing {
+                i18n::installing_ellipsis().to_owned()
+            } else {
+                i18n::installed_downloading_pct(tr.pct)
+            })
+            .font(MICRO_MONO)
+            .color(p.accent),
+        )
+        .child(Progress::new((!tr.installing).then_some(f32::from(tr.pct) / 100.0)).build(kit))
+}
+
+fn uninstall_confirm_row<S: 'static>(mod_id: &str, p: &Palette, kit: &Kit, hooks: Hooks<S>) -> El {
+    let keep_cb = hooks.write;
+    let del_id = mod_id.to_owned();
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(i18n::installed_delete_files_confirm())
+                .font(type_::LABEL)
+                .color(p.danger),
+        )
+        .child(
+            Button::new(i18n::keep_label())
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| keep_cb(s).set_uninstall_confirm(None))
+                .build(kit),
+        )
+        .child(
+            Button::new(i18n::delete_label())
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| confirm_uninstall(s, del_id.clone(), hooks))
+                .build(kit),
+        )
+}
+
+fn customize_builder_button<S: 'static>(bp: BuilderPak, kit: &Kit, hooks: Hooks<S>) -> El {
+    let kind = match bp {
+        BuilderPak::HpBars { .. } => BuilderKind::HpBars,
+        BuilderPak::Hitsound => BuilderKind::Hitsound,
+    };
+    let open_builder = hooks.open_builder;
+    Button::new(i18n::installed_customize_builder())
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| open_builder(s, kind))
+        .build(kit)
 }
 
 /// Renders active Installed modals or drag-and-drop overlay over the entire window.
