@@ -36,10 +36,10 @@ When `ripwire` is on `PATH`, prefer it over blind `rg`/whole-file reads to locat
 
 ## Where the work is
 
-Check live open issues instead of a static list (always pass `--repo Siebe-Uy/shiv`):
+Check live open issues instead of a static list (always pass `--repo baxter-society/shiv`):
 
 ```sh
-gh issue list --repo Siebe-Uy/shiv --state open
+gh issue list --repo baxter-society/shiv --state open
 ```
 
 Pick one issue or one coherent concern per PR, with its own proof.
@@ -64,7 +64,7 @@ Full details and bug provenance are in `docs/code-quality.md`.
 - **Serialized persistence:** Coalesce rapid disk writes with `SerialWriter` (`shiv_app::runtime::SerialWriter`) and write atomically via `shiv_core::fs_util::write_atomic` (temp sibling + replace + `0o644` permissions).
 - **UI navigation & state:** Screen routing uses the typed `Screen` enum (`crates/shiv-rune/src/main.rs`), never raw integers. Persist user-entered inputs and `TextEdit` state on `State` structs when switching active views.
 - **External boundaries & serde:** Reject path traversal/symlinks/userinfo/downgrade redirects on untrusted inputs; bound external responses and manifests with explicit byte limits (`take(... + 1)`). Never combine `#[serde(default)]` with `skip_serializing_if` on `bool`.
-- **GitHub CLI:** pass `--repo Siebe-Uy/shiv` to all `gh` commands.
+- **GitHub CLI:** pass `--repo baxter-society/shiv` to all `gh` commands.
 
 ## The non-negotiables
 

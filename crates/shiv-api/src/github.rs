@@ -9,7 +9,7 @@ use crate::error::ApiError;
 use crate::http::{get_with_redirects, shared_api_agent};
 
 /// The repository Shiv's releases are published to.
-pub const UPDATES_REPO: &str = "Siebe-Uy/shiv";
+pub const UPDATES_REPO: &str = "baxter-society/shiv";
 
 /// The origin the release-metadata call is pinned to.
 pub const API_ORIGIN: &str = "https://api.github.com";
@@ -273,9 +273,9 @@ mod tests {
         "body": "Features and fixes:\n- one\n- two",
         "assets": [
             {"name": "Shiv-0.6.1-x86_64.AppImage",
-             "browser_download_url": "https://github.com/Siebe-Uy/shiv/releases/download/v0.6.1/Shiv-0.6.1-x86_64.AppImage"},
+             "browser_download_url": "https://github.com/baxter-society/shiv/releases/download/v0.6.1/Shiv-0.6.1-x86_64.AppImage"},
             {"name": "Shiv-0.6.1-x86_64.AppImage.sha256",
-             "browser_download_url": "https://github.com/Siebe-Uy/shiv/releases/download/v0.6.1/Shiv-0.6.1-x86_64.AppImage.sha256"}
+             "browser_download_url": "https://github.com/baxter-society/shiv/releases/download/v0.6.1/Shiv-0.6.1-x86_64.AppImage.sha256"}
         ]
     }"#;
 
@@ -313,7 +313,7 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             seen,
-            "https://api.github.com/repos/Siebe-Uy/shiv/releases/latest"
+            "https://api.github.com/repos/baxter-society/shiv/releases/latest"
         );
         assert_eq!(release.tag, "v0.6.1");
     }
@@ -436,8 +436,8 @@ mod tests {
     fn asset_origins_allow_exact_github_release_hosts_and_refuse_others() {
         let origins = asset_origins();
         for allowed in [
-            "https://github.com/Siebe-Uy/shiv/releases/download/v0.11.2/Shiv-0.11.2-x64-portable.exe",
-            "https://github.com/Siebe-Uy/shiv/releases/download/v0.11.2/Shiv-0.11.2-x64-portable.exe.sha256",
+            "https://github.com/baxter-society/shiv/releases/download/v0.11.2/Shiv-0.11.2-x64-portable.exe",
+            "https://github.com/baxter-society/shiv/releases/download/v0.11.2/Shiv-0.11.2-x64-portable.exe.sha256",
             "https://objects.githubusercontent.com/github-production-release-asset-2e65be/asset",
             "https://release-assets.githubusercontent.com/github-production-release-asset/1458007301/abc",
         ] {
@@ -447,10 +447,10 @@ mod tests {
             );
         }
         for refused in [
-            "http://github.com/Siebe-Uy/shiv/releases/download/v0.11.2/a.exe",
+            "http://github.com/baxter-society/shiv/releases/download/v0.11.2/a.exe",
             "http://release-assets.githubusercontent.com/a",
             "http://objects.githubusercontent.com/a",
-            "https://raw.githubusercontent.com/Siebe-Uy/shiv/main/a",
+            "https://raw.githubusercontent.com/baxter-society/shiv/main/a",
             "https://evil-release-assets.githubusercontent.com/a",
             "https://release-assets.githubusercontent.com.evil.example/a",
             "https://release-assets.githubusercontent.com@evil.example/a",

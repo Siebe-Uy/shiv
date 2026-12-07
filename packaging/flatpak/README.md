@@ -13,7 +13,7 @@ Flathub builds from a tagged source, not a local directory, so the submitted man
 2. Copy into the branch: the manifest, `.desktop`, `.metainfo.xml`, and a `cargo-sources.json`
    generated with `flatpak-cargo-generator.py Cargo.lock -o cargo-sources.json`.
 3. In the copied manifest, replace the `type: dir` source with
-   `type: git`, `url: https://github.com/Siebe-Uy/shiv.git`, `tag: v<version>`, `commit: <sha>`,
+   `type: git`, `url: https://github.com/baxter-society/shiv.git`, `tag: v<version>`, `commit: <sha>`,
    and change the `install` paths that start with `packaging/flatpak/` to the file names in the
    Flathub repo root.
 4. Add a `<screenshots>` section to the metainfo (Flathub requires at least one) and the new

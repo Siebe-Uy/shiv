@@ -13,9 +13,9 @@
     <p>Browse the Deadlock Mods catalog, install and order mods, manage profiles and launch the game through Steam.</p>
   </description>
   <launchable type="desktop-id">io.github.Siebe_Uy.shiv.desktop</launchable>
-  <url type="homepage">https://github.com/Siebe-Uy/shiv</url>
-  <url type="bugtracker">https://github.com/Siebe-Uy/shiv/issues</url>
-  <url type="vcs-browser">https://github.com/Siebe-Uy/shiv</url>
+  <url type="homepage">https://github.com/baxter-society/shiv</url>
+  <url type="bugtracker">https://github.com/baxter-society/shiv/issues</url>
+  <url type="vcs-browser">https://github.com/baxter-society/shiv</url>
   <categories>
     <category>Game</category>
     <category>Utility</category>

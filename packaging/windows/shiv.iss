@@ -9,10 +9,10 @@
 AppId={{6F2B1D4A-3C57-4E0B-9A18-5D7C2E91B3F4}
 AppName=Shiv
 AppVersion={#AppVersion}
-AppPublisher=Siebe-Uy
-AppPublisherURL=https://github.com/Siebe-Uy/shiv
-AppSupportURL=https://github.com/Siebe-Uy/shiv/issues
-AppUpdatesURL=https://github.com/Siebe-Uy/shiv/releases
+AppPublisher=baxter-society
+AppPublisherURL=https://github.com/baxter-society/shiv
+AppSupportURL=https://github.com/baxter-society/shiv/issues
+AppUpdatesURL=https://github.com/baxter-society/shiv/releases
 DefaultDirName={autopf}\Shiv
 DefaultGroupName=Shiv
 ; Per-user by default (no admin prompt); the dialog offers an all-users install.

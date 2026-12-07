@@ -32,6 +32,6 @@ Shiv contains no telemetry, analytics, or crash reporting. Network requests are 
 
 ## Verification
 
-1. Download Windows releases only from the [official GitHub Releases page](https://github.com/Siebe-Uy/shiv/releases).
+1. Download Windows releases only from the [official GitHub Releases page](https://github.com/baxter-society/shiv/releases).
 2. Verify the published `.sha256` checksum alongside each release artifact.
 3. Once code signing is active, verify that the Authenticode digital signature lists **SignPath Foundation** as the verified publisher.

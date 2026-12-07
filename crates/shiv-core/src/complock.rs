@@ -115,11 +115,11 @@ pub const ARTIFACT_RELEASE_TAG: &str = "complock-data";
 
 /// Published artifact metadata (`meta.json`) on GitHub Releases.
 pub const ARTIFACT_META_URL: &str =
-    "https://github.com/Siebe-Uy/shiv/releases/download/complock-data/meta.json";
+    "https://github.com/baxter-society/shiv/releases/download/complock-data/meta.json";
 
 /// Published pack data (`pack-data.json`) on GitHub Releases.
 pub const ARTIFACT_PACK_URL: &str =
-    "https://github.com/Siebe-Uy/shiv/releases/download/complock-data/pack-data.json";
+    "https://github.com/baxter-society/shiv/releases/download/complock-data/pack-data.json";
 
 /// Hard byte cap on `meta.json` before parsing.
 pub const MAX_META_BYTES: usize = 16 * 1024;

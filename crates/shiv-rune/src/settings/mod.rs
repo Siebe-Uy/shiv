@@ -27,9 +27,9 @@ pub(super) const PAGE_TITLE: TextStyle = TextStyle::new(22.0, 700.0);
 pub(super) const CARD_TITLE: TextStyle = TextStyle::new(14.5, 650.0);
 pub(super) const MICRO_MONO: TextStyle = TextStyle::new(10.5, 600.0).mono();
 pub(super) const SOURCES_GUIDE_URL: &str =
-    "https://github.com/Siebe-Uy/shiv/blob/main/docs/mod-sources.md";
+    "https://github.com/baxter-society/shiv/blob/main/docs/mod-sources.md";
 pub(super) const SOURCES_DOCS_URL: &str =
-    "https://github.com/Siebe-Uy/shiv/blob/main/docs/dmm-source-v1.md";
+    "https://github.com/baxter-society/shiv/blob/main/docs/dmm-source-v1.md";
 
 /// Optional shell/navigation sections that can be hidden in Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

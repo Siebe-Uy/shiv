@@ -22,7 +22,7 @@ fn embed_windows_resources() {
     res.set_icon("../../packaging/windows/shiv.ico")
         .set("ProductName", "Shiv")
         .set("FileDescription", "Shiv — Deadlock mod manager")
-        .set("CompanyName", "Siebe-Uy")
+        .set("CompanyName", "baxter-society")
         .set("OriginalFilename", "shiv.exe")
         .set("InternalName", "shiv")
         .set(

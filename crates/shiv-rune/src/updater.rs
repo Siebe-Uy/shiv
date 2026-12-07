@@ -21,7 +21,7 @@ use crate::i18n;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("shiv/", env!("CARGO_PKG_VERSION"));
-pub(crate) const RELEASES_URL: &str = "https://github.com/Siebe-Uy/shiv/releases/latest";
+pub(crate) const RELEASES_URL: &str = "https://github.com/baxter-society/shiv/releases/latest";
 const DOWNLOADS_BASE: &str = "https://github.com";
 
 /// Live release-check & self-update status shared between Sidebar/TopBar and Settings.

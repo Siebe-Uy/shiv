@@ -110,13 +110,13 @@ Inside the sandbox Shiv cannot see whether Deadlock is already running.
 ### Nix
 
 ```sh
-nix run github:Siebe-Uy/shiv
+nix run github:baxter-society/shiv
 ```
 
 In a flake config, add the input once:
 
 ```nix
-inputs.shiv.url = "github:Siebe-Uy/shiv";
+inputs.shiv.url = "github:baxter-society/shiv";
 ```
 
 ### Arch Linux (AUR)
@@ -129,7 +129,7 @@ Shiv finds your Deadlock install through the Steam library on its own.
 ## For developers
 
 ```sh
-git clone https://github.com/Siebe-Uy/shiv.git
+git clone https://github.com/baxter-society/shiv.git
 cd shiv
 nix develop                # pinned toolchain + Wayland/fontconfig/Vulkan libs
 cargo run --release -p shiv-rune

@@ -3,7 +3,7 @@ name = "shiv-core"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0"
-repository = "https://github.com/Siebe-Uy/shiv"
+repository = "https://github.com/baxter-society/shiv"
 
 [lib]
 name = "shiv_core"

@@ -188,7 +188,7 @@
 
           meta = with pkgs.lib; {
             description = "A small, native mod manager for Deadlock";
-            homepage = "https://github.com/Siebe-Uy/shiv";
+            homepage = "https://github.com/baxter-society/shiv";
             license = licenses.gpl3Only;
             mainProgram = "shiv";
             platforms = platforms.linux;

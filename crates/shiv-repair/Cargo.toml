@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Mod health checks and the repair engine, ported from Deadlock Mod Manager"
 license = "GPL-3.0"
-repository = "https://github.com/Siebe-Uy/shiv"
+repository = "https://github.com/baxter-society/shiv"
 
 [lib]
 name = "shiv_repair"
