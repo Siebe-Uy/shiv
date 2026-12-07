@@ -90,6 +90,11 @@ pub struct Sidecar {
     /// written before the flag existed. Not written when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unverified: Option<bool>,
+    /// Download archive filenames installed for this mod, in install order.
+    /// Absent in sidecars written before this field existed and for local or
+    /// adopted mods; not written when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
 }
 
 /// One installed VPK as it lay on disk: the bytes of the dir VPK and its
@@ -401,6 +406,7 @@ pub fn adopt(
         source: None,
         stamps: None,
         unverified: None,
+        files: None,
     };
     write(addons, &sidecar)?;
     Ok(sidecar)
@@ -419,6 +425,43 @@ pub fn mark_unverified(addons: &Path, mod_id: &str) -> Result<(), SidecarError> 
         return Ok(());
     }
     sidecar.unverified = Some(true);
+    write(addons, &sidecar)
+}
+
+/// Record the downloaded archive file names installed for `mod_id`.
+///
+/// When `append` is `true`, new non-empty names are appended in order without
+/// duplicating existing entries; when `false`, the recorded list is replaced.
+///
+/// # Errors
+///
+/// The read and write errors of [`read`] and [`write`].
+pub fn record_files(
+    addons: &Path,
+    mod_id: &str,
+    files: &[String],
+    append: bool,
+) -> Result<(), SidecarError> {
+    let Some(mut sidecar) = read(addons, mod_id)? else {
+        return Ok(());
+    };
+    let mut merged = if append {
+        sidecar.files.clone().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for name in files {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || merged.iter().any(|existing| existing == trimmed) {
+            continue;
+        }
+        merged.push(trimmed.to_owned());
+    }
+    let next = (!merged.is_empty()).then_some(merged);
+    if sidecar.files == next {
+        return Ok(());
+    }
+    sidecar.files = next;
     write(addons, &sidecar)
 }
 
@@ -786,6 +829,8 @@ struct SidecarRef<'a> {
     stamps: &'a Option<Vec<Stamp>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unverified: &'a Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: &'a Option<Vec<String>>,
 }
 
 fn write_with_vpks_buf(
@@ -814,6 +859,7 @@ fn write_with_vpks_buf(
         source: &s.source,
         stamps: &s.stamps,
         unverified: &s.unverified,
+        files: &s.files,
     };
     serde_json::to_writer_pretty(&mut *json_buf, &view).map_err(|source| SidecarError::Parse {
         path: dir.to_path_buf(),

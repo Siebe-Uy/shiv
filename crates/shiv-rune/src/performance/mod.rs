@@ -487,6 +487,7 @@ mod tests {
                 source: None,
                 stamps: None,
                 unverified: None,
+                files: None,
             }),
             vpks: Vec::new(),
         };

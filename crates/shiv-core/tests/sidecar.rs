@@ -17,6 +17,7 @@ fn sc(id: &str, vpks: &[&str]) -> Sidecar {
         source: None,
         stamps: None,
         unverified: None,
+        files: None,
     }
 }
 

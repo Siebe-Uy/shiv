@@ -2394,6 +2394,7 @@ pub fn adopt_reused(
             source: None,
             stamps: None,
             unverified: None,
+            files: None,
         },
     )
 }
@@ -3702,6 +3703,7 @@ mod tests {
                 source: None,
                 stamps: None,
                 unverified: None,
+                files: None,
             },
         )
         .expect("write sidecar");
@@ -3754,6 +3756,7 @@ mod tests {
                 source: None,
                 stamps: None,
                 unverified: None,
+                files: None,
             },
         )
         .expect("sidecar");
