@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.17.0" date="2026-12-07">
+      <description>
+        <p>add mirror builder bridge, enhanced HUD++ support, and modularize profiles/repair UI</p>
+      </description>
+    </release>
     <release version="0.16.0" date="2026-12-03">
       <description>
         <p>Fetch live CompLock pack data directly from deadlockconfig.com with 5-minute event-driven auto-refresh, v3 multi-flag/multi-pak parity, on-disk CRC32 and gameinfo.gi drift detection, and Installed CompLock update routing.</p>
