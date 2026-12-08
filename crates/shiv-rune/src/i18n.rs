@@ -2983,3 +2983,51 @@ pub(crate) fn repair_diag_baseline(path: &str, status: &str) -> String {
         &[("path", &path), ("status", &status)],
     )
 }
+
+pub(crate) fn updates_toast_whats_new() -> &'static str {
+    tr(k!("updates.toast.whats_new"))
+}
+
+pub(crate) fn updates_toast_open_updates() -> &'static str {
+    tr(k!("updates.toast.open_updates"))
+}
+
+pub(crate) fn updates_toast_dismiss() -> &'static str {
+    tr(k!("updates.toast.dismiss"))
+}
+
+pub(crate) fn updates_toast_nix(ver: &str) -> String {
+    fmt(k!("updates.toast.nix"), &[("ver", &ver)])
+}
+
+pub(crate) fn updates_toast_flatpak(ver: &str) -> String {
+    fmt(k!("updates.toast.flatpak"), &[("ver", &ver)])
+}
+
+pub(crate) fn updates_toast_distro(ver: &str) -> String {
+    fmt(k!("updates.toast.distro"), &[("ver", &ver)])
+}
+
+pub(crate) fn updates_toast_self_update(ver: &str) -> String {
+    fmt(k!("updates.toast.self_update"), &[("ver", &ver)])
+}
+
+pub(crate) fn updates_toast_standalone(ver: &str) -> String {
+    fmt(k!("updates.toast.standalone"), &[("ver", &ver)])
+}
+
+pub(crate) fn updates_toast_dev(ver: &str) -> String {
+    fmt(k!("updates.toast.dev"), &[("ver", &ver)])
+}
+
+pub(crate) fn updater_managed_nix() -> &'static str {
+    tr(k!("updater.managed_nix"))
+}
+
+pub(crate) fn updater_managed_flatpak() -> &'static str {
+    tr(k!("updater.managed_flatpak"))
+}
+
+pub(crate) fn updater_managed_distro() -> &'static str {
+    tr(k!("updater.managed_distro"))
+}

@@ -875,5 +875,17 @@
   "complock.builder_installed": "{{name}} установлено из конструктора.",
   "complock.builder_updated": "{{name}} обновлено из конструктора.",
   "complock.builder_open_failed": "Не удалось открыть конструктор: {{err}}",
-  "installed.customize_builder": "Настроить"
+  "installed.customize_builder": "Настроить",
+  "updates.toast.whats_new": "Что нового",
+  "updates.toast.open_updates": "Обновления…",
+  "updates.toast.dismiss": "Скрыть для этой версии",
+  "updates.toast.nix": "Доступна версия Shiv {{ver}}. Выполните `nix flake update shiv` (или `nix profile upgrade shiv`).",
+  "updates.toast.flatpak": "Доступна версия Shiv {{ver}}. Выполните `flatpak update`.",
+  "updates.toast.distro": "Доступна версия Shiv {{ver}}. Обновите через менеджер пакетов.",
+  "updates.toast.self_update": "Доступна версия Shiv {{ver}}. Откройте Настройки → Обновления для установки.",
+  "updates.toast.standalone": "Версия Shiv {{ver}} доступна на GitHub Releases.",
+  "updates.toast.dev": "Доступна версия Shiv {{ver}}. Загрузите последний релиз и пересоберите через cargo.",
+  "updater.managed_nix": "Установки Nix обновляются через `nix flake update shiv` (или `nix profile upgrade shiv`).",
+  "updater.managed_flatpak": "Установки Flatpak обновляются через `flatpak update`.",
+  "updater.managed_distro": "Пакет дистрибутива обновляется через менеджер пакетов."
 }

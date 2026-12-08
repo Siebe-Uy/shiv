@@ -3,6 +3,7 @@
 use shiv_api::ModDto;
 use shiv_app::source_filter::SourceKey;
 use shiv_app::thumbs::{DISPLAY_H, DISPLAY_W};
+use shiv_app::update_target::{ManagedChannel, Target};
 use shiv_core::registry::AddedSource;
 use shiv_core::settings::{AppSettings, NavLayout};
 
@@ -46,6 +47,7 @@ pub(crate) fn scene_table() -> &'static [SceneEntry] {
         ("browse-registries", load_browse_registries),
         ("sidebar-collapsed", load_sidebar_collapsed),
         ("topbar", load_topbar),
+        ("update-toast", load_update_toast_scene),
     ]
 }
 
@@ -250,6 +252,12 @@ pub(crate) fn load_sidebar_collapsed(s: &mut State) {
 pub(crate) fn load_topbar(s: &mut State) {
     load_browse_dark(s);
     s.app_settings.nav_layout = NavLayout::TopBar;
+}
+
+pub(crate) fn load_update_toast_scene(s: &mut State) {
+    load_browse_dark(s);
+    s.updater
+        .seed_available_for_scene(Target::Managed(ManagedChannel::Nix), "v0.19.0");
 }
 
 pub(crate) fn load_complock_de(s: &mut State) {

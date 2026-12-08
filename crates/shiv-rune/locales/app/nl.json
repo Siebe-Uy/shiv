@@ -785,5 +785,17 @@
   "complock.builder_installed": "{{name}} geïnstalleerd vanuit de builder.",
   "complock.builder_updated": "{{name}} bijgewerkt vanuit de builder.",
   "complock.builder_open_failed": "Kan builder niet openen: {{err}}",
-  "installed.customize_builder": "Aanpassen"
+  "installed.customize_builder": "Aanpassen",
+  "updates.toast.whats_new": "Wat is er nieuw",
+  "updates.toast.open_updates": "Updates…",
+  "updates.toast.dismiss": "Negeren voor deze versie",
+  "updates.toast.nix": "Shiv {{ver}} is beschikbaar. Voer `nix flake update shiv` (of `nix profile upgrade shiv`) uit.",
+  "updates.toast.flatpak": "Shiv {{ver}} is beschikbaar. Voer `flatpak update` uit.",
+  "updates.toast.distro": "Shiv {{ver}} is beschikbaar. Werk bij via je pakketbeheerder.",
+  "updates.toast.self_update": "Shiv {{ver}} is beschikbaar. Open Instellingen → Updates om te installeren.",
+  "updates.toast.standalone": "Shiv {{ver}} is beschikbaar op GitHub Releases.",
+  "updates.toast.dev": "Shiv {{ver}} is beschikbaar. Haal de nieuwste release op en bouw opnieuw met cargo.",
+  "updater.managed_nix": "Nix-installaties worden bijgewerkt via `nix flake update shiv` (of `nix profile upgrade shiv`).",
+  "updater.managed_flatpak": "Flatpak-installaties worden bijgewerkt via `flatpak update`.",
+  "updater.managed_distro": "Een distropakket wordt bijgewerkt via je pakketbeheerder."
 }

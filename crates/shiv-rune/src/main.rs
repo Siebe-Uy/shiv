@@ -601,8 +601,27 @@ impl State {
             false,
             Arc::clone(&self.pack_store),
             |s| &mut s.updater,
+            Some(Self::clear_update_dismissal),
             self.handle.clone(),
         );
+    }
+
+    fn dismiss_update_toast(&mut self, tag: String) {
+        if self.app_settings.dismissed_update_tag.as_deref() != Some(tag.as_str()) {
+            self.app_settings.dismissed_update_tag = Some(tag);
+            self.save_app_settings();
+        }
+    }
+
+    fn clear_update_dismissal(&mut self, tag: &str) {
+        if self.app_settings.dismissed_update_tag.as_deref() == Some(tag) {
+            self.app_settings.dismissed_update_tag = None;
+            self.save_app_settings();
+        }
+    }
+
+    fn open_updates_settings(&mut self) {
+        self.set_screen(Screen::Settings);
     }
 
     fn apply_update(&mut self) {
@@ -1168,6 +1187,7 @@ impl State {
                     true,
                     Arc::clone(&self.pack_store),
                     |s| &mut s.updater,
+                    None,
                     Some(handle),
                 );
             }
@@ -2189,6 +2209,12 @@ pub(crate) mod tests {
             assert!(!i18n::complock_title().is_empty());
             assert!(!i18n::settings_title().is_empty());
             assert!(!i18n::mod_count(42).is_empty());
+            assert!(!i18n::updates_toast_whats_new().is_empty());
+            assert!(!i18n::updates_toast_open_updates().is_empty());
+            assert!(!i18n::updates_toast_dismiss().is_empty());
+            assert!(!i18n::updater_managed_nix().is_empty());
+            assert!(!i18n::updater_managed_flatpak().is_empty());
+            assert!(!i18n::updater_managed_distro().is_empty());
 
             for sample in [
                 i18n::activity_active_transfers(3),
@@ -2209,6 +2235,12 @@ pub(crate) mod tests {
                 i18n::browse_picker_selected(2),
                 i18n::browse_picker_install_count(2),
                 i18n::browse_picker_add_count(2),
+                i18n::updates_toast_nix("0.19.0"),
+                i18n::updates_toast_flatpak("0.19.0"),
+                i18n::updates_toast_distro("0.19.0"),
+                i18n::updates_toast_self_update("0.19.0"),
+                i18n::updates_toast_standalone("0.19.0"),
+                i18n::updates_toast_dev("0.19.0"),
             ] {
                 assert!(!sample.is_empty(), "empty sample for {id}");
                 assert!(
@@ -3129,5 +3161,61 @@ pub(crate) mod tests {
             assert!(on_key_capture_event(st, &esc, tx));
             assert!(st.browse.download_picker.is_none());
         });
+    }
+
+    #[test]
+    fn update_toast_renders_navigates_and_persists_dismissal_per_version() {
+        use shiv_app::update_target::{ManagedChannel, Target};
+
+        let _i18n_guard = lock_i18n();
+        let mut rt = test_runtime();
+        rt.update(|s, _| {
+            s.updater
+                .seed_available_for_scene(Target::Managed(ManagedChannel::Nix), "v0.19.0");
+        });
+        rt.frame(0.0);
+
+        assert!(rt.find("toast-update").is_some());
+        assert!(rt.find("toast-update-whats-new").is_some());
+        assert!(rt.find("toast-update-open").is_some());
+        assert!(rt.find("toast-update-dismiss").is_some());
+
+        rt.update(|s, _| s.app_settings.nav_layout = NavLayout::TopBar);
+        rt.frame(0.05);
+        assert!(rt.find("toast-update").is_some());
+
+        let (ox, oy) = rt.find("toast-update-open").expect("Updates button");
+        rt.pointer_down(ox, oy);
+        rt.pointer_up(ox, oy);
+        rt.frame(0.1);
+        assert_eq!(rt.state.screen, Screen::Settings);
+
+        let (dx, dy) = rt.find("toast-update-dismiss").expect("Dismiss button");
+        rt.pointer_down(dx, dy);
+        rt.pointer_up(dx, dy);
+        rt.frame(0.15);
+        assert_eq!(
+            rt.state.app_settings.dismissed_update_tag.as_deref(),
+            Some("v0.19.0")
+        );
+        assert!(rt.find("toast-update").is_none());
+
+        rt.update(|s, _| {
+            s.updater
+                .seed_available_for_scene(Target::Managed(ManagedChannel::Nix), "v0.19.1");
+        });
+        rt.frame(0.2);
+        assert!(rt.find("toast-update").is_some());
+
+        let (dx2, dy2) = rt.find("toast-update-dismiss").expect("Dismiss v0.19.1");
+        rt.pointer_down(dx2, dy2);
+        rt.pointer_up(dx2, dy2);
+        rt.frame(0.25);
+        assert!(rt.find("toast-update").is_none());
+
+        rt.update(|s, _| s.clear_update_dismissal("v0.19.1"));
+        rt.frame(0.3);
+        assert_eq!(rt.state.app_settings.dismissed_update_tag, None);
+        assert!(rt.find("toast-update").is_some());
     }
 }
