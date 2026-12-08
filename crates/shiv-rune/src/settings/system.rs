@@ -13,7 +13,7 @@ use crate::i18n;
 use crate::icons;
 use crate::theme::Palette;
 use crate::ui_kit::InputSpec;
-use crate::updater::{RELEASES_URL, UpdateStatus};
+use crate::updater::{RELEASES_URL, UpdateStatus, UpdaterState};
 
 pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wide: bool) -> El {
     let p = ctx.p;
@@ -79,16 +79,18 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
 }
 
 fn update_status_summary(
-    status: &UpdateStatus,
+    updater: &UpdaterState,
     p: &Palette,
 ) -> Option<(String, rune::Color, Option<String>)> {
-    match status {
+    match &updater.status {
         UpdateStatus::Idle => None,
         UpdateStatus::Checking => Some((i18n::updates_checking().to_owned(), p.text_muted, None)),
         UpdateStatus::UpToDate(v) => Some((i18n::updates_up_to_date(v), p.ok, None)),
-        UpdateStatus::Available { tag, note, .. } => {
-            Some((i18n::updates_available(tag), p.accent, note.clone()))
-        }
+        UpdateStatus::Available { tag, .. } => Some((
+            i18n::updates_available(tag),
+            p.accent,
+            updater.target_note().map(str::to_owned),
+        )),
         UpdateStatus::Downloading { tag, progress_pct } => Some((
             i18n::settings_updates_downloading_pct(tag, *progress_pct),
             p.accent,
@@ -215,7 +217,7 @@ fn updates_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
         )
         .child(action_row);
 
-    if let Some((line, tone, note)) = update_status_summary(status, p) {
+    if let Some((line, tone, note)) = update_status_summary(ctx.updater, p) {
         card = card.child(text(line).font(type_::LABEL).color(tone).w_full().wrap());
         if let Some(extra) = note {
             card = card.child(

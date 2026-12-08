@@ -785,5 +785,17 @@
   "complock.builder_installed": "{{name}} installé depuis le générateur.",
   "complock.builder_updated": "{{name}} mis à jour depuis le générateur.",
   "complock.builder_open_failed": "Impossible d’ouvrir le générateur : {{err}}",
-  "installed.customize_builder": "Personnaliser"
+  "installed.customize_builder": "Personnaliser",
+  "updates.toast.whats_new": "Nouveautés",
+  "updates.toast.open_updates": "Mises à jour…",
+  "updates.toast.dismiss": "Ignorer pour cette version",
+  "updates.toast.nix": "Shiv {{ver}} est disponible. Exécutez `nix flake update shiv` (ou `nix profile upgrade shiv`).",
+  "updates.toast.flatpak": "Shiv {{ver}} est disponible. Exécutez `flatpak update`.",
+  "updates.toast.distro": "Shiv {{ver}} est disponible. Mettez à jour via votre gestionnaire de paquets.",
+  "updates.toast.self_update": "Shiv {{ver}} est disponible. Ouvrez Paramètres → Mises à jour pour l’installer.",
+  "updates.toast.standalone": "Shiv {{ver}} est disponible sur GitHub Releases.",
+  "updates.toast.dev": "Shiv {{ver}} est disponible. Récupérez la dernière version et recompilez avec cargo.",
+  "updater.managed_nix": "Les installations Nix se mettent à jour via `nix flake update shiv` (ou `nix profile upgrade shiv`).",
+  "updater.managed_flatpak": "Les installations Flatpak se mettent à jour via `flatpak update`.",
+  "updater.managed_distro": "Un paquet de distribution se met à jour via votre gestionnaire de paquets."
 }

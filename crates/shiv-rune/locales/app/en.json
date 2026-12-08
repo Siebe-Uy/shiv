@@ -785,5 +785,17 @@
   "complock.builder_installed": "Installed {{name}} from builder.",
   "complock.builder_updated": "Updated {{name}} from builder.",
   "complock.builder_open_failed": "Could not open builder: {{err}}",
-  "installed.customize_builder": "Customize"
+  "installed.customize_builder": "Customize",
+  "updates.toast.whats_new": "What's new",
+  "updates.toast.open_updates": "Updates…",
+  "updates.toast.dismiss": "Dismiss for this version",
+  "updates.toast.nix": "Shiv {{ver}} is available. Run `nix flake update shiv` (or `nix profile upgrade shiv`).",
+  "updates.toast.flatpak": "Shiv {{ver}} is available. Run `flatpak update`.",
+  "updates.toast.distro": "Shiv {{ver}} is available. Update through your package manager.",
+  "updates.toast.self_update": "Shiv {{ver}} is available. Open Settings → Updates to install it.",
+  "updates.toast.standalone": "Shiv {{ver}} is available on GitHub Releases.",
+  "updates.toast.dev": "Shiv {{ver}} is available. Pull the latest release and rebuild with cargo.",
+  "updater.managed_nix": "Nix installs update through `nix flake update shiv` (or `nix profile upgrade shiv`).",
+  "updater.managed_flatpak": "Flatpak installs update through `flatpak update`.",
+  "updater.managed_distro": "A distro package updates through your package manager."
 }

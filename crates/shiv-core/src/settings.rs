@@ -146,6 +146,7 @@ pub struct AppSettings {
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
     pub auto_fix_mods: bool,
+    pub dismissed_update_tag: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -159,6 +160,7 @@ impl Default for AppSettings {
             game_path_override: None,
             auto_check_updates: default_auto_check_updates(),
             auto_fix_mods: false,
+            dismissed_update_tag: None,
         }
     }
 }
@@ -313,6 +315,7 @@ mod tests {
             game_path_override: Some("/games/Deadlock".into()),
             auto_check_updates: false,
             auto_fix_mods: true,
+            dismissed_update_tag: Some("v0.19.0".into()),
         };
         save_to(&path, &custom).unwrap();
         assert_eq!(load_from(&path), custom);
@@ -320,6 +323,7 @@ mod tests {
         let all_false = AppSettings::default();
         assert!(all_false.auto_check_updates);
         assert!(!all_false.auto_fix_mods);
+        assert_eq!(all_false.dismissed_update_tag, None);
         save_to(&path, &all_false).unwrap();
         assert_eq!(load_from(&path), all_false);
 
@@ -328,6 +332,7 @@ mod tests {
         let legacy = load_from(&legacy_path);
         assert!(legacy.auto_check_updates);
         assert!(!legacy.auto_fix_mods);
+        assert_eq!(legacy.dismissed_update_tag, None);
         assert_eq!(legacy.nav_layout, NavLayout::Sidebar);
     }
 

@@ -743,5 +743,17 @@
   "complock.builder_installed": "ビルダーから {{name}} をインストールしました。",
   "complock.builder_updated": "ビルダーから {{name}} を更新しました。",
   "complock.builder_open_failed": "ビルダーを開けませんでした: {{err}}",
-  "installed.customize_builder": "カスタマイズ"
+  "installed.customize_builder": "カスタマイズ",
+  "updates.toast.whats_new": "新機能",
+  "updates.toast.open_updates": "更新…",
+  "updates.toast.dismiss": "このバージョンを非表示",
+  "updates.toast.nix": "Shiv {{ver}} が利用可能です。`nix flake update shiv`（または `nix profile upgrade shiv`）を実行してください。",
+  "updates.toast.flatpak": "Shiv {{ver}} が利用可能です。`flatpak update` を実行してください。",
+  "updates.toast.distro": "Shiv {{ver}} が利用可能です。パッケージマネージャーから更新してください。",
+  "updates.toast.self_update": "Shiv {{ver}} が利用可能です。設定 → 更新 を開いてインストールしてください。",
+  "updates.toast.standalone": "Shiv {{ver}} が GitHub Releases で公開されています。",
+  "updates.toast.dev": "Shiv {{ver}} が利用可能です。最新リリースを取得して cargo で再ビルドしてください。",
+  "updater.managed_nix": "Nix 版は `nix flake update shiv`（または `nix profile upgrade shiv`）で更新します。",
+  "updater.managed_flatpak": "Flatpak 版は `flatpak update` で更新します。",
+  "updater.managed_distro": "ディストリ版パッケージはパッケージマネージャーで更新します。"
 }

@@ -2,12 +2,20 @@
 
 use std::path::{Path, PathBuf};
 
+/// Externally managed packaging channel that updates outside Shiv's self-updater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagedChannel {
+    Nix,
+    Flatpak,
+    Distro,
+}
+
 /// Where the running binary lives and how updates apply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Swap(PathBuf),
     Installer,
-    Managed(&'static str),
+    Managed(ManagedChannel),
     Dev,
 }
 
@@ -59,13 +67,13 @@ pub fn detect_target_from(exe: &Path, appimage: Option<&str>, flatpak_id: bool) 
         return Target::Swap(PathBuf::from(appimage));
     }
     if flatpak_id {
-        return Target::Managed("Flatpak installs update through `flatpak update`.");
+        return Target::Managed(ManagedChannel::Flatpak);
     }
     if exe.starts_with("/nix/store") {
-        return Target::Managed("Nix installs update through the shiv flake input.");
+        return Target::Managed(ManagedChannel::Nix);
     }
     if exe.parent().is_some_and(|dir| dir == Path::new("/usr/bin")) {
-        return Target::Managed("A distro package updates through your package manager.");
+        return Target::Managed(ManagedChannel::Distro);
     }
     if sibling(exe, "unins000.exe").try_exists().unwrap_or(false) {
         return Target::Installer;
@@ -110,18 +118,18 @@ mod tests {
             detect_target_from(Path::new("/repo/target/release/shiv"), None, false),
             Target::Dev
         );
-        assert!(matches!(
+        assert_eq!(
             detect_target_from(Path::new("/nix/store/abc-shiv/bin/shiv"), None, false),
-            Target::Managed(_)
-        ));
-        assert!(matches!(
+            Target::Managed(ManagedChannel::Nix)
+        );
+        assert_eq!(
             detect_target_from(Path::new("/app/bin/shiv"), None, true),
-            Target::Managed(_)
-        ));
-        assert!(matches!(
+            Target::Managed(ManagedChannel::Flatpak)
+        );
+        assert_eq!(
             detect_target_from(Path::new("/usr/bin/shiv"), None, false),
-            Target::Managed(_)
-        ));
+            Target::Managed(ManagedChannel::Distro)
+        );
         assert_eq!(
             detect_target_from(
                 Path::new("/tmp/.mount_Shiv/usr/bin/shiv"),
@@ -135,7 +143,9 @@ mod tests {
     #[test]
     fn asset_for_respects_managed_and_filenames() {
         assert_eq!(asset_for(&Target::Dev), None);
-        assert_eq!(asset_for(&Target::Managed("pkg")), None);
+        assert_eq!(asset_for(&Target::Managed(ManagedChannel::Nix)), None);
+        assert_eq!(asset_for(&Target::Managed(ManagedChannel::Flatpak)), None);
+        assert_eq!(asset_for(&Target::Managed(ManagedChannel::Distro)), None);
         assert_eq!(asset_for(&Target::Installer), Some(Asset::Setup));
         assert_eq!(
             Asset::Setup.file_name("0.13.0"),

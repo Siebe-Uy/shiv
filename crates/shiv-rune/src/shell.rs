@@ -16,7 +16,7 @@ use crate::installed;
 use crate::performance;
 use crate::settings;
 use crate::theme::{Palette, SystemThemeCtx, resolve_cached};
-use crate::updater::{UpdateStatus, UpdaterState};
+use crate::updater::{self, ToastHooks, UpdateStatus, UpdaterState};
 use crate::{
     Screen, State, activity, activity_hooks, browse_hooks, complock, complock_hooks, conflict,
     conflict_hooks, crosshair, crosshair_hooks, installed_hooks, launch, launch_hooks, perf_hooks,
@@ -238,6 +238,24 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             installed::enqueue_dropped_files(st, files, installed_hooks());
         })
         .child(shell_el);
+
+    let toast_top = if s.app_settings.nav_layout == NavLayout::TopBar {
+        62.0
+    } else {
+        14.0
+    };
+    if let Some(toast) = updater::toast_card(
+        &s.updater,
+        s.app_settings.dismissed_update_tag.as_deref(),
+        toast_top,
+        &p,
+        ToastHooks {
+            open_updates: State::open_updates_settings,
+            dismiss: State::dismiss_update_toast,
+        },
+    ) {
+        root = root.child(toast);
+    }
 
     for layer_el in overlay_layer {
         root = root.child(layer_el);

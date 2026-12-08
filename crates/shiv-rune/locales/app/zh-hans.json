@@ -743,5 +743,17 @@
   "complock.builder_installed": "已从生成器安装 {{name}}。",
   "complock.builder_updated": "已从生成器更新 {{name}}。",
   "complock.builder_open_failed": "无法打开生成器：{{err}}",
-  "installed.customize_builder": "自定义"
+  "installed.customize_builder": "自定义",
+  "updates.toast.whats_new": "更新内容",
+  "updates.toast.open_updates": "更新…",
+  "updates.toast.dismiss": "不再提示此版本",
+  "updates.toast.nix": "Shiv {{ver}} 已发布。运行 `nix flake update shiv`（或 `nix profile upgrade shiv`）。",
+  "updates.toast.flatpak": "Shiv {{ver}} 已发布。运行 `flatpak update`。",
+  "updates.toast.distro": "Shiv {{ver}} 已发布。请通过系统包管理器更新。",
+  "updates.toast.self_update": "Shiv {{ver}} 已发布。打开设置 → 更新进行安装。",
+  "updates.toast.standalone": "Shiv {{ver}} 已发布在 GitHub Releases。",
+  "updates.toast.dev": "Shiv {{ver}} 已发布。拉取最新版本并使用 cargo 重新构建。",
+  "updater.managed_nix": "Nix 安装通过 `nix flake update shiv`（或 `nix profile upgrade shiv`）更新。",
+  "updater.managed_flatpak": "Flatpak 安装通过 `flatpak update` 更新。",
+  "updater.managed_distro": "发行版软件包通过系统包管理器更新。"
 }
