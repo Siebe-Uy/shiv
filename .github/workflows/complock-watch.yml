@@ -124,10 +124,14 @@ jobs:
               && [ -f "$t/prev/pack-data.json" ]; then
             python3 scripts/complock_artifact.py extract-options \
               "$t/prev/pack-data.json" "$t/prev/options.json"
+            python3 scripts/complock_artifact.py extract-gameinfo \
+              "$t/prev/pack-data.json" "$t/prev/gameinfo.gi"
             echo "options=$t/prev/options.json" >> "$GITHUB_OUTPUT"
+            echo "gameinfo=$t/prev/gameinfo.gi" >> "$GITHUB_OUTPUT"
             echo "prev_meta=$t/prev/meta.json" >> "$GITHUB_OUTPUT"
           else
             echo "options=crates/shiv-core/assets/complock-options.json" >> "$GITHUB_OUTPUT"
+            echo "gameinfo=crates/shiv-core/assets/complock-gameinfo.gi" >> "$GITHUB_OUTPUT"
             echo "prev_meta=" >> "$GITHUB_OUTPUT"
           fi
       - name: Rust toolchain
@@ -139,12 +143,13 @@ jobs:
         id: check
         env:
           BASELINE_OPTIONS: ${{ steps.baseline.outputs.options }}
+          BASELINE_GAMEINFO: ${{ steps.baseline.outputs.gameinfo }}
         run: |
           t="$RUNNER_TEMP/complock"
           set +e
           cargo run --release --locked -p shiv-core --example complock_watch -- \
             "$t/options.json" "$t/gameinfo.gi" "$BASELINE_OPTIONS" \
-            "$t/parts" "$t/report.md"
+            "$t/parts" "$t/report.md" "$BASELINE_GAMEINFO"
           code=$?
           set -e
           cat "$t/downloads.md" >> "$t/report.md" 2>/dev/null || true

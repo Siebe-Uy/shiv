@@ -234,6 +234,17 @@ class GitTagScanAndAssembly(unittest.TestCase):
             self.assertEqual(meta4["fetched"], "2026-11-26")
             self.assertTrue(complock_artifact.publish_needed(meta3, meta4))
 
+            # 6. Extract gameinfo baseline and fail closed on missing gameinfo.
+            extracted_gi = root / "gameinfo.gi"
+            self.assertEqual(
+                complock_artifact.main(["extract-gameinfo", str(pack_path), str(extracted_gi)]), 0
+            )
+            self.assertEqual(extracted_gi.read_text(encoding="utf-8"), "g")
+            bad_pack = root / "bad-pack.json"
+            bad_pack.write_text('{"game":"6860"}', encoding="utf-8")
+            with self.assertRaises(complock_artifact.ArtifactError):
+                complock_artifact.extract_gameinfo(bad_pack.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

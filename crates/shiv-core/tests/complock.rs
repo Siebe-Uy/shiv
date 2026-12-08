@@ -1650,3 +1650,151 @@ fn enhanced_hud_parses_resolves_caches_and_integrates_with_pack_load() {
         Some("HUD++ (Enhanced)")
     );
 }
+
+#[test]
+fn complock_entries_disable_scene_system_fog_in_stock_gameinfo() {
+    let stock_gi = concat!(
+        "\"GameInfo\"\n",
+        "{\n",
+        "\tgame\t\"citadel\"\n",
+        "\tFileSystem\n",
+        "\t{\n",
+        "\t\tSearchPaths\n",
+        "\t\t{\n",
+        "\t\t\tGame\tcitadel/addons\n",
+        "\t\t\tGame\tcitadel\n",
+        "\t\t}\n",
+        "\t}\n",
+        "\tSceneSystem\n",
+        "\t{\n",
+        "\t\tCSMCascadeResolution\t2048\n",
+        "\t\t\"NonTexturedGradientFog\"\t\"1\"\n",
+        "\t\t\"CubemapFog\"\t\"1\"\n",
+        "\t\t\"VolumetricFog\"\t\"1\"\n",
+        "\t\tTonemapping\t0\n",
+        "\t}\n",
+        "\tConVars\n",
+        "\t{\n",
+        "\t\t\"r_aspectratio\"\t\"0\"\n",
+        "\t\t\"fps_max\"\t\"400\"\n",
+        "\t}\n",
+        "}\n",
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = shiv_core::game::GamePaths::from_root(dir.path().join("Deadlock"));
+    std::fs::create_dir_all(paths.gameinfo.parent().expect("citadel dir")).expect("mkdir");
+    std::fs::write(&paths.gameinfo, stock_gi).expect("write stock gameinfo");
+
+    let pack = complock::baked_pack();
+    let before = shiv_core::perf::read_current(&paths).expect("read before");
+    assert!(!complock::gameinfo_matches_pack(&before, &pack));
+
+    shiv_core::perf::apply(&paths, pack.entries_slice()).expect("apply complock entries");
+
+    let mut after = shiv_core::perf::read_current(&paths).expect("read after");
+    let val_of = |entries: &[shiv_core::perf::ConfigEntry], section: &str, key: &str| {
+        entries
+            .iter()
+            .find(|e| {
+                e.path.len() == 2
+                    && e.path[0].eq_ignore_ascii_case(section)
+                    && e.path[1].eq_ignore_ascii_case(key)
+            })
+            .and_then(|e| e.value.as_deref())
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        val_of(&after, "SceneSystem", "NonTexturedGradientFog").as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        val_of(&after, "SceneSystem", "CubemapFog").as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        val_of(&after, "SceneSystem", "VolumetricFog").as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        val_of(&after, "SceneSystem", "CSMCascadeResolution").as_deref(),
+        Some("2048")
+    );
+    assert!(complock::gameinfo_matches_pack(&after, &pack));
+
+    if let Some(vfog) = after
+        .iter_mut()
+        .find(|e| e.path.len() == 2 && e.path[1].eq_ignore_ascii_case("VolumetricFog"))
+    {
+        vfog.value = Some("1".into());
+    }
+    assert!(!complock::gameinfo_matches_pack(&after, &pack));
+}
+
+#[test]
+fn check_pack_still_rejects_gameinfo_with_only_scene_system_and_no_convars() {
+    let only_scene = "\"GameInfo\"\n{\n\tSceneSystem\n\t{\n\t\t\"VolumetricFog\"\t\"0\"\n\t}\n}\n";
+    assert_eq!(
+        complock::check_pack(OPTIONS_ASSET, only_scene, OPTIONS_ASSET),
+        [complock::PackProblem::GameinfoUnmapped]
+    );
+}
+
+#[test]
+fn check_gameinfo_unmapped_changes_flags_unmapped_rendering_edits() {
+    assert_eq!(
+        complock::check_gameinfo_unmapped_changes(GAMEINFO_ASSET, GAMEINFO_ASSET),
+        []
+    );
+
+    // Changes to mapped keys (SceneSystem fog or ConVars) and unmonitored metadata are allowed.
+    let allowed = GAMEINFO_ASSET
+        .replace("\"VolumetricFog\"\t\"0\"", "\"VolumetricFog\"\t\"1\"")
+        .replace("\"fps_max\"\t\t\"400\"", "\"fps_max\"\t\t\"300\"")
+        .replace(
+            "48C04ECAFC6448F8D3F41F0AA3A15D065501751CF45FBE32DF6CB951BC4F7F6E",
+            "0000",
+        );
+    assert_eq!(
+        complock::check_gameinfo_unmapped_changes(&allowed, GAMEINFO_ASSET),
+        []
+    );
+
+    // Unmapped rendering/engine changes fail closed without masquerading as model changes.
+    let changed = GAMEINFO_ASSET
+        .replace("Tonemapping 0", "Tonemapping 1")
+        .replace(
+            "GrassCastsShadows\t\t\t\t1",
+            "GrassCastsShadows\t\t\t\t0\n\t\tNewRenderFlag\t\t\t\t1",
+        );
+    let problems = complock::check_gameinfo_unmapped_changes(&changed, GAMEINFO_ASSET);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    for p in &problems {
+        assert!(!p.is_model_change(), "{p:?}");
+    }
+    assert!(
+        problems.contains(&complock::PackProblem::UnmappedGameinfoChange {
+            path: "SceneSystem/Tonemapping".into(),
+            before: Some("0".into()),
+            after: Some("1".into()),
+        })
+    );
+    assert!(
+        problems.contains(&complock::PackProblem::UnmappedGameinfoChange {
+            path: "WorldRenderer/GrassCastsShadows".into(),
+            before: Some("1".into()),
+            after: Some("0".into()),
+        })
+    );
+    assert!(
+        problems.contains(&complock::PackProblem::UnmappedGameinfoChange {
+            path: "WorldRenderer/NewRenderFlag".into(),
+            before: None,
+            after: Some("1".into()),
+        })
+    );
+
+    assert!(matches!(
+        complock::check_gameinfo_unmapped_changes("GameInfo { unclosed", GAMEINFO_ASSET).as_slice(),
+        [complock::PackProblem::Unparsed(_)]
+    ));
+}

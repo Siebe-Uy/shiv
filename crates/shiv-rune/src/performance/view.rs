@@ -193,7 +193,11 @@ fn pending_review_list<S: 'static>(
 ) -> El {
     let mut list = col().w_full().gap(6.0).pr(6.0);
     for entry in &state.pending {
-        let name = entry.path.last().cloned().unwrap_or_default();
+        let name = if entry.path.len() == 2 && entry.path[0].eq_ignore_ascii_case("ConVars") {
+            entry.path[1].clone()
+        } else {
+            entry.path.join("/")
+        };
         let path_undo = entry.path.clone();
         let val_text = entry
             .value

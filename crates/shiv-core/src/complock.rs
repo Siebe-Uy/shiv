@@ -151,17 +151,37 @@ pub fn fetched() -> &'static str {
     build_meta().map_or("", |meta| meta.fetched.as_str())
 }
 
-/// CompLock's ConVars as staged entries: every scalar pair in their
-/// `gameinfo.gi`'s `ConVars` block, in file order. The file is the only
-/// source of truth; a malformed asset yields no entries, which the core
-/// test on the asset catches before it reaches a build.
+const COMPLOCK_SCENE_SYSTEM_KEYS: [&str; 3] =
+    ["NonTexturedGradientFog", "CubemapFog", "VolumetricFog"];
+
+const MONITORED_GAMEINFO_SECTIONS: [&str; 5] = [
+    "SceneSystem",
+    "WorldRenderer",
+    "Particles",
+    "RenderSystem",
+    "Engine2",
+];
+
+fn is_mapped_entry(path: &[String]) -> bool {
+    path.len() == 2
+        && (path[0].eq_ignore_ascii_case("ConVars")
+            || (path[0].eq_ignore_ascii_case("SceneSystem")
+                && COMPLOCK_SCENE_SYSTEM_KEYS
+                    .iter()
+                    .any(|k| path[1].eq_ignore_ascii_case(k))))
+}
+
+/// CompLock's `gameinfo.gi` settings as staged entries: every scalar pair in
+/// their `ConVars` block plus their `SceneSystem` fog overrides, in file order.
+/// The file is the only source of truth; a malformed asset yields no entries,
+/// which the core test on the asset catches before it reaches a build.
 #[must_use]
 pub fn entries() -> Vec<ConfigEntry> {
     entries_of(GAMEINFO)
 }
 
-/// The ConVars of a gameinfo text as staged entries, as [`entries`] reads
-/// the embedded one.
+/// The `ConVars` and `SceneSystem` fog overrides of a `gameinfo.gi` text as
+/// staged entries, as [`entries`] reads the embedded one.
 fn entries_of(gameinfo: &str) -> Vec<ConfigEntry> {
     let Ok(doc) = SourceDocument::parse(gameinfo, parse_options()) else {
         return Vec::new();
@@ -173,7 +193,7 @@ fn entries_of(gameinfo: &str) -> Vec<ConfigEntry> {
                 return None;
             };
             let path: &[String] = site.path.split_first().map_or(&site.path, |(_, rest)| rest);
-            (path.len() == 2 && path[0].eq_ignore_ascii_case("ConVars")).then(|| ConfigEntry {
+            is_mapped_entry(path).then(|| ConfigEntry {
                 path: path.to_vec(),
                 value: Some(value.clone()),
             })
@@ -1373,19 +1393,21 @@ impl PackLoad {
         self.data.est_scale.as_ref()
     }
 
-    /// CompLock's ConVars as staged entries, from this pack's gameinfo text.
+    /// CompLock's `ConVars` and `SceneSystem` fog settings as staged entries,
+    /// from this pack's `gameinfo.gi` text.
     #[must_use]
     pub fn entries(&self) -> Vec<ConfigEntry> {
         self.entries.to_vec()
     }
 
-    /// Borrow precomputed CompLock ConVars without cloning into a `Vec`.
+    /// Borrow precomputed CompLock `ConVars` and `SceneSystem` fog entries
+    /// without cloning into a `Vec`.
     #[must_use]
     pub fn entries_slice(&self) -> &[ConfigEntry] {
         &self.entries
     }
 
-    /// Number of staged CompLock `ConVar` entries.
+    /// Number of staged CompLock `ConVar` and `SceneSystem` fog entries.
     #[must_use]
     pub fn entry_count(&self) -> usize {
         self.entries.len()
@@ -1879,8 +1901,9 @@ fn utc_today_iso_date() -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
-/// Whether `current` (`gameinfo.gi` `ConVar`s on disk) already matches every
-/// baseline `ConVar` published by `pack`, ignoring the user's FOV cvar (`r_aspectratio`).
+/// Whether `current` (`gameinfo.gi` settings on disk) already matches every
+/// baseline `ConVar` and `SceneSystem` fog setting published by `pack`,
+/// ignoring the user's FOV cvar (`r_aspectratio`).
 #[must_use]
 pub fn gameinfo_matches_pack(current: &[ConfigEntry], pack: &PackLoad) -> bool {
     let baseline = pack.entries_slice();
@@ -1889,19 +1912,22 @@ pub fn gameinfo_matches_pack(current: &[ConfigEntry], pack: &PackLoad) -> bool {
     }
     let fov_cvar = pack.fov().map(|f| f.cvar.as_str());
     baseline.iter().all(|want| {
-        let Some(name) = want.path.last() else {
-            return true;
-        };
-        if fov_cvar.is_some_and(|fov| name.eq_ignore_ascii_case(fov)) {
+        if want.path.len() == 2
+            && want.path[0].eq_ignore_ascii_case("ConVars")
+            && fov_cvar.is_some_and(|fov| want.path[1].eq_ignore_ascii_case(fov))
+        {
             return true;
         }
         let Some(want_val) = want.value.as_deref() else {
             return true;
         };
         current.iter().any(|cur| {
-            cur.path.len() == 2
-                && cur.path[0].eq_ignore_ascii_case("ConVars")
-                && cur.path[1].eq_ignore_ascii_case(name)
+            cur.path.len() == want.path.len()
+                && cur
+                    .path
+                    .iter()
+                    .zip(&want.path)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
                 && cur
                     .value
                     .as_deref()
@@ -3134,6 +3160,13 @@ pub enum PackProblem {
     NewOption(String),
     /// An option the last good data had and the site retired.
     GoneOption(String),
+    /// An unmapped key inside a monitored rendering/engine section of
+    /// `gameinfo.gi` changed compared to the last good baseline.
+    UnmappedGameinfoChange {
+        path: String,
+        before: Option<String>,
+        after: Option<String>,
+    },
     /// A part that did not download, unpack or match its declared CRC/size.
     PartFailed {
         pak: String,
@@ -3169,6 +3202,16 @@ impl std::fmt::Display for PackProblem {
             PackProblem::GoneKey { section, key } => write!(f, "key `{section}.{key}` is gone"),
             PackProblem::NewOption(id) => write!(f, "new option `{id}`"),
             PackProblem::GoneOption(id) => write!(f, "option `{id}` is gone upstream"),
+            PackProblem::UnmappedGameinfoChange {
+                path,
+                before,
+                after,
+            } => write!(
+                f,
+                "unmapped gameinfo.gi change at `{path}` ({} -> {})",
+                before.as_deref().unwrap_or("<absent>"),
+                after.as_deref().unwrap_or("<absent>"),
+            ),
             PackProblem::PartFailed { pak, part, reason } => {
                 write!(f, "{pak} / {part}: {reason}")
             }
@@ -3184,7 +3227,11 @@ impl std::fmt::Display for PackProblem {
 #[must_use]
 pub fn check_pack(fresh: &str, gameinfo: &str, last_good: &str) -> Vec<PackProblem> {
     let mut problems = Vec::new();
-    if entries_of(gameinfo).is_empty() {
+    if !entries_of(gameinfo).iter().any(|e| {
+        e.path
+            .first()
+            .is_some_and(|s| s.eq_ignore_ascii_case("ConVars"))
+    }) {
         problems.push(PackProblem::GameinfoUnmapped);
     }
     let fresh_value: serde_json::Value = match serde_json::from_str(fresh) {
@@ -3269,6 +3316,70 @@ pub fn check_pack(fresh: &str, gameinfo: &str, last_good: &str) -> Vec<PackProbl
                 .difference(&fresh_ids)
                 .map(|id| PackProblem::GoneOption(id.clone())),
         );
+    }
+    problems
+}
+
+fn monitored_unmapped_scalars(text: &str) -> Result<BTreeMap<String, (String, String)>, String> {
+    let doc = SourceDocument::parse(text, parse_options()).map_err(|e| e.to_string())?;
+    let mut out = BTreeMap::new();
+    for site in &doc.sites {
+        let SourceKind::Scalar { value, .. } = &site.kind else {
+            continue;
+        };
+        let path: &[String] = site.path.split_first().map_or(&site.path, |(_, rest)| rest);
+        if path.len() < 2
+            || !MONITORED_GAMEINFO_SECTIONS
+                .iter()
+                .any(|s| path[0].eq_ignore_ascii_case(s))
+            || is_mapped_entry(path)
+        {
+            continue;
+        }
+        let display_path = path.join("/");
+        let key = display_path.to_ascii_lowercase();
+        out.insert(key, (display_path, value.clone()));
+    }
+    Ok(out)
+}
+
+/// Detect unmapped scalar additions, removals, or value changes inside
+/// monitored rendering/engine sections (`SceneSystem`, `WorldRenderer`,
+/// `Particles`, `RenderSystem`, `Engine2`) between `last_good` and `fresh`.
+///
+/// Fails closed with [`PackProblem::Unparsed`] if either `gameinfo.gi` cannot
+/// be parsed.
+#[must_use]
+pub fn check_gameinfo_unmapped_changes(fresh: &str, last_good: &str) -> Vec<PackProblem> {
+    let fresh_map = match monitored_unmapped_scalars(fresh) {
+        Ok(map) => map,
+        Err(err) => return vec![PackProblem::Unparsed(err)],
+    };
+    let last_map = match monitored_unmapped_scalars(last_good) {
+        Ok(map) => map,
+        Err(err) => return vec![PackProblem::Unparsed(err)],
+    };
+
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    keys.extend(last_map.keys().map(String::as_str));
+    keys.extend(fresh_map.keys().map(String::as_str));
+
+    let mut problems = Vec::new();
+    for key in keys {
+        match (last_map.get(key), fresh_map.get(key)) {
+            (Some((_, b_val)), Some((_, a_val))) if crate::perf::values_equal(b_val, a_val) => {}
+            (before, after) => {
+                let path = after
+                    .map(|(p, _)| p.clone())
+                    .or_else(|| before.map(|(p, _)| p.clone()))
+                    .unwrap_or_else(|| key.to_owned());
+                problems.push(PackProblem::UnmappedGameinfoChange {
+                    path,
+                    before: before.map(|(_, v)| v.clone()),
+                    after: after.map(|(_, v)| v.clone()),
+                });
+            }
+        }
     }
     problems
 }
@@ -3447,11 +3558,40 @@ mod tests {
         assert!(!first.is_empty(), "a CompLock gameinfo carries settings");
         for entry in &first {
             assert_eq!(entry.path.len(), 2);
-            assert_eq!(entry.path[0].to_ascii_lowercase(), "convars");
+            let section = entry.path[0].to_ascii_lowercase();
+            assert!(
+                section == "convars"
+                    || (section == "scenesystem"
+                        && COMPLOCK_SCENE_SYSTEM_KEYS
+                            .iter()
+                            .any(|k| entry.path[1].eq_ignore_ascii_case(k))),
+                "unexpected entry path {:?}",
+                entry.path
+            );
             assert!(
                 entry.value.as_deref().is_some_and(|v| !v.is_empty()),
                 "{} carries a value",
                 entry.path[1]
+            );
+        }
+        for key in COMPLOCK_SCENE_SYSTEM_KEYS {
+            let found = first
+                .iter()
+                .find(|e| {
+                    e.path.len() == 2
+                        && e.path[0].eq_ignore_ascii_case("SceneSystem")
+                        && e.path[1].eq_ignore_ascii_case(key)
+                })
+                .unwrap_or_else(|| panic!("missing SceneSystem/{key}"));
+            assert_eq!(found.value.as_deref(), Some("0"));
+        }
+        for stock_key in ["CSMCascadeResolution", "DefaultShadowTextureWidth"] {
+            assert!(
+                !first.iter().any(|e| e
+                    .path
+                    .get(1)
+                    .is_some_and(|k| k.eq_ignore_ascii_case(stock_key))),
+                "unrelated SceneSystem/{stock_key} should not be extracted"
             );
         }
         // Re-parsing reproduces the same entries: the file is the truth.
