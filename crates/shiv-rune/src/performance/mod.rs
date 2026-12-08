@@ -184,14 +184,14 @@ impl PerfState {
         } else {
             self.current_entries
                 .iter()
-                .find(|e| e.path == path)
+                .find(|e| path_eq(&e.path, &path))
                 .and_then(|e| e.value.as_ref())
         };
         let matches_disk = match (&current, &value) {
             (Some(a), Some(b)) => values_equal(a, b),
             _ => false,
         };
-        self.pending.retain(|e| e.path != path);
+        self.pending.retain(|e| !path_eq(&e.path, &path));
         let is_convar = path.len() == 2 && path[0].eq_ignore_ascii_case("ConVars");
         if matches_disk {
             if is_convar {
@@ -207,7 +207,7 @@ impl PerfState {
     }
 
     pub(crate) fn revert_path(&mut self, path: &[String]) {
-        self.pending.retain(|e| e.path != path);
+        self.pending.retain(|e| !path_eq(&e.path, path));
         if path.len() == 2 && path[0].eq_ignore_ascii_case("ConVars") {
             self.pending_map.remove(&path[1]);
         }
@@ -222,7 +222,11 @@ impl PerfState {
     pub(crate) fn stage_complock_profile(&mut self, pack: &PackLoad, fov: &str) {
         for e in pack.entries_slice() {
             let mut value = e.value.clone();
-            if e.path.last().is_some_and(|name| name == "r_aspectratio") && !fov.is_empty() {
+            if e.path.len() == 2
+                && e.path[0].eq_ignore_ascii_case("ConVars")
+                && e.path[1].eq_ignore_ascii_case("r_aspectratio")
+                && !fov.is_empty()
+            {
                 value = Some(fov.to_owned());
             }
             self.stage_entry(e.path.clone(), value);
@@ -403,6 +407,10 @@ impl PerfState {
     }
 }
 
+fn path_eq(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+}
+
 fn match_convar_score(query: &str, name: &str, help: Option<&str>) -> Option<u8> {
     if query.is_empty() {
         return Some(1);
@@ -508,5 +516,57 @@ mod tests {
         let cat = Catalog::parse(SHOWCASE_CATALOG_JSON).expect("showcase catalog parses");
         let entries = cat.preset(Tier::Sweaty);
         assert!(!entries.is_empty(), "sweaty tier preset should exist");
+    }
+
+    #[test]
+    fn stage_complock_profile_stages_and_deduplicates_scene_system_fog_entries() {
+        let mut perf = PerfState::new();
+        perf.set_current_entries(vec![
+            ConfigEntry {
+                path: vec!["SceneSystem".into(), "volumetricfog".into()],
+                value: Some("1".into()),
+            },
+            ConfigEntry {
+                path: vec!["SceneSystem".into(), "CubemapFog".into()],
+                value: Some("1".into()),
+            },
+            ConfigEntry {
+                path: vec!["SceneSystem".into(), "NonTexturedGradientFog".into()],
+                value: Some("0".into()),
+            },
+        ]);
+
+        let pack = complock::baked_pack();
+        perf.stage_complock_profile(&pack, "2.15");
+
+        let has_pending = |pending: &[ConfigEntry], section: &str, key: &str, expected: &str| {
+            pending.iter().any(|e| {
+                e.path.len() == 2
+                    && e.path[0].eq_ignore_ascii_case(section)
+                    && e.path[1].eq_ignore_ascii_case(key)
+                    && e.value.as_deref() == Some(expected)
+            })
+        };
+        assert!(has_pending(
+            &perf.pending,
+            "SceneSystem",
+            "VolumetricFog",
+            "0"
+        ));
+        assert!(has_pending(&perf.pending, "SceneSystem", "CubemapFog", "0"));
+        assert!(!perf.pending.iter().any(|e| {
+            e.path.len() == 2
+                && e.path[0].eq_ignore_ascii_case("SceneSystem")
+                && e.path[1].eq_ignore_ascii_case("NonTexturedGradientFog")
+        }));
+
+        perf.revert_path(&["scenesystem".into(), "volumetricfog".into()]);
+        assert!(!has_pending(
+            &perf.pending,
+            "SceneSystem",
+            "VolumetricFog",
+            "0"
+        ));
+        assert!(has_pending(&perf.pending, "SceneSystem", "CubemapFog", "0"));
     }
 }

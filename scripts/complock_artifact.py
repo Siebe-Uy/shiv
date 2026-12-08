@@ -165,6 +165,13 @@ def extract_options(pack_bytes: bytes) -> str:
     return json.dumps(options, indent=1) + "\n"
 
 
+def extract_gameinfo(pack_bytes: bytes) -> str:
+    data = json.loads(pack_bytes.decode("utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("gameinfo"), str):
+        raise ArtifactError("pack-data must carry a string gameinfo")
+    return data["gameinfo"]
+
+
 def _load_optional_meta(path_str: str | None) -> dict[str, Any] | None:
     if not path_str:
         return None
@@ -203,6 +210,10 @@ def main(argv: list[str] | None = None) -> int:
     ext.add_argument("pack_data")
     ext.add_argument("out_options")
 
+    ext_gi = sub.add_parser("extract-gameinfo")
+    ext_gi.add_argument("pack_data")
+    ext_gi.add_argument("out_gameinfo")
+
     asm = sub.add_parser("assemble")
     asm.add_argument("--pack-data", required=True)
     asm.add_argument("--game", required=True)
@@ -219,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "extract-options":
             options_text = extract_options(Path(args.pack_data).read_bytes())
             Path(args.out_options).write_text(options_text, encoding="utf-8", newline="\n")
+        elif args.cmd == "extract-gameinfo":
+            gameinfo_text = extract_gameinfo(Path(args.pack_data).read_bytes())
+            Path(args.out_gameinfo).write_text(gameinfo_text, encoding="utf-8", newline="\n")
         elif args.cmd == "assemble":
             pack_bytes = Path(args.pack_data).read_bytes()
             source_sha256 = hashlib.sha256(pack_bytes).hexdigest().lower()

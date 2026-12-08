@@ -185,6 +185,23 @@ or dispatching `release.yml`. Enforced by
 `scripts/test_data_release.py`, and the `.github/workflows/complock-watch.yml`
 `simulate` (`needs-shiv`, `bad-crc`, `missing-pak`) workflow dispatch paths.
 
+## CompLock `gameinfo.gi` rendering overrides are explicitly mapped and watch-guarded
+
+`complock::entries_of` shares `is_mapped_entry` with `complock::check_gameinfo_unmapped_changes`
+so CompLock's `ConVars` block plus its explicit `SceneSystem` fog overrides
+(`NonTexturedGradientFog`, `CubemapFog`, `VolumetricFog`) are staged, matched
+by `gameinfo_matches_pack` across full paths, and preserved in `PerfState`
+without stomping unrelated build-specific `SceneSystem` keys. If upstream
+CompLock adds or changes any unmapped key inside monitored rendering/engine
+sections (`SceneSystem`, `WorldRenderer`, `Particles`, `RenderSystem`,
+`Engine2`), `complock_watch` fails closed with
+`PackProblem::UnmappedGameinfoChange` so the update cannot ship silently
+(issue `#23`). Pinned by `complock_entries_disable_scene_system_fog_in_stock_gameinfo`
+and `check_gameinfo_unmapped_changes_flags_unmapped_rendering_edits`
+(`crates/shiv-core/tests/complock.rs`), plus
+`stage_complock_profile_stages_and_deduplicates_scene_system_fog_entries`
+(`crates/shiv-rune/src/performance/mod.rs`).
+
 ## A read-only `gameinfo.gi` is the attribute, not a failed open
 
 `perf::edit_error` is the answer both the health check and the editor use,

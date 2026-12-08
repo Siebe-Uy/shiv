@@ -174,7 +174,7 @@ fn scan_disk_blocking(pack: &PackLoad) -> DiskOnlyPayload {
             current = cur;
             complock_disk = !current.is_empty() && !installed.is_empty();
             complock_gameinfo_outdated = complock_disk
-                && !pack.entries().is_empty()
+                && !pack.entries_slice().is_empty()
                 && !complock::gameinfo_matches_pack(&current, pack);
         }
     }
@@ -528,9 +528,12 @@ fn apply_pack_install_result<S: 'static>(
                     enabled: true,
                 },
             );
-            if p.pending.is_empty() && !p.complock_active_on_disk {
+            if p.pending.is_empty() && (!p.complock_active_on_disk || p.complock_gameinfo_outdated)
+            {
                 p.stage_complock_profile(pack_done, &req_done.auto_stage_fov);
-                p.switch_notice = Some(i18n::performance_staged_to_match_pack().to_owned());
+                if !p.pending.is_empty() {
+                    p.switch_notice = Some(i18n::performance_staged_to_match_pack().to_owned());
+                }
             }
             write_act(app).finish_transfer_ok(
                 &req_done.mod_id,
