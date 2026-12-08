@@ -60,7 +60,7 @@ use std::time::SystemTime;
 
 /// Increment when repair rules or output change, so packages count as stale.
 /// Starts from the old app's `REPAIR_REVISION` at the time of the port.
-const REPAIR_REVISION: u32 = 40;
+const REPAIR_REVISION: u32 = 41;
 const RECEIPT_NAME: &str = "shiv-repair.json";
 const PREFS_NAME: &str = "repair-prefs.json";
 const RESOLUTIONS_NAME: &str = "repair-resolutions.json";
@@ -114,6 +114,11 @@ pub struct ModHealth {
     pub changes: Vec<String>,
     /// Problems the repair does not address.
     pub remaining: Vec<String>,
+    /// Individual warnings recorded for this mod (including informational ones),
+    /// exported in diagnostics JSON so bug reports show exact warning details
+    /// even before a combined review is run.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub error: Option<String>,
     /// The engine's detailed verdict (counts, symptoms); `None` when not checked.
     pub detail: Option<mod_health::ModHealth>,
@@ -813,7 +818,64 @@ fn changes(analysis: &LocalizationOverlayAnalysis, mod_id: &str) -> Vec<String> 
     out
 }
 
-fn describe(m: &Installed, detail: mod_health::ModHealth, changes: Vec<String>) -> ModHealth {
+/// One line per warning recorded for `mod_id` on loaded files.
+fn warning_lines(analysis: &LocalizationOverlayAnalysis, mod_id: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |line: String| {
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    };
+    for warning in analysis
+        .asset_warnings
+        .iter()
+        .filter(|w| w.mod_id == mod_id && !analysis.unloaded_models.contains(&w.file_path))
+    {
+        let tag = if mod_health::affects_mod(analysis, warning) {
+            ""
+        } else {
+            " [informational]"
+        };
+        push(format!(
+            "{}: {:?} ({}){tag}",
+            warning.file_path, warning.kind, warning.detail
+        ));
+    }
+    for warning in analysis.data_warnings.iter().filter(|w| w.mod_id == mod_id) {
+        if warning.row_name.is_empty() {
+            push(format!(
+                "{}: {:?} ({})",
+                warning.file_path, warning.kind, warning.field_path
+            ));
+        } else {
+            push(format!(
+                "{} ({}): {:?} ({})",
+                warning.file_path, warning.row_name, warning.kind, warning.field_path
+            ));
+        }
+    }
+    for warning in analysis
+        .parse_warnings
+        .iter()
+        .filter(|w| w.mod_id == mod_id)
+    {
+        let detail = warning.error.clone().unwrap_or_else(|| {
+            format!("Skipped {} unreadable line(s)", warning.skipped_lines.len())
+        });
+        push(format!(
+            "{}: LocalizationParse ({detail})",
+            warning.file_path
+        ));
+    }
+    out
+}
+
+fn describe(
+    m: &Installed,
+    detail: mod_health::ModHealth,
+    changes: Vec<String>,
+    warnings: Vec<String>,
+) -> ModHealth {
     let repairs = detail.repairs;
     let plural = if repairs == 1 { "" } else { "s" };
     let (status, summary) = match detail.status {
@@ -862,6 +924,7 @@ fn describe(m: &Installed, detail: mod_health::ModHealth, changes: Vec<String>) 
         summary,
         changes,
         remaining,
+        warnings,
         error: None,
         detail: Some(detail),
     }
@@ -877,6 +940,7 @@ fn not_checked(m: &Installed, reason: String) -> ModHealth {
         summary: "Could not be checked".to_owned(),
         changes: Vec::new(),
         remaining: Vec::new(),
+        warnings: Vec::new(),
         error: Some(reason),
         detail: None,
     }
@@ -983,19 +1047,20 @@ fn observe_mod(
     observe_prechecked_mod(game, prechecked, &m.id, observed, version, recorded)
 }
 
-type ModCheckOutcome = Result<(ModFindings, Vec<String>), RepairError>;
+type ModCheckOutcome = Result<(ModFindings, Vec<String>, Vec<String>), RepairError>;
 
 fn analyse_observed(
     item: Result<ObservedMod, RepairError>,
     observed: &VdataHistoryIndex,
 ) -> ModCheckOutcome {
     match item? {
-        ObservedMod::Uncovered => Ok((ModFindings::uncovered(), Vec::new())),
+        ObservedMod::Uncovered => Ok((ModFindings::uncovered(), Vec::new(), Vec::new())),
         ObservedMod::Standalone(id, standalone) => {
             let plan = standalone.analyse(observed)?;
             Ok((
                 ModFindings::from_analysis(&plan.analysis, &id, true),
                 changes(&plan.analysis, &id),
+                warning_lines(&plan.analysis, &id),
             ))
         }
     }
@@ -1218,7 +1283,7 @@ fn analyze_installed(
         prechecked
             .into_iter()
             .map(|res| match res {
-                Ok(_) => Ok((ModFindings::uncovered(), Vec::new())),
+                Ok(_) => Ok((ModFindings::uncovered(), Vec::new(), Vec::new())),
                 Err(error) => Err(error),
             })
             .collect()
@@ -1227,7 +1292,7 @@ fn analyze_installed(
     let mut out = Vec::with_capacity(installed.len());
     for (m, outcome) in installed.iter().zip(outcomes) {
         match outcome {
-            Ok((findings, changes)) => {
+            Ok((findings, changes, warnings)) => {
                 let choice = if applied.contains(&m.id) {
                     CompatibilityChoice::Enabled
                 } else if prefs.opted_out.contains(&m.id) {
@@ -1242,7 +1307,7 @@ fn analyze_installed(
                     &checked_at,
                     ModHealthSource::Standalone,
                 );
-                out.push(describe(m, detail, changes));
+                out.push(describe(m, detail, changes, warnings));
             }
             Err(error) => {
                 log::warn!("Skipped repair check for mod {}: {error}", m.id);
@@ -3066,13 +3131,13 @@ mod tests {
             (vec![first, second, third, fourth], observed)
         };
 
-        let summarize =
-            |outcomes: Vec<ModCheckOutcome>| -> Vec<Result<(ModFindings, Vec<String>), String>> {
-                outcomes
-                    .into_iter()
-                    .map(|r| r.map_err(|e| e.to_string()))
-                    .collect()
-            };
+        type Summary = Result<(ModFindings, Vec<String>, Vec<String>), String>;
+        let summarize = |outcomes: Vec<ModCheckOutcome>| -> Vec<Summary> {
+            outcomes
+                .into_iter()
+                .map(|r| r.map_err(|e| e.to_string()))
+                .collect()
+        };
 
         let (batch_seq, obs_seq) = build_batch();
         let seq = summarize(analyse_on(1, batch_seq, &obs_seq, &|_| {}));
@@ -3085,10 +3150,12 @@ mod tests {
 
         assert_eq!(par, seq);
         assert_eq!(zero, seq);
-        assert!(matches!(&par[0], Ok((_, ch)) if !ch.is_empty()));
-        assert!(matches!(&par[1], Ok((f, ch)) if *f == ModFindings::uncovered() && ch.is_empty()));
+        assert!(matches!(&par[0], Ok((_, ch, _)) if !ch.is_empty()));
+        assert!(
+            matches!(&par[1], Ok((f, ch, w)) if *f == ModFindings::uncovered() && ch.is_empty() && w.is_empty())
+        );
         assert!(matches!(&par[2], Err(msg) if msg.contains("synthetic error")));
-        assert!(matches!(&par[3], Ok((_, ch)) if !ch.is_empty()));
+        assert!(matches!(&par[3], Ok((_, ch, _)) if !ch.is_empty()));
     }
 
     #[test]
@@ -3158,5 +3225,50 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&diag).unwrap();
         assert_eq!(parsed["gameBuild"], 100);
         assert_eq!(parsed["review"]["fileOverlaps"][0]["winnerPak"], 1);
+    }
+
+    #[test]
+    fn diagnostics_json_includes_per_mod_warnings_without_review_and_omits_when_empty() {
+        let with_warnings = ModHealth {
+            mod_id: "m1".into(),
+            name: "Warned".into(),
+            files: vec!["pak01_dir.vpk".into()],
+            enabled: true,
+            status: RepairStatus::Works,
+            summary: "Works".into(),
+            changes: Vec::new(),
+            remaining: Vec::new(),
+            warnings: vec![
+                "models/hero.vmdl_c: MissingResource (models/hero.vnmgraph) [informational]".into(),
+            ],
+            error: None,
+            detail: None,
+        };
+        let without_warnings = ModHealth {
+            mod_id: "m2".into(),
+            name: "Clean".into(),
+            files: vec!["pak02_dir.vpk".into()],
+            enabled: true,
+            status: RepairStatus::Works,
+            summary: "Works".into(),
+            changes: Vec::new(),
+            remaining: Vec::new(),
+            warnings: Vec::new(),
+            error: None,
+            detail: None,
+        };
+        let diag = format_diagnostics_json(
+            Some(6899),
+            OverlayState::Current,
+            &[with_warnings, without_warnings],
+            None,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&diag).unwrap();
+        assert!(parsed.get("review").is_none());
+        assert_eq!(
+            parsed["mods"][0]["warnings"][0],
+            "models/hero.vmdl_c: MissingResource (models/hero.vnmgraph) [informational]"
+        );
+        assert!(parsed["mods"][1].get("warnings").is_none());
     }
 }

@@ -1,5 +1,6 @@
 use crate::error::RepairError as Error;
 use crate::localization_overlay::LocalizationOverlayAnalysis;
+use crate::localization_overlay::animation_contract::AnimationDependencyStatus;
 use crate::localization_overlay::asset_compatibility::{
     AssetWarning, RepairKind as AssetRepairKind, WarningKind as AssetWarningKind,
 };
@@ -16,7 +17,7 @@ use std::time::SystemTime;
 
 const CACHE_FILE: &str = "mod-health.json";
 // Increment when status or symptom rules change, so cached verdicts are rechecked.
-const HEALTH_RULES_REVISION: u32 = 10;
+const HEALTH_RULES_REVISION: u32 = 11;
 
 static CACHE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -220,10 +221,33 @@ fn is_informational(warning: &AssetWarning) -> bool {
     }
 }
 
+/// Models with verified or checked modern NM bindings (`m_animGraph2Refs`) still
+/// sometimes carry a dead legacy `anim_graph_resource` `.vnmgraph` entry that the
+/// engine ignores when `animation_checks` confirms the active NM closure resolved.
+fn is_inactive_legacy_graph(
+    analysis: &LocalizationOverlayAnalysis,
+    warning: &AssetWarning,
+) -> bool {
+    if warning.kind != AssetWarningKind::MissingResource {
+        return false;
+    }
+    let detail = warning.detail.to_ascii_lowercase();
+    if !detail.ends_with(".vnmgraph") && !detail.ends_with(".vnmgraph_c") {
+        return false;
+    }
+    analysis.animation_checks.iter().any(|check| {
+        check.mod_id == warning.mod_id
+            && check.file_path == warning.file_path
+            && check.after.status != AnimationDependencyStatus::Unresolved
+            && check.after.checked_resources > 0
+    })
+}
+
 /// A prop model, such as a particle's model, never acts as a hero, so hero
 /// interface warnings do not apply.
-fn affects_mod(analysis: &LocalizationOverlayAnalysis, warning: &AssetWarning) -> bool {
+pub(crate) fn affects_mod(analysis: &LocalizationOverlayAnalysis, warning: &AssetWarning) -> bool {
     !(is_informational(warning)
+        || is_inactive_legacy_graph(analysis, warning)
         || analysis.prop_models.contains(&warning.file_path)
             && matches!(
                 warning.kind,
@@ -895,6 +919,74 @@ mod tests {
                 .status(CompatibilityChoice::Unset),
             ModHealthStatus::NeedsUpdate
         );
+    }
+
+    #[test]
+    fn inactive_legacy_vnmgraph_warnings_do_not_flag_verified_nm_models() {
+        use crate::localization_overlay::animation_contract::{
+            AnimationDependencyCheck, AnimationDependencySummary,
+        };
+
+        let model = "models/heroes_staging/astro/astro.vmdl_c";
+        let make_analysis =
+            |status, checked_resources, include_check| LocalizationOverlayAnalysis {
+                asset_warnings: vec![warning(
+                    "skin",
+                    model,
+                    AssetWarningKind::MissingResource,
+                    "models/heroes_staging/astro/holliday.vnmgraph",
+                )],
+                animation_checks: if include_check {
+                    vec![AnimationDependencyCheck {
+                        mod_id: "skin".into(),
+                        file_path: model.into(),
+                        before: AnimationDependencySummary {
+                            status,
+                            checked_resources,
+                            issues: Vec::new(),
+                        },
+                        after: AnimationDependencySummary {
+                            status,
+                            checked_resources,
+                            issues: Vec::new(),
+                        },
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            };
+
+        for status in [
+            AnimationDependencyStatus::Verified,
+            AnimationDependencyStatus::NotChecked,
+        ] {
+            let analysis = make_analysis(status, 208, true);
+            let findings = ModFindings::from_analysis(&analysis, "skin", true);
+            assert_eq!(
+                findings.status(CompatibilityChoice::Unset),
+                ModHealthStatus::Works
+            );
+            assert!(findings.remaining_symptoms.is_empty());
+        }
+
+        for (status, checked_resources, include_check) in [
+            (AnimationDependencyStatus::Unresolved, 208, true),
+            (AnimationDependencyStatus::Verified, 0, true),
+            (AnimationDependencyStatus::Verified, 208, false),
+        ] {
+            let analysis = make_analysis(status, checked_resources, include_check);
+            let findings = ModFindings::from_analysis(&analysis, "skin", true);
+            assert_eq!(
+                findings.status(CompatibilityChoice::Unset),
+                ModHealthStatus::NeedsUpdate
+            );
+            assert!(
+                findings
+                    .remaining_symptoms
+                    .contains(&ModHealthSymptom::CrashRisk)
+            );
+        }
     }
 
     #[test]

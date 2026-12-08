@@ -697,6 +697,7 @@
   "repair.kpi.folder": "ORDNERPROBLEME",
   "repair.auto_fix_toggle": "Vor Start auto-reparieren",
   "repair.fixes_kicker": "WAS SHIV BEHEBT",
+  "repair.fixed_kicker": "VON SHIV BEHOBEN",
   "repair.remaining_kicker": "ERFORDERT AUTOR-UPDATE",
   "repair.single_mod": "Mod reparieren",
   "repair.use_original_files": "Originaldateien nutzen",

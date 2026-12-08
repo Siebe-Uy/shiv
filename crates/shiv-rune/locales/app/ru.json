@@ -759,6 +759,7 @@
   "repair.kpi.folder": "ПРОБЛЕМЫ ПАПКИ",
   "repair.auto_fix_toggle": "Автоисправление при запуске",
   "repair.fixes_kicker": "ЧТО ИСПРАВЛЯЕТ SHIV",
+  "repair.fixed_kicker": "ИСПРАВЛЕНО SHIV",
   "repair.remaining_kicker": "ТРЕБУЕТ ОБНОВЛЕНИЯ АВТОРОМ",
   "repair.single_mod": "Исправить мод",
   "repair.use_original_files": "Использовать оригинал",

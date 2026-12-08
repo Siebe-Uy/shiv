@@ -697,6 +697,7 @@
   "repair.kpi.folder": "MAPPROBLEMEN",
   "repair.auto_fix_toggle": "Automatisch repareren voor start",
   "repair.fixes_kicker": "WAT SHIV REPAREERT",
+  "repair.fixed_kicker": "GEREPAREERD DOOR SHIV",
   "repair.remaining_kicker": "VEREIST UPDATE VAN AUTEUR",
   "repair.single_mod": "Mod repareren",
   "repair.use_original_files": "Originele bestanden gebruiken",

@@ -304,14 +304,22 @@ fn append_mod_details<S: 'static>(
     let write = hooks.write;
     let fix_sym = m.fix_symptoms();
     if !fix_sym.is_empty() {
-        card = card.child(symptom_chips(
-            i18n::repair_fixes_kicker(),
-            fix_sym,
-            p.accent_soft,
-            p.accent.alpha(0.4),
-            p.accent,
-            p,
-        ));
+        let (kicker, fill, border, fg) = if m.status == RepairStatus::Fixed {
+            (
+                i18n::repair_fixed_kicker(),
+                p.ok_soft,
+                p.ok.alpha(0.4),
+                p.ok,
+            )
+        } else {
+            (
+                i18n::repair_fixes_kicker(),
+                p.accent_soft,
+                p.accent.alpha(0.4),
+                p.accent,
+            )
+        };
+        card = card.child(symptom_chips(kicker, fix_sym, fill, border, fg, p));
     }
     let rem_sym = m.remaining_symptoms();
     if !rem_sym.is_empty() {

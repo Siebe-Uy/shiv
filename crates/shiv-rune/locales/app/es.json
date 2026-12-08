@@ -697,6 +697,7 @@
   "repair.kpi.folder": "PROBLEMAS CARPETA",
   "repair.auto_fix_toggle": "Auto-reparar al iniciar",
   "repair.fixes_kicker": "LO QUE SHIV REPARA",
+  "repair.fixed_kicker": "REPARADO POR SHIV",
   "repair.remaining_kicker": "REQUIERE ACTUALIZACIÓN DEL AUTOR",
   "repair.single_mod": "Reparar mod",
   "repair.use_original_files": "Usar archivos originales",

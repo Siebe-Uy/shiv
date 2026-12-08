@@ -697,6 +697,7 @@
   "repair.kpi.folder": "PROBLÈMES DOSSIER",
   "repair.auto_fix_toggle": "Réparer auto avant lancement",
   "repair.fixes_kicker": "CE QUE SHIV RÉPARE",
+  "repair.fixed_kicker": "RÉPARÉ PAR SHIV",
   "repair.remaining_kicker": "MISE À JOUR AUTEUR REQUISE",
   "repair.single_mod": "Réparer ce mod",
   "repair.use_original_files": "Fichiers d'origine",
