@@ -1998,14 +1998,12 @@ fn extract_zip(
         }
         let entry = zip.by_index_raw(i)?;
         count_entry(&mut seen, limits)?;
-        let rel = relative_entry_path(entry.name(), entry.is_dir())?;
+        let name = entry.name()?;
+        let rel = relative_entry_path(&name, entry.is_dir())?;
         if entry.unix_mode().is_some_and(|m| m & S_IFMT == S_IFLNK) {
-            return Err(InstallError::UnsafePath(format!(
-                "symlink entry {}",
-                entry.name()
-            )));
+            return Err(InstallError::UnsafePath(format!("symlink entry {name}")));
         }
-        if !entry.is_dir() && is_vpk_name(entry.name()) {
+        if !entry.is_dir() && is_vpk_name(&name) {
             declared = declared.saturating_add(entry.size());
             vpk_entries.push((i, rel));
         }

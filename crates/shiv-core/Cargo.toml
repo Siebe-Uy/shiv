@@ -22,7 +22,7 @@ vpk-parser = { path = "../vpk-parser" }
 # no password UI), no zip timestamps, no zstd/xz-in-zip. deflate arrives via
 # flate2/zlib-rs; deflate64, bzip2, lzma and ppmd cover what 7-Zip and
 # WinRAR can put in a zip.
-zip = { version = "6.0.0", default-features = false, features = [
+zip = { version = "9.9.0", default-features = false, features = [
     "deflate-flate2-zlib-rs",
     "deflate64",
     "bzip2",
