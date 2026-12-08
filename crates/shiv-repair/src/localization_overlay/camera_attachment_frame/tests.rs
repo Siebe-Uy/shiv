@@ -98,10 +98,7 @@ fn camera_contract_models() -> (Kv3Value, Kv3Value) {
         model
     };
     (
-        with_text(
-            model(),
-            "{ CitadelCameraSettings_t = { offset = 42 } Custom = { value = 7 } }",
-        ),
+        with_text(model(), "{ Custom = { value = 7 } }"),
         with_text(
             super::super::model_animation::tests::model(
                 &["root_motion", "head", "unrelated_control"],
@@ -166,7 +163,8 @@ fn camera_metadata_uses_existing_attachments_without_requiring_the_entire_curren
         .unwrap()
         .as_str()
         .unwrap();
-    assert!(text.contains("offset = 42"));
+    assert!(text.contains("CitadelCameraSettings_t"));
+    assert!(text.contains("offset = 80"));
     assert!(text.contains("Custom = { value = 7 }"));
     assert!(text.contains("AttachmentCameraData"));
     let before = Resource::parse(&source).unwrap();
@@ -180,6 +178,54 @@ fn camera_metadata_uses_existing_attachments_without_requiring_the_entire_curren
         }
     }
     assert!(super::super::model_camera::repair(&repaired, &base).is_none());
+}
+
+#[test]
+fn authored_camera_without_editor_attachment_camera_data_needs_no_repair() {
+    let (_, current) = camera_contract_models();
+    let authored_model = |text: &str| {
+        let Kv3Value::Object(mut fields) = model() else {
+            panic!()
+        };
+        fields.push((
+            "m_modelInfo".into(),
+            Kv3Value::Object(vec![(
+                "m_keyValueText".into(),
+                Kv3Value::String(text.into()),
+            )]),
+        ));
+        Kv3Value::Object(fields)
+    };
+    let source = container(
+        &authored_model("{ CitadelCameraSettings_t = { offset = 42 } Custom = { value = 7 } }"),
+        &[mesh(IDENTITY), mesh(IDENTITY)],
+    );
+    let base = container(&current, &[mesh(IDENTITY)]);
+    assert!(super::super::model_camera::repair(&source, &base).is_none());
+
+    let mut missing_point_mesh = mesh(IDENTITY);
+    let Kv3Value::Array(points) = missing_point_mesh.get_mut("m_attachments").unwrap() else {
+        panic!()
+    };
+    points.retain(|p| p.get("key").and_then(Kv3Value::as_str) != Some("aim"));
+    let mut compatible_model = authored_model("{ CitadelCameraSettings_t = { offset = 42 } }");
+    *compatible_model.get_mut("m_modelSkeleton").unwrap() =
+        current.get("m_modelSkeleton").unwrap().clone();
+    let incomplete = container(&compatible_model, &[missing_point_mesh]);
+    let repaired = super::super::model_camera::repair(&incomplete, &base).expect(
+        "missing camera attachment must still be repaired even without AttachmentCameraData",
+    );
+    let after = Resource::parse(&repaired).unwrap();
+    let decoded_mesh = kv3::decode(after.find_block(*b"MDAT").unwrap()).unwrap();
+    assert!(
+        decoded_mesh
+            .get("m_attachments")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.get("key").and_then(Kv3Value::as_str) == Some("aim"))
+    );
 }
 
 #[test]

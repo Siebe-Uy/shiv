@@ -8,6 +8,8 @@ use crate::error::RepairError as Error;
 use std::collections::{BTreeMap, BTreeSet};
 
 const CAMERA_FIELDS: [&str; 2] = ["CitadelCameraSettings_t", "AttachmentCameraData"];
+// AttachmentCameraData is Source 2 tool/preview metadata absent from client.dll/server.dll.
+const RUNTIME_CAMERA_FIELDS: [&str; 1] = ["CitadelCameraSettings_t"];
 mod contract;
 #[cfg(test)]
 const CAMERA_POINTS: [&str; 5] = [
@@ -189,7 +191,7 @@ fn repair_with_controls(
             .iter()
             .any(|(_, mesh, _)| names.iter().any(|name| !has_point(mesh, name)))
     });
-    if missing.is_empty() && !points_missing {
+    if (missing.is_empty() || missing.as_slice() == ["AttachmentCameraData"]) && !points_missing {
         return None;
     }
     let settings_only = missing.as_slice() == ["CitadelCameraSettings_t"] && !points_missing;
@@ -390,7 +392,7 @@ pub(super) fn missing_camera_fields(model: &Kv3Value, vanilla: &Kv3Value) -> Vec
         };
         fields
     };
-    CAMERA_FIELDS
+    RUNTIME_CAMERA_FIELDS
         .iter()
         .filter(|name| current.1.contains_key(**name) && !old.contains_key(**name))
         .map(|name| (*name).to_owned())
@@ -407,7 +409,7 @@ pub(super) fn camera_point_requirements(
     if CAMERA_FIELDS.iter().any(|name| !fields.contains_key(*name)) {
         return None;
     }
-    camera_data_names(model_text(model)?)
+    camera_data_names(model_text(model)?).or_else(|| camera_data_names(model_text(current)?))
 }
 
 pub(super) fn legacy_animation_graph(model: &Kv3Value) -> Option<&str> {
@@ -815,8 +817,39 @@ mod tests {
             missing_camera_fields(&model("{ AttachmentCameraData = [] }"), &current),
             vec!["CitadelCameraSettings_t"]
         );
-        assert_eq!(missing_camera_fields(&model(""), &current), CAMERA_FIELDS);
+        assert_eq!(
+            missing_camera_fields(&model(""), &current),
+            RUNTIME_CAMERA_FIELDS
+        );
+        assert!(
+            missing_camera_fields(
+                &model("{ CitadelCameraSettings_t = { offset = 80 } }"),
+                &current
+            )
+            .is_empty()
+        );
         assert!(missing_camera_fields(&current, &current).is_empty());
+    }
+
+    #[test]
+    fn camera_point_requirements_fall_back_to_current_model_when_editor_list_is_absent() {
+        let model = |text: &str| {
+            Kv3Value::Object(vec![(
+                "m_modelInfo".into(),
+                Kv3Value::Object(vec![(
+                    "m_keyValueText".into(),
+                    Kv3Value::String(text.into()),
+                )]),
+            )])
+        };
+        let current = model(
+            "{ CitadelCameraSettings_t = { offset = 80 } AttachmentCameraData = [ { attachment_name = \"near_00\" } { attachment_name = \"far_00\" } ] }",
+        );
+        let authored = model("{ CitadelCameraSettings_t = { offset = 42 } }");
+        assert_eq!(
+            camera_point_requirements(&authored, &current).unwrap(),
+            BTreeSet::from(["near_00".to_owned(), "far_00".to_owned()])
+        );
     }
 
     fn attachments(names: &[&str]) -> Kv3Value {

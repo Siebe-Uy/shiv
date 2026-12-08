@@ -697,6 +697,7 @@
   "repair.kpi.folder": "FOLDER ISSUES",
   "repair.auto_fix_toggle": "Auto-fix before launch",
   "repair.fixes_kicker": "WHAT SHIV FIXES",
+  "repair.fixed_kicker": "FIXED BY SHIV",
   "repair.remaining_kicker": "STILL NEEDS AUTHOR UPDATE",
   "repair.single_mod": "Repair mod",
   "repair.use_original_files": "Use original files",

@@ -669,6 +669,7 @@
   "repair.kpi.folder": "フォルダの問題",
   "repair.auto_fix_toggle": "起動前に自動修復",
   "repair.fixes_kicker": "SHIV による修復内容",
+  "repair.fixed_kicker": "SHIV で修復済み",
   "repair.remaining_kicker": "作者による更新が必要",
   "repair.single_mod": "この Mod を修復",
   "repair.use_original_files": "元のファイルを使用",

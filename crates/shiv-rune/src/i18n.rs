@@ -2374,6 +2374,10 @@ pub(crate) fn repair_fixes_kicker() -> &'static str {
     tr(k!("repair.fixes_kicker"))
 }
 
+pub(crate) fn repair_fixed_kicker() -> &'static str {
+    tr(k!("repair.fixed_kicker"))
+}
+
 pub(crate) fn repair_remaining_kicker() -> &'static str {
     tr(k!("repair.remaining_kicker"))
 }

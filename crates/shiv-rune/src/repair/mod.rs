@@ -313,6 +313,7 @@ fn showcase_mods() -> Vec<ModHealth> {
                 "resource/localization/citadel_heroes_english.txt: restore game text the mod leaves out".into(),
             ],
             remaining: Vec::new(),
+            warnings: Vec::new(),
             error: None,
             detail: Some(DetailModHealth {
                 mod_id: "haze-crimson".into(),
@@ -338,6 +339,7 @@ fn showcase_mods() -> Vec<ModHealth> {
                 "models/heroes/gigawatt.vmdl_c: update material bindings".into(),
             ],
             remaining: vec!["Crash risk problems remain until the author updates the mod".into()],
+            warnings: Vec::new(),
             error: None,
             detail: Some(DetailModHealth {
                 mod_id: "seven-legacy".into(),
@@ -361,6 +363,7 @@ fn showcase_mods() -> Vec<ModHealth> {
             summary: "Repaired".into(),
             changes: vec!["scripts/abilities.vdata_c: retain dependency".into()],
             remaining: Vec::new(),
+            warnings: Vec::new(),
             error: None,
             detail: None,
         },
@@ -373,6 +376,7 @@ fn showcase_mods() -> Vec<ModHealth> {
             summary: "Could not be checked".into(),
             changes: Vec::new(),
             remaining: Vec::new(),
+            warnings: Vec::new(),
             error: Some("Invalid VPK header signature at offset 0".into()),
             detail: None,
         },

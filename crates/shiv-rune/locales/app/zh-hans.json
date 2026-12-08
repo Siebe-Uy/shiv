@@ -669,6 +669,7 @@
   "repair.kpi.folder": "目录问题",
   "repair.auto_fix_toggle": "启动前自动修复",
   "repair.fixes_kicker": "SHIV 将修复",
+  "repair.fixed_kicker": "SHIV 已修复",
   "repair.remaining_kicker": "仍需作者更新",
   "repair.single_mod": "修复此模组",
   "repair.use_original_files": "使用原文件",

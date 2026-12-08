@@ -38,6 +38,14 @@ the engine uses to decode compiled Source 2 resources.
 - `source2-model` and `vpkmanager`: mechanical fixes for clippy lints this
   toolchain (clippy 1.98) reports (`chunks_exact_to_as_chunks`,
   `needless_late_init`, `collapsible_if`, `double_must_use`). No behaviour change.
+- Issue #24 repair false-positive fixes in upstream-synced files:
+  `model_camera.rs` treats editor-only `AttachmentCameraData` as optional at
+  runtime when `CitadelCameraSettings_t` and all required camera attachment
+  points are present (falling back to vanilla's `AttachmentCameraData` to check
+  required points); `mod_health.rs` treats missing legacy `.vnmgraph`
+  warnings as informational when `animation_checks` confirms the model's active
+  NM dependency closure resolved cleanly (`HEALTH_RULES_REVISION` bumped to 11,
+  `REPAIR_REVISION` bumped to 41).
 
 ## Removed tests
 
