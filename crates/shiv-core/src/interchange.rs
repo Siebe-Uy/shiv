@@ -329,7 +329,7 @@ fn sha256_of(path: &Path) -> Result<String, InterchangeError> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(crate::hex_lower(&hasher.finalize()))
 }
 
 /// A `GameBanana` reference the exporting side can supply for a mod Shiv
@@ -600,7 +600,7 @@ fn copy_and_hash(source: &Path, target: &Path) -> Result<(String, u64), String> 
         hasher.update(&buf[..n]);
         size = size.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
     }
-    Ok((format!("{:x}", hasher.finalize()), size))
+    Ok((crate::hex_lower(&hasher.finalize()), size))
 }
 
 /// The mod's VPKs and sibling chunks copied into `dir` under their enabled

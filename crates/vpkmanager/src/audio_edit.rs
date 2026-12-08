@@ -7,13 +7,13 @@
 
 use std::io::Cursor;
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use crate::error::{Result, VpkManagerError};
 use crate::source2::sound::{VsndAudio, encode_vsnd_pcm16_c, extract_vsnd_audio};
@@ -93,36 +93,39 @@ fn decode(bytes: &[u8], extension: Option<&str>) -> Result<Pcm> {
     if let Some(extension) = extension {
         hint.with_extension(extension);
     }
-    let probed = symphonia::default::get_probe()
-        .format(
+    let mut format = symphonia::default::get_probe()
+        .probe(
             &hint,
             stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(|e| audio_error(format!("unrecognised audio: {e}")))?;
-    let mut format = probed.format;
-    let track = format
+    let (track_id, audio_params) = format
         .tracks()
         .iter()
-        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+        .find_map(|track| match track.codec_params.as_ref() {
+            Some(CodecParameters::Audio(params)) => Some((track.id, params.clone())),
+            _ => None,
+        })
         .ok_or_else(|| audio_error("the file has no audio track"))?;
-    let track_id = track.id;
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
         .map_err(|e| audio_error(format!("unsupported audio codec: {e}")))?;
 
     let mut samples = Vec::new();
+    let mut packet_buf = Vec::new();
     let mut spec = None;
     loop {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 break;
             }
             Err(e) => return Err(audio_error(e)),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let decoded = match decoder.decode(&packet) {
@@ -131,16 +134,15 @@ fn decode(bytes: &[u8], extension: Option<&str>) -> Result<Pcm> {
             Err(SymphoniaError::DecodeError(_)) => continue,
             Err(e) => return Err(audio_error(e)),
         };
-        let buffer_spec = *decoded.spec();
-        let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, buffer_spec);
-        buffer.copy_interleaved_ref(decoded);
-        samples.extend_from_slice(buffer.samples());
+        let buffer_spec = decoded.spec().clone();
+        decoded.copy_to_vec_interleaved::<f32>(&mut packet_buf);
+        samples.extend_from_slice(&packet_buf);
         spec.get_or_insert(buffer_spec);
     }
     let spec = spec.ok_or_else(|| audio_error("the file holds no audio"))?;
     Ok(Pcm {
-        rate: spec.rate,
-        channels: u16::try_from(spec.channels.count()).unwrap_or(2),
+        rate: spec.rate(),
+        channels: u16::try_from(spec.channels().count()).unwrap_or(2),
         samples,
     })
 }

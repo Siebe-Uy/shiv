@@ -15,7 +15,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode-c
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-sha2 = "0.10"
+sha2 = "0.11"
 kv-parser = { path = "../kv-parser" }
 vpk-parser = { path = "../vpk-parser" }
 # Reading mod archives only: no zopfli/lzma encoders, no zip AES (there is
@@ -38,11 +38,11 @@ unrar = "0.5.8"
 # extract-to-path helpers; `aes256` cannot help without a password UI
 # (Password::empty()). LZMA/LZMA2 decode is core; bzip2 and ppmd are the
 # methods a 7-Zip writer can pick.
-sevenz-rust2 = { version = "0.21.4", default-features = false, features = [
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = [
     "bzip2",
     "ppmd",
 ] }
-md-5 = "0.10"
+md-5 = "0.11"
 crc32fast = "1"
 
 [dev-dependencies]
@@ -51,7 +51,7 @@ vpkmanager = { path = "../vpkmanager", default-features = false }
 tempfile = "3"
 # Builds the 7z fixtures the install tests read back; resolver 3 keeps the
 # encoder out of the shipped binary, which only reads archives.
-sevenz-rust2 = { version = "0.21.4", default-features = false, features = [
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = [
     "compress",
 ] }
 # The reorder bench (docs/perf-results.md, issue #4); plotters/rayon stay

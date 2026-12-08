@@ -466,7 +466,7 @@ impl VpkParser {
 
         let mut hasher = Sha256::new();
         hasher.update(manifest_content.as_bytes());
-        format!("{:x}", hasher.finalize())
+        hex_lower(&hasher.finalize())
     }
 
     fn generate_fingerprint(
@@ -539,7 +539,7 @@ impl VpkParser {
 
         let mut hasher = Sha256::new();
         hasher.update(content.as_bytes());
-        format!("{:x}", hasher.finalize())
+        hex_lower(&hasher.finalize())
     }
 
     fn generate_merkle_hash(&self, entries: &[VpkEntry]) -> MerkleData {
@@ -552,7 +552,7 @@ impl VpkParser {
                 );
                 let mut hasher = Sha256::new();
                 hasher.update(entry_data.as_bytes());
-                format!("{:x}", hasher.finalize())
+                hex_lower(&hasher.finalize())
             })
             .collect();
 
@@ -562,7 +562,7 @@ impl VpkParser {
         let merkle_content = sorted_leaves.join("");
         let mut hasher = Sha256::new();
         hasher.update(merkle_content.as_bytes());
-        let root = format!("{:x}", hasher.finalize());
+        let root = hex_lower(&hasher.finalize());
 
         MerkleData { root, leaves }
     }
@@ -683,9 +683,19 @@ impl ContentHasher {
         ContentHashes {
             size: self.size,
             fast_hash: format!("{:016x}", self.xxhash.finish()),
-            sha256: format!("{:x}", self.sha256.finalize()),
+            sha256: hex_lower(&self.sha256.finalize()),
         }
     }
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
 }
 
 #[cfg(test)]

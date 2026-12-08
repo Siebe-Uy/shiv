@@ -1,5 +1,5 @@
 use std::fmt::Write as _;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use ureq::Agent;
@@ -23,7 +23,13 @@ pub(crate) fn build_agent(
     max_idle: usize,
     max_idle_per_host: usize,
 ) -> Agent {
+    // rustls 0.23.48 deprecated ring::default_provider(); kept to avoid pulling aws-lc-sys / cmake.
+    #[allow(deprecated)]
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .build();
     let mut cfg = Agent::config_builder()
+        .tls_config(tls)
         .max_redirects(0)
         .input_buffer_size(in_buf)
         .output_buffer_size(OUT_BUF)

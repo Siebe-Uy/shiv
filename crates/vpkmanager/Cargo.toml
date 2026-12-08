@@ -19,7 +19,7 @@ texture-edit = ["dep:bcdec_rs", "dep:intel_tex_2", "dep:rayon", "dep:image"]
 thiserror = "2.0"
 # Decodes sound replacements the game can't take as-is (OGG, FLAC) and the
 # MP3s volume and mute edits have to rework, into PCM for a PCM16 container.
-symphonia = { version = "0.5", default-features = false, optional = true, features = [
+symphonia = { version = "0.6", default-features = false, optional = true, features = [
   "flac",
   "mp3",
   "ogg",
@@ -34,8 +34,8 @@ byteorder = "1"
 bytemuck = "1"
 half = { version = "2", features = ["bytemuck"] }
 # Source 2 ships binary KV3 with LZ4- and zstd-compressed buffers.
-lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
-ruzstd = "0.8.3"
+lz4_flex = { version = "0.14", default-features = false, features = ["std"] }
+ruzstd = "0.9.1"
 # Pure-Rust BC1..BC7 decode, and the Intel ISPC texture compressor for the
 # re-encode. `intel_tex_2` ships prebuilt object files, so no ISPC toolchain is
 # needed to build.

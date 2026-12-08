@@ -490,7 +490,7 @@ fn digest(path: &Path) -> io::Result<Option<String>> {
         }
         hasher.update(&buffer[..length]);
     }
-    Ok(Some(format!("{:x}", hasher.finalize())))
+    Ok(Some(crate::hex_lower(&hasher.finalize())))
 }
 
 fn load_receipt(dir: &Path) -> Option<Receipt> {

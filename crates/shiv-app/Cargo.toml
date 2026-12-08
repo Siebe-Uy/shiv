@@ -12,7 +12,7 @@ test-support = []
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 shiv-api = { path = "../shiv-api" }
 shiv-core = { path = "../shiv-core" }
-ureq = { version = "3.5.1", default-features = false, features = ["rustls"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2.191"

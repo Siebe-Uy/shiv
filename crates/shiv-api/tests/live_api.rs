@@ -10,7 +10,8 @@ use shiv_api::Client;
 const BASE: &str = "https://api.deadlockmods.app/api";
 
 fn raw(path: &str) -> String {
-    ureq::get(format!("{BASE}{path}"))
+    shiv_api::shared_http_agent()
+        .get(format!("{BASE}{path}"))
         .call()
         .unwrap_or_else(|e| panic!("GET {path}: {e}"))
         .body_mut()
