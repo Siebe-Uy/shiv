@@ -397,8 +397,8 @@ fn stream_digests(
             h.update(chunk);
         }
     }
-    let sha_hex = sha.map_or_else(String::new, |h| format!("{:x}", h.finalize()));
-    let md5_hex = md5.map_or_else(String::new, |h| format!("{:x}", h.finalize()));
+    let sha_hex = sha.map_or_else(String::new, |h| crate::hex_lower(&h.finalize()));
+    let md5_hex = md5.map_or_else(String::new, |h| crate::hex_lower(&h.finalize()));
     Ok((sha_hex, md5_hex))
 }
 

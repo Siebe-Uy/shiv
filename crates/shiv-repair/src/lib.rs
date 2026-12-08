@@ -40,3 +40,13 @@ pub use localization_overlay::{
 pub use mod_health::{FixModsStatus, ModHealthSymptom};
 pub use repair_backup::BackupSummary;
 pub use vdata_history::BaselineStatus;
+
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}

@@ -376,7 +376,14 @@ fn a_real_registry_release_resets_and_restores() {
     };
     let sha_of = |p: &Path| {
         use sha2::Digest;
-        format!("{:x}", sha2::Sha256::digest(fs::read(p).unwrap()))
+        use std::fmt::Write as _;
+        sha2::Sha256::digest(fs::read(p).unwrap()).iter().fold(
+            String::with_capacity(64),
+            |mut s, b| {
+                let _ = write!(s, "{b:02x}");
+                s
+            },
+        )
     };
     assert_eq!(drift::drift(&find(), &published), Drift::Pristine);
     let installed = find().vpks[0].file.clone();

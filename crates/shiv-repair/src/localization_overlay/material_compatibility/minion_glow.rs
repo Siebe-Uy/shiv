@@ -96,7 +96,10 @@ pub(super) fn build(resources: &ResourceSnapshot, paths: &[String]) -> Result<As
             bytes,
         );
     }
-    let namespace = format!("dmm/compatibility/materials/{:x}", hash.finalize());
+    let namespace = format!(
+        "dmm/compatibility/materials/{}",
+        crate::hex_lower(&hash.finalize())
+    );
     let mut assets = Assets::new();
     for target in TARGETS {
         let mut current = baseline(resources, &format!("{}_c", target.material))?

@@ -59,12 +59,12 @@ opt-level = 2
 opt-level = 2
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "dc55e616eab6fbc9512af17c9af13e5d7292e9fd" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "72d748a216f7f30f5dfe5d7fff569c70f0f20657" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "72d748a216f7f30f5dfe5d7fff569c70f0f20657" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "72d748a216f7f30f5dfe5d7fff569c70f0f20657" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "72d748a216f7f30f5dfe5d7fff569c70f0f20657" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "72d748a216f7f30f5dfe5d7fff569c70f0f20657" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "72d748a216f7f30f5dfe5d7fff569c70f0f20657" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "72d748a216f7f30f5dfe5d7fff569c70f0f20657" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "72d748a216f7f30f5dfe5d7fff569c70f0f20657" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "72d748a216f7f30f5dfe5d7fff569c70f0f20657" }

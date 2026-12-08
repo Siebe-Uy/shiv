@@ -407,9 +407,15 @@ fn import_skips_broken_entries_and_carries_on() {
     vpk(&extra, &["x/y.vmat_c"], "e");
     let sha = {
         use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
         let mut h = Sha256::new();
         h.update(fs::read(&extra).unwrap());
-        format!("{:x}", h.finalize())
+        h.finalize()
+            .iter()
+            .fold(String::with_capacity(64), |mut s, b| {
+                let _ = write!(s, "{b:02x}");
+                s
+            })
     };
     let size = fs::metadata(&extra).unwrap().len();
     doc.mods.extend([
