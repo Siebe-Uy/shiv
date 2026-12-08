@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.19.0" date="2026-12-08">
+      <description>
+        <p>add channel-aware floating update toast</p>
+      </description>
+    </release>
     <release version="0.18.1" date="2026-12-07">
       <description>
         <p>Fixes and performance work.</p>
