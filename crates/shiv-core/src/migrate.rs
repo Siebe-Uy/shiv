@@ -100,9 +100,6 @@ pub fn decode_mp1_code(code: &str) -> Result<Mp1Profile, MigrateError> {
     }
 
     let json_bytes = if raw.first() == Some(&b'{') || raw.first() == Some(&b'[') {
-        if raw.len() > MAX_MP1_JSON_BYTES {
-            return Err(MigrateError::TooLarge);
-        }
         raw
     } else {
         decompress_bounded(&raw)?
@@ -161,7 +158,7 @@ pub fn detect_managers_in(candidates: &[(ManagerKind, PathBuf)]) -> Vec<Detected
         let Ok(meta) = fs::symlink_metadata(root) else {
             continue;
         };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+        if crate::fs_util::is_dir_link(&meta) || !meta.is_dir() {
             continue;
         }
         let Ok(canonical) = fs::canonicalize(root) else {
@@ -222,7 +219,7 @@ fn scan_dir_shallow(
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if crate::fs_util::is_dir_link(&meta) {
             continue;
         }
         let name = entry.file_name();
@@ -260,6 +257,10 @@ fn standard_manager_roots() -> Vec<(ManagerKind, PathBuf)> {
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         base_dirs.push(home.join(".local/share"));
         base_dirs.push(home.join("Downloads"));
+    }
+    #[cfg(windows)]
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        base_dirs.push(profile.join("Downloads"));
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         base_dirs.push(local);
@@ -316,8 +317,13 @@ fn read_bounded<R: io::Read>(reader: R) -> Result<Vec<u8>, MigrateError> {
 
 fn decode_base64(input: &str) -> Result<Vec<u8>, MigrateError> {
     let mut clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut pad_count = 0usize;
     while clean.last() == Some(&b'=') {
         clean.pop();
+        pad_count += 1;
+    }
+    if pad_count > 2 || clean.len() % 4 == 1 || clean.contains(&b'=') {
+        return Err(MigrateError::BadBase64);
     }
     let mut out = Vec::with_capacity((clean.len() * 3) / 4);
     let mut acc: u32 = 0;
@@ -529,6 +535,14 @@ mod tests {
         ));
         assert!(matches!(
             decode_mp1_code("mp1:!!!"),
+            Err(MigrateError::BadBase64)
+        ));
+        assert!(matches!(
+            decode_mp1_code("mp1:A"),
+            Err(MigrateError::BadBase64)
+        ));
+        assert!(matches!(
+            decode_mp1_code("mp1:AA==="),
             Err(MigrateError::BadBase64)
         ));
 

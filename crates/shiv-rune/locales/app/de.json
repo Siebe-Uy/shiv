@@ -815,7 +815,7 @@
   "settings.uri.unregistered": "Nicht registriert. Registrieren, um GameBanana-1-Klick-Links direkt in Shiv zu öffnen.",
   "settings.uri.register_btn": "Registrieren",
   "settings.uri.unregister_btn": "Entfernen",
-  "settings.close_on_launch": "Shiv nach dem Starten von Deadlock automatisch schliessen",
+  "settings.close_on_launch": "Shiv nach dem Starten von Deadlock automatisch schließen",
   "profiles.import.tab.detect": "Manager erkennen",
   "profiles.import.bundle.extras": "Enthält {{profiles}} Profil(e) · {{crosshairs}} Fadenkreuz(e)",
   "profiles.import.bundle.apply_crosshair": "Gebündeltes Fadenkreuz in Steam-Benutzerkonfiguration übernehmen",

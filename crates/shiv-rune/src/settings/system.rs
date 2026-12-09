@@ -20,7 +20,7 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
     let game_panel = game_folder_section(ctx, hooks);
     let steam_panel = steam_trackers_section(ctx, hooks);
     let updates_panel = updates_section(ctx, hooks);
-    let uri_panel = uri_handler_card(ctx, hooks);
+    let uri_panel = cfg!(any(target_os = "linux", windows)).then(|| uri_handler_card(ctx, hooks));
     let sources_panel = registries_shortcut_row(ctx, hooks);
     let runtime_panel = runtime_card(ctx);
 
@@ -38,27 +38,33 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
                     .child(game_panel)
                     .child(steam_panel),
             )
-            .child(
-                col()
+            .child({
+                let right = col()
                     .grow(1.0)
                     .min_w(0.0)
                     .shrink()
                     .gap(14.0)
-                    .child(updates_panel)
-                    .child(uri_panel)
-                    .child(sources_panel)
-                    .child(runtime_panel),
-            )
+                    .child(updates_panel);
+                let right = if let Some(u) = uri_panel {
+                    right.child(u)
+                } else {
+                    right
+                };
+                right.child(sources_panel).child(runtime_panel)
+            })
     } else {
-        col()
+        let narrow = col()
             .w_full()
             .gap(14.0)
             .child(game_panel)
             .child(steam_panel)
-            .child(updates_panel)
-            .child(uri_panel)
-            .child(sources_panel)
-            .child(runtime_panel)
+            .child(updates_panel);
+        let narrow = if let Some(u) = uri_panel {
+            narrow.child(u)
+        } else {
+            narrow
+        };
+        narrow.child(sources_panel).child(runtime_panel)
     };
 
     col()

@@ -37,7 +37,7 @@ pub(crate) fn refresh_installed_ids<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             };
             let mut ids = BTreeSet::new();
             let mut files_by_id = BTreeMap::new();
-            for m in sidecar::group(&paths.addons) {
+            for m in sidecar::group_all_shards(&paths.addons) {
                 if let Some(sc) = m.sidecar {
                     if let Some(files) = sc.files {
                         let set: BTreeSet<String> = files
@@ -88,14 +88,21 @@ fn fetch_downloads_with_fallback(
     is_audio: bool,
 ) -> Result<Vec<DownloadFile>, String> {
     let client = Client::new(api_base);
+    let allow_gb = api_base == crate::DEFAULT_API_URL;
     match client.downloads(remote_id) {
-        Ok(files) if !files.is_empty() => Ok(files),
+        Ok(files) if !files.is_empty() || !allow_gb => Ok(files),
         Ok(_) => GameBananaClient::default()
             .download_files(remote_id, is_audio)
             .or(Ok(Vec::new())),
-        Err(err) => GameBananaClient::default()
-            .download_files(remote_id, is_audio)
-            .map_err(|_| err.to_string()),
+        Err(err) => {
+            if allow_gb {
+                GameBananaClient::default()
+                    .download_files(remote_id, is_audio)
+                    .map_err(|_| err.to_string())
+            } else {
+                Err(err.to_string())
+            }
+        }
     }
 }
 
@@ -581,7 +588,7 @@ fn run_download_install_blocking<S: 'static>(
     }
 
     let conflicts = if mod_dto.hero.is_some() {
-        let g = sidecar::group(&paths.addons);
+        let g = sidecar::group_all_shards(&paths.addons);
         sidecar::conflicts_with(&g, &sc.mod_id, |_| None)
     } else {
         Vec::new()

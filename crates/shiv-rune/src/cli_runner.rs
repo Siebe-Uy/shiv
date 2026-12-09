@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process;
+use std::time::{Duration, Instant};
 
 use shiv_api::{Client, DownloadFile, GameBananaClient, ModDto};
 use shiv_app::cli::{Cli, CliCommand, parse};
@@ -22,6 +23,22 @@ use shiv_core::vanilla;
 use shiv_core::vpk_inspect;
 use shiv_repair::{RepairStatus, apply_with, game_build, scan};
 
+#[cfg(windows)]
+fn attach_parent_console() {
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    // SAFETY: Win32 AttachConsole attaches the parent terminal for headless CLI
+    // commands on Windows GUI subsystem builds; failure when detached is benign.
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
 /// Run any CLI flag or subcommand before initializing the GUI window.
 ///
 /// Exits the process directly for `--help`, `--version`, invalid flags,
@@ -29,12 +46,24 @@ use shiv_repair::{RepairStatus, apply_with, game_build, scan};
 /// Returns `Some(uri)` when the GUI should start and handle the URI locally.
 #[must_use]
 pub(crate) fn dispatch_before_gui(api_url: &str) -> Option<String> {
-    match parse(std::env::args().skip(1), env!("CARGO_PKG_VERSION")) {
+    let mut utf8_args = Vec::new();
+    for raw in std::env::args_os().skip(1) {
+        let Ok(s) = raw.into_string() else {
+            attach_parent_console();
+            eprintln!("error: non-UTF-8 command-line argument");
+            process::exit(2);
+        };
+        utf8_args.push(s);
+    }
+
+    match parse(utf8_args, env!("CARGO_PKG_VERSION")) {
         Cli::Print(out) => {
+            attach_parent_console();
             println!("{out}");
             process::exit(0);
         }
         Cli::Fail(err) => {
+            attach_parent_console();
             eprintln!("{err}");
             process::exit(2);
         }
@@ -47,6 +76,7 @@ pub(crate) fn dispatch_before_gui(api_url: &str) -> Option<String> {
             uri
         }
         Cli::Command(cmd) => {
+            attach_parent_console();
             if let Err(err) = run_command(cmd, api_url) {
                 eprintln!("error: {err}");
                 process::exit(1);
@@ -92,6 +122,21 @@ fn run_command(cmd: CliCommand, api_url: &str) -> Result<(), String> {
     }
 }
 
+fn wait_and_restore_vanilla(paths: &GamePaths) {
+    let start_deadline = Instant::now() + Duration::from_secs(60);
+    while !game::running_at(&paths.root) && Instant::now() < start_deadline {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    if !game::running_at(&paths.root) {
+        let _ = vanilla::restore(paths);
+        return;
+    }
+    while game::running_at(&paths.root) {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let _ = vanilla::restore(paths);
+}
+
 fn run_launch(profile: Option<&str>, vanilla: bool, no_fix: bool) -> Result<(), String> {
     let (app_settings, paths) = resolve_paths()?;
     if game::running_at(&paths.root) {
@@ -112,10 +157,15 @@ fn run_launch(profile: Option<&str>, vanilla: bool, no_fix: bool) -> Result<(), 
             let _ = vanilla::restore(&paths);
             return Err(err.to_string());
         }
-        println!("Launched Deadlock in vanilla mode.");
+        println!("Launched Deadlock in vanilla mode; waiting for exit to restore mod mounts...");
+        wait_and_restore_vanilla(&paths);
+        println!("Restored mod mounts.");
         return Ok(());
     }
-    let _ = sync_shard_mounts(&paths);
+    if vanilla::is_active(&paths) {
+        vanilla::restore(&paths).map_err(|e| e.to_string())?;
+    }
+    sync_shard_mounts(&paths).map_err(|e| e.to_string())?;
     if !no_fix && app_settings.auto_fix_mods {
         let build = game_build(&paths).unwrap_or(0);
         let report = scan(&paths, build).map_err(|e| e.to_string())?;
@@ -236,6 +286,9 @@ fn run_profiles_list() -> Result<(), String> {
 
 fn run_profiles_switch(target: &str) -> Result<(), String> {
     let (_, paths) = resolve_paths()?;
+    if game::running_at(&paths.root) {
+        return Err("cannot switch profiles while Deadlock is running".to_owned());
+    }
     let loaded = profiles::load(&paths).map_err(|e| e.to_string())?;
     let target_id = find_profile_id(&loaded, target)?;
     profiles::switch(&paths, &target_id).map_err(|e| e.to_string())?;
@@ -243,28 +296,59 @@ fn run_profiles_switch(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn fetch_catalog(client: &Client) -> Result<Vec<ModDto>, String> {
+fn fetch_catalog(client: &Client, allow_gb_fallback: bool) -> Result<Vec<ModDto>, String> {
     match client.list_mods() {
-        Ok(mods) if !mods.is_empty() => Ok(mods),
+        Ok(mods) if !mods.is_empty() || !allow_gb_fallback => Ok(mods),
         Ok(_) => GameBananaClient::default()
-            .list_deadlock_mods(1)
+            .list_deadlock_mods(5)
             .map_err(|e| e.to_string()),
-        Err(err) => GameBananaClient::default()
-            .list_deadlock_mods(1)
-            .map_err(|_| err.to_string()),
+        Err(err) => {
+            if allow_gb_fallback {
+                GameBananaClient::default()
+                    .list_deadlock_mods(5)
+                    .map_err(|_| err.to_string())
+            } else {
+                Err(err.to_string())
+            }
+        }
     }
 }
 
-fn fetch_downloads(client: &Client, dto: &ModDto) -> Result<Vec<DownloadFile>, String> {
+fn fetch_downloads(
+    client: &Client,
+    dto: &ModDto,
+    allow_gb_fallback: bool,
+) -> Result<Vec<DownloadFile>, String> {
     match client.downloads(&dto.remote_id) {
-        Ok(files) if !files.is_empty() => Ok(files),
+        Ok(files) if !files.is_empty() || !allow_gb_fallback => Ok(files),
         Ok(_) => GameBananaClient::default()
             .download_files(&dto.remote_id, dto.is_audio)
             .map_err(|e| e.to_string()),
-        Err(err) => GameBananaClient::default()
-            .download_files(&dto.remote_id, dto.is_audio)
-            .map_err(|_| err.to_string()),
+        Err(err) => {
+            if allow_gb_fallback {
+                GameBananaClient::default()
+                    .download_files(&dto.remote_id, dto.is_audio)
+                    .map_err(|_| err.to_string())
+            } else {
+                Err(err.to_string())
+            }
+        }
     }
+}
+
+fn pick_update_file<'a>(
+    files: &'a [DownloadFile],
+    recorded: Option<&[String]>,
+) -> Option<&'a DownloadFile> {
+    if files.len() == 1 {
+        return files.first();
+    }
+    if let Some(prev) = recorded
+        && prev.len() == 1
+    {
+        return files.iter().find(|f| f.name.trim() == prev[0].trim());
+    }
+    None
 }
 
 fn safe_archive_name(raw: &str) -> &str {
@@ -284,9 +368,12 @@ fn run_update(api_url: &str) -> Result<(), String> {
     let (_, paths) = resolve_paths()?;
     let installed = sidecar::group_all_shards(&paths.addons);
     let client = Client::new(api_url);
-    let catalog: BTreeMap<String, ModDto> = fetch_catalog(&client)?
-        .into_iter()
-        .map(|m| (m.id.clone(), m))
+    let allow_gb_fallback = api_url == crate::DEFAULT_API_URL;
+    let raw_catalog = fetch_catalog(&client, allow_gb_fallback)?;
+    let by_id: BTreeMap<&str, &ModDto> = raw_catalog.iter().map(|m| (m.id.as_str(), m)).collect();
+    let by_remote: BTreeMap<&str, &ModDto> = raw_catalog
+        .iter()
+        .map(|m| (m.remote_id.as_str(), m))
         .collect();
 
     let mut updated = 0usize;
@@ -298,7 +385,12 @@ fn run_update(api_url: &str) -> Result<(), String> {
         if sidecar::is_local(&sc.mod_id) || sc.mod_id.starts_with(complock::MOD_PREFIX) {
             continue;
         }
-        let Some(dto) = catalog.get(&sc.mod_id) else {
+        let dto = by_id.get(sc.mod_id.as_str()).copied().or_else(|| {
+            sc.mod_id
+                .strip_prefix("gb-")
+                .and_then(|rid| by_remote.get(rid).copied())
+        });
+        let Some(dto) = dto else {
             continue;
         };
         let Some(ver) = dto.version() else {
@@ -308,10 +400,17 @@ fn run_update(api_url: &str) -> Result<(), String> {
         if drift(item, &Published::Current(revs)) != Drift::UpdateAvailable {
             continue;
         }
-        let files = fetch_downloads(&client, dto)?;
-        let Some(dl) = files.first() else {
+        let files = fetch_downloads(&client, dto, allow_gb_fallback)?;
+        let Some(dl) = pick_update_file(&files, sc.files.as_deref()) else {
+            println!(
+                "Skipping {}: multiple download variants available (update in GUI).",
+                dto.name
+            );
             continue;
         };
+        if !dl.url.starts_with("https://") || dl.url.chars().any(char::is_control) {
+            return Err(format!("refused unsafe download URL for {}", dto.name));
+        }
         let dest = tempdir.path().join(safe_archive_name(&dl.name));
         client
             .fetch(&dl.url, &dest, |_, _| {})

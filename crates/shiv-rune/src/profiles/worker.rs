@@ -15,8 +15,7 @@ use shiv_core::crosshair;
 use shiv_core::game::{self, GamePaths};
 use shiv_core::install::{InstallGuard, ModMeta, install_with_cancel};
 use shiv_core::interchange::{
-    self, BundlePreview, ImportReport, InterchangeCrosshair, InterchangeProfile, ProfileEntry,
-    RemoteRef,
+    self, BundlePreview, ImportReport, InterchangeCrosshair, InterchangeProfile, RemoteRef,
 };
 use shiv_core::migrate::{self, DetectedManager, Mp1Profile};
 use shiv_core::profiles::{self, ProfileSummary};
@@ -345,17 +344,6 @@ pub(crate) fn export_profile_bundle<S: 'static>(
                     )
                 })
                 .collect();
-            let summary = profiles::inspect_profile(&paths, &id).unwrap_or_default();
-            let profile_entries = summary
-                .mods
-                .iter()
-                .enumerate()
-                .map(|(i, m)| ProfileEntry {
-                    mod_key: m.mod_id.clone(),
-                    enabled: m.enabled,
-                    order: i64::try_from(i).unwrap_or(i64::MAX),
-                })
-                .collect();
             let mut crosshairs = Vec::new();
             let crosshair_key = if let Ok(steam) = crosshair::locate_steam()
                 && let Ok(user_dir) = crosshair::user_dir(&steam)
@@ -376,7 +364,7 @@ pub(crate) fn export_profile_bundle<S: 'static>(
                 name: profile_name.clone(),
                 active: true,
                 description: None,
-                mods: profile_entries,
+                mods: Vec::new(),
                 crosshair_key,
                 autoexec: None,
             };
@@ -488,7 +476,7 @@ fn import_bundle_blocking(
     name: &str,
     desc: &str,
     apply_crosshair: bool,
-) -> Result<ImportReport, String> {
+) -> Result<(ImportReport, Option<String>), String> {
     let paths = locate_game().map_err(|e| e.to_string())?;
     if game::running_at(&paths.root) {
         return Err(i18n::profiles_game_running_locked().into());
@@ -524,14 +512,22 @@ fn import_bundle_blocking(
         )
         .map_err(|e| e.to_string())?,
     };
-    if apply_crosshair
-        && let Ok(Some(cfg)) = interchange::import_crosshair(bundle_path)
-        && let Ok(steam) = crosshair::locate_steam()
-        && let Ok(user_dir) = crosshair::user_dir(&steam)
-    {
-        let _ = crosshair::apply(&paths, &user_dir, &cfg);
+    let mut warning = None;
+    if apply_crosshair {
+        match interchange::import_crosshair(bundle_path) {
+            Ok(Some(cfg)) => {
+                let res = crosshair::locate_steam()
+                    .and_then(|steam| crosshair::user_dir(&steam))
+                    .and_then(|user_dir| crosshair::apply(&paths, &user_dir, &cfg));
+                if let Err(err) = res {
+                    warning = Some(format!("Crosshair not applied: {err}"));
+                }
+            }
+            Ok(None) => {}
+            Err(err) => warning = Some(format!("Crosshair not read: {err}")),
+        }
     }
-    Ok(report)
+    Ok((report, warning))
 }
 
 pub(crate) fn run_bundle_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
@@ -568,16 +564,22 @@ pub(crate) fn run_bundle_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             handle.update(move |app, _| {
                 let p = write(app);
                 match res {
-                    Ok(Ok(report)) => {
+                    Ok(Ok((report, warning))) => {
                         p.import_modal = None;
-                        p.banner = Some((
-                            Tone::Ok,
-                            i18n::profiles_import_bundle_done(
-                                report.installed.len(),
-                                report.adopted.len(),
-                                report.skipped.len(),
-                            ),
-                        ));
+                        let mut msg = i18n::profiles_import_bundle_done(
+                            report.installed.len(),
+                            report.adopted.len(),
+                            report.skipped.len(),
+                        );
+                        let tone = if let Some(w) = warning {
+                            msg.push_str("  (");
+                            msg.push_str(&w);
+                            msg.push(')');
+                            Tone::Warn
+                        } else {
+                            Tone::Ok
+                        };
+                        p.banner = Some((tone, msg));
                         refresh(app, true, hooks);
                         if target == BundleDest::ActiveProfile {
                             on_switched(app);
@@ -624,13 +626,9 @@ fn resolve_shared_mods(
             .submission_type
             .as_deref()
             .map(|t| t.eq_ignore_ascii_case("sound"));
-        let dto = catalog
-            .iter()
-            .find(|c| {
-                c.remote_id == shared.remote_id
-                    && want_audio.is_none_or(|audio| c.is_audio == audio)
-            })
-            .or_else(|| catalog.iter().find(|c| c.remote_id == shared.remote_id));
+        let dto = catalog.iter().find(|c| {
+            c.remote_id == shared.remote_id && want_audio.is_none_or(|audio| c.is_audio == audio)
+        });
         if let Some(dto) = dto {
             matched.push(ResolvedShareMod {
                 dto: dto.clone(),
@@ -729,9 +727,15 @@ fn resolve_share_input_blocking(
         let col = GameBananaClient::default()
             .collection(&id)
             .map_err(|e| e.to_string())?;
+        let mut seen = std::collections::BTreeSet::new();
         let shared_mods: Vec<SharedProfileMod> = col
             .items
             .iter()
+            .filter(|item| {
+                (item.model_name.eq_ignore_ascii_case("mod")
+                    || item.model_name.eq_ignore_ascii_case("sound"))
+                    && seen.insert((item.model_name.to_ascii_lowercase(), item.id.clone()))
+            })
             .map(|item| SharedProfileMod {
                 remote_id: item.id.clone(),
                 submission_type: Some(item.model_name.clone()),
@@ -771,6 +775,7 @@ fn preview_from_mp1(prof: &Mp1Profile, label: &str, catalog: &[ModDto]) -> Share
     let shared_mods: Vec<SharedProfileMod> = prof
         .mods
         .iter()
+        .filter(|m| m.enabled)
         .map(|m| SharedProfileMod {
             remote_id: m.remote_id.clone(),
             submission_type: Some(if m.is_audio { "sound" } else { "mod" }.to_owned()),

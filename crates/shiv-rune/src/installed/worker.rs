@@ -380,10 +380,12 @@ pub(super) fn run_edit_save<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             let paths = locate_game().map_err(|e| e.to_string())?;
             let sc = if modal.adopt {
                 let target = raw_mod.ok_or_else(|| i18n::installed_err_mod_missing().to_owned())?;
-                sidecar::adopt(&paths.addons, &target, &new_name, new_notes)
+                let shard_dir = sidecar::shard_dir_of(&paths.addons, &target);
+                sidecar::adopt(&shard_dir, &target, &new_name, new_notes)
                     .map_err(|e| e.to_string())?
             } else {
-                sidecar::edit(&paths.addons, &modal.mod_id, &new_name, new_notes)
+                let shard_dir = sidecar::find_mod_dir(&paths.addons, &modal.mod_id);
+                sidecar::edit(&shard_dir, &modal.mod_id, &new_name, new_notes)
                     .map_err(|e| e.to_string())?
             };
             if let Some(slot) = pak_num

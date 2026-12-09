@@ -1142,16 +1142,17 @@ fn import_detect_body<S: 'static>(
                 .color(p.text_muted),
             );
         let mut actions = row().w_full().gap(6.0).wrap();
-        if let Some(bundle) = mgr.bundle_paths.first().cloned() {
+        for (b_idx, bundle) in mgr.bundle_paths.iter().take(3).enumerate() {
+            let bundle_clone = bundle.clone();
             let mut bbtn = Button::new(i18n::profiles_detect_import_bundle())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut S| load_detected_bundle(s, bundle.clone(), hooks));
+                .on_press(move |s: &mut S| load_detected_bundle(s, bundle_clone.clone(), hooks));
             if locked {
                 bbtn = bbtn.state(KitState::Disabled);
             }
             actions = actions.child(
-                el().key(format!("prof-detect-bundle-{idx}"))
+                el().key(format!("prof-detect-bundle-{idx}-{b_idx}"))
                     .child(bbtn.build(kit)),
             );
         }

@@ -210,8 +210,6 @@ struct SubfeedRecordWire {
     submitter: Option<NamedWire>,
     #[serde(rename = "_nLikeCount", default)]
     like_count: Option<u64>,
-    #[serde(rename = "_nViewCount", default)]
-    view_count: Option<u64>,
     #[serde(
         rename = "_bHasFiles",
         default,
@@ -457,7 +455,7 @@ impl GameBananaClient {
                 let name = f.name.filter(|n| !n.trim().is_empty())?;
                 let url = f
                     .download_url
-                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+                    .filter(|u| u.starts_with("https://") && !u.chars().any(char::is_control))?;
                 Some((
                     f.added,
                     DownloadFile {
@@ -540,7 +538,7 @@ impl GameBananaClient {
                     category: rec.root_category.and_then(|c| c.name),
                     author: rec.submitter.and_then(|s| s.name),
                     likes: rec.like_count.unwrap_or(0),
-                    download_count: rec.view_count.unwrap_or(0),
+                    download_count: 0,
                     downloadable: rec.has_files,
                     images,
                     thumbnail_url,

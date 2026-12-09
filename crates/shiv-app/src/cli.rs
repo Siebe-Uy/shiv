@@ -70,7 +70,7 @@ where
     S: AsRef<str>,
 {
     let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
-    if items.is_empty() {
+    if items.is_empty() || (items.len() == 1 && items[0].starts_with("-psn_")) {
         return Cli::Run { uri: None };
     }
 
@@ -181,6 +181,7 @@ mod tests {
     #[test]
     fn no_args_runs_gui() {
         assert_eq!(parse::<[&str; 0], _>([], "0.1.0"), Cli::Run { uri: None });
+        assert_eq!(parse(["-psn_0_12345"], "0.1.0"), Cli::Run { uri: None });
     }
 
     #[test]

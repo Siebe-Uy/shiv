@@ -254,7 +254,9 @@ impl InstalledState {
         });
     }
 
-    pub(crate) fn set_conflicts(&mut self, report: ConflictReport) {
+    pub(crate) fn set_conflicts(&mut self, mut report: ConflictReport) {
+        report.conflicts.clear();
+        report.conflicts.shrink_to_fit();
         let mut counts = BTreeMap::new();
         for pair in &report.pairs {
             *counts.entry(pair.loser_id.clone()).or_insert(0) += pair.file_count;

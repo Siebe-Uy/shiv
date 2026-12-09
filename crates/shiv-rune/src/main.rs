@@ -1185,11 +1185,12 @@ impl State {
     ) -> Result<CatalogLoadData, String> {
         let use_disk_cache = api_url == DEFAULT_API_URL;
         let mut cached_etag = None;
-        let mut had_cache = false;
+        let mut cached_mods = None;
         if use_disk_cache && let Some(cached) = catalog_cache::load() {
             cached_etag = cached.etag;
-            had_cache = true;
-            let cached_bundle = build_catalog_bundle(cached.mods, Vec::new());
+            let live_mods = cached.mods.clone();
+            cached_mods = Some(cached.mods);
+            let cached_bundle = build_catalog_bundle(live_mods, Vec::new());
             catalog_handle.update(move |s, tx| {
                 s.browse.apply_loaded_bundle(cached_bundle, Vec::new());
                 s.flush_pending_clipboard();
@@ -1198,6 +1199,7 @@ impl State {
                 }
             });
         }
+        let had_cache = cached_mods.is_some();
 
         let client = Client::new(api_url);
         let live_result = client.list_mods_conditional(cached_etag.as_deref());
@@ -1223,11 +1225,15 @@ impl State {
                 Some(build_catalog_bundle(resp.mods, loaded))
             }
             Ok(None) => {
+                if !had_cache {
+                    return Err(
+                        "server returned 304 Not Modified without a local catalog cache".to_owned(),
+                    );
+                }
                 if !loaded.is_empty()
-                    && use_disk_cache
-                    && let Some(cached) = catalog_cache::load()
+                    && let Some(mods) = cached_mods
                 {
-                    Some(build_catalog_bundle(cached.mods, loaded))
+                    Some(build_catalog_bundle(mods, loaded))
                 } else {
                     None
                 }
@@ -1235,18 +1241,17 @@ impl State {
             Err(err) => {
                 if had_cache {
                     if !loaded.is_empty()
-                        && let Some(cached) = catalog_cache::load()
+                        && let Some(mods) = cached_mods
                     {
-                        Some(build_catalog_bundle(cached.mods, loaded))
+                        Some(build_catalog_bundle(mods, loaded))
                     } else {
                         None
                     }
-                } else if let Ok(gb_mods) = GameBananaClient::default().list_deadlock_mods(5)
+                } else if use_disk_cache
+                    && let Ok(gb_mods) = GameBananaClient::default().list_deadlock_mods(5)
                     && !gb_mods.is_empty()
                 {
-                    if use_disk_cache {
-                        let _ = catalog_cache::save(None, &gb_mods);
-                    }
+                    let _ = catalog_cache::save(None, &gb_mods);
                     Some(build_catalog_bundle(gb_mods, loaded))
                 } else {
                     return Err(err.to_string());
@@ -1300,6 +1305,7 @@ impl State {
                     }
                     Ok(Err(err)) | Err(err) => {
                         s.browse.status = LoadStatus::Error(err);
+                        s.flush_pending_clipboard();
                     }
                 });
             },
@@ -1425,14 +1431,13 @@ impl State {
                         .bundle
                         .mods
                         .iter()
-                        .find(|m| m.remote_id == *remote_id)
+                        .find(|m| m.remote_id == *remote_id && m.is_audio == audio)
                         .map(|m| m.id.clone())
                 {
                     self.open_browse_mod(&id);
                     browse::start_install(self, id, browse_hooks());
                     return;
                 }
-                let _ = audio;
                 self.installed.open_local_modal(&archive_url, "");
                 self.set_screen(Screen::Installed);
             }
@@ -1484,7 +1489,7 @@ impl State {
                     .bundle
                     .mods
                     .iter()
-                    .find(|m| m.remote_id == remote_id)
+                    .find(|m| m.remote_id == remote_id && m.is_audio == audio)
                     .map(|m| m.id.clone())
                 {
                     self.open_browse_mod(&id);
