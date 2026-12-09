@@ -1,0 +1,41 @@
+{
+  "favicon": "/shiv-icon.svg",
+  "social": [
+    {
+      "label": "GitHub",
+      "icon": "github",
+      "href": "https://github.com/baxter-society/shiv"
+    }
+  ],
+  "sidebar": [
+    {
+      "label": "Overview",
+      "items": [
+        { "label": "Home", "link": "/" },
+        { "label": "Features", "link": "/features/" },
+        { "label": "Install", "link": "/install/" },
+        { "label": "Comparison", "link": "/comparison/" },
+        { "label": "Screenshots", "link": "/screenshots/" },
+        { "label": "Changelog", "link": "/changelog/" }
+      ]
+    },
+    {
+      "label": "Performance",
+      "items": [
+        { "label": "Hardware Results", "link": "/performance/results/" },
+        { "label": "Proof Plan & Gates", "link": "/performance/proof-plan/" },
+        { "label": "Baseline History", "link": "/performance/history/" }
+      ]
+    },
+    {
+      "label": "Engineering",
+      "collapsed": true,
+      "items": [
+        { "label": "Code Quality", "link": "/engineering/code-quality/" },
+        { "label": "Engineering Core", "link": "/engineering/engineering-core/" },
+        { "label": "Repair Port", "link": "/engineering/repair-port/" },
+        { "label": "Toolkit", "link": "/engineering/toolkit/" }
+      ]
+    }
+  ]
+}

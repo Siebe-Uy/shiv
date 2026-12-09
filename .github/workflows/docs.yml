@@ -1,0 +1,103 @@
+name: Deploy Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "README.md"
+      - "cliff.toml"
+      - "crates/shiv-rune/Cargo.toml"
+      - "style/**"
+      - "scripts/build_site_docs.py"
+      - ".github/workflows/docs.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+env:
+  SITE_BASE: "/shiv"
+  # Pinned and verified below. Keep in sync with release.yml.
+  GIT_CLIFF_URL: https://github.com/orhun/git-cliff/releases/download/v2.14.2/git-cliff-2.14.2-x86_64-unknown-linux-gnu.tar.gz
+  GIT_CLIFF_SHA256: 24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install git-cliff
+        run: |
+          mkdir -p "$RUNNER_TEMP/git-cliff"
+          curl -fsSL -o "$RUNNER_TEMP/git-cliff.tar.gz" "$GIT_CLIFF_URL"
+          echo "$GIT_CLIFF_SHA256  $RUNNER_TEMP/git-cliff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/git-cliff.tar.gz" -C "$RUNNER_TEMP/git-cliff" --strip-components=1
+          "$RUNNER_TEMP/git-cliff/git-cliff" --version
+      - name: Generate full changelog from commits
+        run: |
+          set -euo pipefail
+          body=$(cat <<'EOF'
+          {%- if commits | length > 0 -%}
+          {%- if version %}
+          ## [{{ version }}](https://github.com/<REPO>/releases/tag/{{ version }}) — {{ timestamp | date(format="%Y-%m-%d") }}
+          {%- else %}
+          ## Unreleased
+          {%- endif %}
+
+          {% for entry in commits | commit_groups(groups=commit_parsers_groups) %}\
+          ### {{ entry.group | striptags | trim | upper_first }}
+
+          {% for commit in entry.commits %}\
+          - {% if commit.breaking %}**Breaking change:** {% endif %}{{ commit.message | upper_first }}
+          {% endfor %}
+          {% endfor %}\
+          {% if previous.version and version %}\
+          **Full Changelog**: [{{ previous.version }}...{{ version }}](https://github.com/<REPO>/compare/{{ previous.version }}...{{ version }})
+
+          {% endif %}
+          {%- endif -%}
+          EOF
+          )
+          "$RUNNER_TEMP/git-cliff/git-cliff" --strip header --body "$body" \
+            | sed "s|<REPO>|$GITHUB_REPOSITORY|g" > "$RUNNER_TEMP/changelog.md"
+      - name: Stage Starlight site content
+        run: |
+          python3 scripts/build_site_docs.py \
+            --out _site_docs \
+            --base "$SITE_BASE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --changelog-file "$RUNNER_TEMP/changelog.md"
+      - name: Build Starlight site
+        uses: peteretelej/starlight-action@46e05cb7c9cfc5e1e3fe49f8fd4307c57348f935 # v1.0.5
+        with:
+          docs: _site_docs
+          title: Shiv
+          description: Lean, fast, GPU-accelerated Deadlock mod manager built in Rust — zero Electron, zero bloat.
+          logo: style/svg/shiv-icon.svg
+          base: ${{ env.SITE_BASE }}
+          config: docs/site/starlight.config.json
+          custom_css: docs/site/brass-noir.css
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
