@@ -46,7 +46,13 @@ class CiScopeTests(unittest.TestCase):
         self.assertEqual(got, {"shiv-rune"})
 
     def test_prose_and_scripts_affect_no_crate(self) -> None:
-        self.assertEqual(cs.affected_crates(["README.md", "scripts/x.py"], DEPS), set())
+        self.assertEqual(
+            cs.affected_crates(
+                ["README.md", "scripts/x.py", ".gitignore", ".github/workflows/docs.yml"],
+                DEPS,
+            ),
+            set(),
+        )
 
     def test_lockfile_affects_everything(self) -> None:
         self.assertIsNone(cs.affected_crates(["Cargo.lock"], DEPS))
