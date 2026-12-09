@@ -29,16 +29,18 @@ pub(crate) struct UiPrefs {
     pub(crate) mode: ColorMode,
     pub(crate) lang: LangPref,
     pub(crate) sidebar_collapsed: bool,
+    pub(crate) browse_list_view: bool,
 }
 
 impl UiPrefs {
     pub(crate) fn encode(self) -> String {
         format!(
-            "theme={}\nmode={}\nlang={}\nsidebar_collapsed={}\n",
+            "theme={}\nmode={}\nlang={}\nsidebar_collapsed={}\nbrowse_list_view={}\n",
             self.theme.id(),
             self.mode.id(),
             self.lang.encode_id(),
             u8::from(self.sidebar_collapsed),
+            u8::from(self.browse_list_view),
         )
     }
 
@@ -53,6 +55,7 @@ impl UiPrefs {
                 "mode" => out.mode = ColorMode::from_id(v),
                 "lang" => out.lang = LangPref::decode_id(v),
                 "sidebar_collapsed" => out.sidebar_collapsed = parse_bool(v),
+                "browse_list_view" => out.browse_list_view = parse_bool(v),
                 _ => {}
             }
         }

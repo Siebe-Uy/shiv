@@ -48,7 +48,15 @@ fn active_screen_content(
     overlay_layer: &mut Vec<El>,
 ) -> El {
     match s.screen {
-        Screen::Browse => browse::view(&s.browse, s.launch.running, p, kit, browse_hooks()),
+        Screen::Browse => browse::view(
+            &s.browse,
+            s.launch.running,
+            stage_width,
+            p,
+            kit,
+            browse_hooks(),
+            overlay_layer,
+        ),
         Screen::Installed => {
             installed::view(&s.installed, s.launch.running, p, kit, installed_hooks())
         }

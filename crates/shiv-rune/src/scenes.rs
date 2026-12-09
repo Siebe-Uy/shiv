@@ -68,6 +68,7 @@ pub(crate) fn load_browse_dark(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Browse,
     );
@@ -107,6 +108,7 @@ pub(crate) fn load_installed_scene(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Installed,
     );
@@ -121,6 +123,7 @@ pub(crate) fn load_crosshair_scene(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Crosshair,
     );
@@ -135,6 +138,7 @@ pub(crate) fn load_complock_dark(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::CompLock,
     );
@@ -150,6 +154,7 @@ pub(crate) fn load_complock_light(s: &mut State) {
             mode: ColorMode::Light,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::CompLock,
     );
@@ -165,6 +170,7 @@ pub(crate) fn load_complock_compare(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::CompLock,
     );
@@ -185,6 +191,7 @@ pub(crate) fn load_gameinfo_scene(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Performance,
     );
@@ -199,6 +206,7 @@ pub(crate) fn load_repair_scene(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Repair,
     );
@@ -213,6 +221,7 @@ pub(crate) fn load_profiles_scene(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Profiles,
     );
@@ -227,6 +236,7 @@ pub(crate) fn load_activity_scene(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Activity,
     );
@@ -241,6 +251,7 @@ pub(crate) fn load_sidebar_collapsed(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: true,
+            browse_list_view: false,
         },
         Screen::CompLock,
     );
@@ -290,6 +301,7 @@ fn load_complock_locale(
             mode,
             lang: LangPref::Fixed(locale_id),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::CompLock,
     );
@@ -305,6 +317,7 @@ pub(crate) fn load_settings_dark(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Settings,
     );
@@ -326,6 +339,7 @@ pub(crate) fn load_settings_brass(s: &mut State) {
             mode: ColorMode::Dark,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Settings,
     );
@@ -340,6 +354,7 @@ pub(crate) fn load_settings_system(s: &mut State) {
             mode: ColorMode::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
+            browse_list_view: false,
         },
         Screen::Settings,
     );
