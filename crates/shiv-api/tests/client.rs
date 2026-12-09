@@ -560,3 +560,187 @@ fn share_profile_posts_v3_payload_with_zero_telemetry_hardware_id() {
         .expect_err("server error status must fail");
     assert!(err.to_string().contains("rate limited"), "{err}");
 }
+
+#[test]
+fn fetch_resumes_truncated_download_via_range() {
+    use std::io::Write;
+    let payload: Vec<u8> = (0..10_000)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let split = 4_096usize;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let p_clone = payload.clone();
+
+    thread::spawn(move || {
+        // First connection sends the first `split` bytes with ETag then drops.
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                p_clone.len()
+            );
+            let _ = sock.write_all(hdr.as_bytes());
+            let _ = sock.write_all(&p_clone[..split]);
+        }
+        // Second connection asserts Range + If-Range and sends 206 with the rest.
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let n = sock.read(&mut req_buf).unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+            assert!(
+                req_str.contains(&format!("range: bytes={split}-")),
+                "missing Range header:\n{req_str}"
+            );
+            assert!(
+                req_str.contains("if-range: \"v1\""),
+                "missing If-Range header:\n{req_str}"
+            );
+            let hdr = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                split,
+                p_clone.len() - 1,
+                p_clone.len(),
+                p_clone.len() - split
+            );
+            let _ = sock.write_all(hdr.as_bytes());
+            let _ = sock.write_all(&p_clone[split..]);
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("mod.zip");
+    let mut progress_points = Vec::new();
+    Client::new("http://unused")
+        .fetch(&format!("http://{addr}/mod.zip"), &dest, |done, total| {
+            progress_points.push((done, total));
+        })
+        .unwrap();
+
+    assert_eq!(std::fs::read(&dest).unwrap(), payload);
+    assert!(!dir.path().join("mod.zip.part").exists());
+    assert!(!dir.path().join("mod.zip.part.meta").exists());
+    assert_eq!(
+        progress_points.last().copied(),
+        Some((10_000, Some(10_000)))
+    );
+    assert!(
+        progress_points.windows(2).all(|w| w[0].0 <= w[1].0),
+        "progress must stay monotonic across resume: {progress_points:?}"
+    );
+}
+
+#[test]
+fn fetch_retries_transient_503_and_succeeds() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let url = stub(2, move |_| {
+        if hits_srv.fetch_add(1, Ordering::SeqCst) == 0 {
+            Response::from_string("busy").with_status_code(503)
+        } else {
+            Response::from_data(b"ok-after-retry".to_vec())
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("m.zip");
+    Client::new(&url)
+        .fetch(&format!("{url}/f"), &dest, |_, _| {})
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"ok-after-retry");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn fetch_does_not_retry_404() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let url = stub(2, move |_| {
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        Response::from_string("missing").with_status_code(404)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("m.zip");
+    let err = Client::new(&url)
+        .fetch(&format!("{url}/f"), &dest, |_, _| {})
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Http { status: 404, .. }), "{err:?}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn fetch_falls_back_to_full_body_when_server_ignores_range() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let full = b"0123456789abcdefghij".to_vec();
+    let full_srv = full.clone();
+
+    thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                full_srv.len()
+            );
+            let _ = sock.write_all(hdr.as_bytes());
+            let _ = sock.write_all(&full_srv[..5]);
+        }
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                full_srv.len()
+            );
+            let _ = sock.write_all(hdr.as_bytes());
+            let _ = sock.write_all(&full_srv);
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("m.zip");
+    Client::new("http://unused")
+        .fetch(&format!("http://{addr}/f"), &dest, |_, _| {})
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), full);
+}
+
+#[test]
+fn fetch_rejects_mismatched_content_range() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n0123456789",
+            );
+        }
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-19/20\r\nContent-Length: 20\r\nConnection: close\r\n\r\n01234567890123456789",
+            );
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("m.zip");
+    let err = Client::new("http://unused")
+        .fetch(&format!("http://{addr}/f"), &dest, |_, _| {})
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Parse(_)), "{err:?}");
+    assert!(!dest.exists());
+    assert!(!dir.path().join("m.zip.part").exists());
+    assert!(!dir.path().join("m.zip.part.meta").exists());
+}

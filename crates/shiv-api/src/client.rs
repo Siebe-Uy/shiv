@@ -1,8 +1,10 @@
-use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
 use crate::dto::{
@@ -19,6 +21,17 @@ const JSON_LIMIT: u64 = 64 * 1024 * 1024;
 const PROFILE_JSON_LIMIT: u64 = 2 * 1024 * 1024;
 const MAX_SHARED_MODS: usize = 500;
 const MAX_DOWNLOAD_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_PART_META_BYTES: usize = 4096;
+const MAX_DOWNLOAD_ATTEMPTS: usize = 3;
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(100), Duration::from_millis(250)];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PartMeta {
+    url: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    total: Option<u64>,
+}
 
 /// Blocking HTTP client for the Deadlock Mods API and artifact downloads.
 pub struct Client {
@@ -56,6 +69,75 @@ fn part_path(dest: &Path) -> PathBuf {
     let mut s = dest.as_os_str().to_owned();
     s.push(".part");
     PathBuf::from(s)
+}
+
+fn meta_path(dest: &Path) -> PathBuf {
+    let mut s = dest.as_os_str().to_owned();
+    s.push(".part.meta");
+    PathBuf::from(s)
+}
+
+fn read_part_meta(path: &Path) -> Option<PartMeta> {
+    let file = File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(u64::try_from(MAX_PART_META_BYTES).unwrap_or(u64::MAX) + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > MAX_PART_META_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&buf).ok()
+}
+
+fn write_part_meta(path: &Path, meta: &PartMeta) {
+    if let Ok(bytes) = serde_json::to_vec(meta)
+        && bytes.len() <= MAX_PART_META_BYTES
+    {
+        let _ = fs::write(path, bytes);
+    }
+}
+
+fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> {
+    let rest = header.trim().strip_prefix("bytes ")?.trim();
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_s, end_s) = range_part.split_once('-')?;
+    let start: u64 = start_s.trim().parse().ok()?;
+    let end: u64 = end_s.trim().parse().ok()?;
+    let total: u64 = total_part.trim().parse().ok()?;
+    if start > end || end >= total {
+        return None;
+    }
+    Some((start, end, total))
+}
+
+fn is_retryable(err: &ApiError) -> bool {
+    match err {
+        ApiError::Incomplete { .. } => true,
+        ApiError::Network(msg) => !msg.contains("byte limit"),
+        ApiError::Http { status, .. } => matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+        ApiError::Cancelled
+        | ApiError::RedirectRefused(_)
+        | ApiError::EmptyDownload
+        | ApiError::Parse(_)
+        | ApiError::Io(_)
+        | ApiError::Signature(_) => false,
+    }
+}
+
+fn wait_backoff(delay: Duration, cancel: &AtomicBool) -> bool {
+    let deadline = Instant::now() + delay;
+    while Instant::now() < deadline {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let step = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(20));
+        if !step.is_zero() {
+            std::thread::sleep(step);
+        }
+    }
+    !cancel.load(Ordering::Relaxed)
 }
 
 impl Client {
@@ -320,35 +402,109 @@ impl Client {
         url: &str,
         dest: &Path,
         cancel: &AtomicBool,
-        progress: impl FnMut(u64, Option<u64>),
-        allowed_origins: Option<&[String]>,
-    ) -> Result<(), ApiError> {
-        let part = part_path(dest);
-        let result = Self::fetch_to_part(url, &part, cancel, progress, allowed_origins)
-            .and_then(|()| fs::rename(&part, dest).map_err(ApiError::from));
-        if result.is_err() {
-            let _ = fs::remove_file(&part);
-        }
-        result
-    }
-
-    #[allow(
-        clippy::large_stack_arrays,
-        reason = "64 KiB read buffer avoids heap allocation"
-    )]
-    fn fetch_to_part(
-        url: &str,
-        part: &Path,
-        cancel: &AtomicBool,
         mut progress: impl FnMut(u64, Option<u64>),
         allowed_origins: Option<&[String]>,
     ) -> Result<(), ApiError> {
-        let cancelled = || cancel.load(Ordering::Relaxed);
-        if cancelled() {
-            return Err(ApiError::Cancelled);
+        let part = part_path(dest);
+        let meta = meta_path(dest);
+        let mut last_err = None;
+
+        for attempt in 0..MAX_DOWNLOAD_ATTEMPTS {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = fs::remove_file(&part);
+                let _ = fs::remove_file(&meta);
+                return Err(ApiError::Cancelled);
+            }
+            match Self::fetch_to_part(url, &part, &meta, cancel, &mut progress, allowed_origins) {
+                Ok(()) => {
+                    let res = fs::rename(&part, dest).map_err(ApiError::from);
+                    let _ = fs::remove_file(&meta);
+                    if res.is_err() {
+                        let _ = fs::remove_file(&part);
+                    }
+                    return res;
+                }
+                Err(ApiError::Http { status: 416, .. }) if part.exists() => {
+                    let _ = fs::remove_file(&part);
+                    let _ = fs::remove_file(&meta);
+                    last_err = Some(ApiError::Http {
+                        status: 416,
+                        url: url.to_owned(),
+                    });
+                }
+                Err(err) => {
+                    let retry_delay = RETRY_DELAYS.get(attempt).copied();
+                    let retry = retry_delay.is_some() && is_retryable(&err);
+                    last_err = Some(err);
+                    if !retry {
+                        break;
+                    }
+                    if let Some(delay) = retry_delay
+                        && !wait_backoff(delay, cancel)
+                    {
+                        last_err = Some(ApiError::Cancelled);
+                        break;
+                    }
+                }
+            }
         }
-        let download = shared_download_agent();
-        let mut resp = get_with_redirects(&download, url, &[], allowed_origins)?;
+
+        let _ = fs::remove_file(&part);
+        let _ = fs::remove_file(&meta);
+        Err(last_err.unwrap_or(ApiError::EmptyDownload))
+    }
+
+    fn open_part_writer(
+        url: &str,
+        part: &Path,
+        meta_file: &Path,
+        resume_offset: u64,
+        resp: &ureq::http::Response<ureq::Body>,
+    ) -> Result<(u64, Option<u64>, BufWriter<File>), ApiError> {
+        let status = resp.status().as_u16();
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let last_modified = resp
+            .headers()
+            .get("last-modified")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+
+        if resume_offset > 0 && status == 206 {
+            let Some(range_hdr) = resp
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+            else {
+                return Err(ApiError::Parse("206 response missing Content-Range".into()));
+            };
+            let Some((start, _end, total)) = parse_content_range(range_hdr) else {
+                return Err(ApiError::Parse(format!(
+                    "invalid Content-Range header: {range_hdr}"
+                )));
+            };
+            if start != resume_offset {
+                return Err(ApiError::Parse(format!(
+                    "Content-Range start {start} did not match requested offset {resume_offset}"
+                )));
+            }
+            if total > MAX_DOWNLOAD_BYTES {
+                return Err(ApiError::Network(format!(
+                    "download exceeds {MAX_DOWNLOAD_BYTES} byte limit ({total} bytes)"
+                )));
+            }
+            let mut f = OpenOptions::new().write(true).open(part)?;
+            f.seek(SeekFrom::Start(resume_offset))?;
+            return Ok((
+                resume_offset,
+                Some(total),
+                BufWriter::with_capacity(256 * 1024, f),
+            ));
+        }
+
         let total = resp
             .headers()
             .get("content-length")
@@ -361,10 +517,63 @@ impl Client {
                 "download exceeds {MAX_DOWNLOAD_BYTES} byte limit ({expected} bytes)"
             )));
         }
+        write_part_meta(
+            meta_file,
+            &PartMeta {
+                url: url.to_owned(),
+                etag,
+                last_modified,
+                total,
+            },
+        );
+        Ok((
+            0u64,
+            total,
+            BufWriter::with_capacity(256 * 1024, File::create(part)?),
+        ))
+    }
+
+    #[allow(
+        clippy::large_stack_arrays,
+        reason = "64 KiB read buffer avoids heap allocation"
+    )]
+    fn fetch_to_part(
+        url: &str,
+        part: &Path,
+        meta_file: &Path,
+        cancel: &AtomicBool,
+        progress: &mut impl FnMut(u64, Option<u64>),
+        allowed_origins: Option<&[String]>,
+    ) -> Result<(), ApiError> {
+        let cancelled = || cancel.load(Ordering::Relaxed);
+        if cancelled() {
+            return Err(ApiError::Cancelled);
+        }
+
+        let existing_len = fs::metadata(part).map_or(0, |m| m.len());
+        let saved_meta = (existing_len > 0)
+            .then(|| read_part_meta(meta_file))
+            .flatten()
+            .filter(|m| m.url == url && m.total.is_none_or(|t| existing_len < t));
+
+        let mut header_buf: Vec<(&str, String)> = Vec::new();
+        let mut resume_offset = 0u64;
+        if let Some(ref meta) = saved_meta {
+            resume_offset = existing_len;
+            header_buf.push(("Range", format!("bytes={resume_offset}-")));
+            if let Some(validator) = meta.etag.as_deref().or(meta.last_modified.as_deref()) {
+                header_buf.push(("If-Range", validator.to_owned()));
+            }
+        }
+        let headers: Vec<(&str, &str)> = header_buf.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+        let download = shared_download_agent();
+        let mut resp = get_with_redirects(&download, url, &headers, allowed_origins)?;
+        let (mut done, total, mut file) =
+            Self::open_part_writer(url, part, meta_file, resume_offset, &resp)?;
+
         let mut reader = resp.body_mut().as_reader();
-        let mut file = BufWriter::with_capacity(256 * 1024, File::create(part)?);
         let mut buf = [0u8; 64 * 1024];
-        let mut done: u64 = 0;
         loop {
             if cancelled() {
                 return Err(ApiError::Cancelled);
