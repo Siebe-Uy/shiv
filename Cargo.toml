@@ -10,12 +10,35 @@ debug = false
 
 [profile.release]
 lto = true
-opt-level = 3
+opt-level = "s"
 codegen-units = 1
 # Unwind so a panicking worker thread reports an error (`spawn_worker`)
 # instead of killing the app.
 panic = "unwind"
 strip = true
+
+# Keep hot runtime, archive/codec, hashing, and benchmarked paths at opt-level 3
+# while large UI, shader, and text-shaping crates optimize for size.
+[profile.release.package.shiv-api]
+opt-level = 3
+[profile.release.package.shiv-core]
+opt-level = 3
+[profile.release.package.serde_json]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.lzma-rust2]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.blake3]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
 
 # Optimize CPU-bound codec, archive, hash, and Source 2 parsing leaf dependencies in dev/test
 # builds while keeping first-party `shiv-*` crates at opt-level 0 for fast incremental rebuilds.
