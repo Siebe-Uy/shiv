@@ -17,12 +17,12 @@ mod native;
 mod query;
 mod signature;
 
-pub use client::Client;
+pub use client::{CatalogResponse, Client};
 pub use deadlocker::DeadlockerClient;
 pub use dto::{
     DonationLink, DownloadFile, ModDto, ModMetadata, SharedProfile, SharedProfileDownload,
     SharedProfileFileTree, SharedProfileMod, SharedProfileModFile, SharedProfilePayload,
-    is_donation_url,
+    is_donation_url, parse_catalog_reader, write_catalog_writer,
 };
 pub use error::ApiError;
 pub use gamebanana::{ChangelogEntry, Comment, Comments, GameBananaClient, ModFile, Page};

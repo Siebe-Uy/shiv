@@ -397,6 +397,54 @@ mod gamebanana {
             .expect_err("non-hidden error code must fail");
         assert!(matches!(err, super::ApiError::Parse(msg) if msg.contains("RATE_LIMITED")));
     }
+
+    #[test]
+    fn list_deadlock_mods_and_download_files_parse_subfeed_and_profile_page() {
+        let url = stub(3, |req| match req.url() {
+            "/Game/20948/Subfeed?_nPage=1&_sSort=default" => json(
+                r#"{"_aMetadata":{"_nRecordCount":1,"_bIsComplete":true},"_aRecords":[
+                {"_idRow":777,"_sModelName":"Mod","_sName":"Clean HUD",
+                 "_sProfileUrl":"https://gamebanana.com/mods/777",
+                 "_aRootCategory":{"_sName":"HUD"},
+                 "_aSubmitter":{"_sName":"Lux"},
+                 "_nLikeCount":42,"_nViewCount":1200,"_bHasFiles":true,"_bIsNsfw":false,
+                 "_aPreviewMedia":{"_aImages":[{"_sBaseUrl":"https://images.gamebanana.com/img","_sFile":"a.jpg"}]},
+                 "_tsDateAdded":1700000000,"_tsDateModified":1700000100},
+                {"_idRow":777,"_sModelName":"Mod","_sName":"Duplicate"}
+                ]}"#,
+            ),
+            "/Mod/777/ProfilePage" => json(
+                r#"{"_aFiles":[
+                {"_sFile":"hud.zip","_nFilesize":512,"_tsDateAdded":200,"_sDownloadUrl":"https://gamebanana.com/dl/99","_sMd5Checksum":"abc"},
+                {"_sFile":"old.zip","_nFilesize":256,"_tsDateAdded":100,"_sDownloadUrl":"https://gamebanana.com/dl/98","_bIsArchived":true}
+                ]}"#,
+            ),
+            _ => super::Response::from_string("").with_status_code(404),
+        });
+        let gb = GameBananaClient::new(&url);
+        let mods = gb.list_deadlock_mods(3).unwrap();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].remote_id, "777");
+        assert_eq!(mods[0].name, "Clean HUD");
+        assert_eq!(mods[0].category.as_deref(), Some("HUD"));
+        assert_eq!(mods[0].author.as_deref(), Some("Lux"));
+        assert_eq!(
+            mods[0].thumbnail_url.as_deref(),
+            Some("https://images.gamebanana.com/img/a.jpg")
+        );
+        assert!(
+            mods[0]
+                .remote_added_at
+                .as_deref()
+                .is_some_and(|s| s.ends_with('Z'))
+        );
+
+        let files = gb.download_files("777", false).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "hud.zip");
+        assert_eq!(files[0].url, "https://gamebanana.com/dl/99");
+        assert_eq!(files[0].md5_checksum.as_deref(), Some("abc"));
+    }
 }
 
 #[test]
@@ -709,6 +757,34 @@ fn fetch_falls_back_to_full_body_when_server_ignores_range() {
         .fetch(&format!("http://{addr}/f"), &dest, |_, _| {})
         .unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), full);
+}
+
+#[test]
+fn list_mods_conditional_handles_304_and_etag() {
+    let url = stub(2, |req| {
+        assert_eq!(req.url(), "/v2/mods");
+        let inm = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("If-None-Match"))
+            .map(|h| h.value.to_string());
+        if inm.as_deref() == Some("\"cat-v1\"") {
+            Response::from_string("").with_status_code(304)
+        } else {
+            json(r#"[{"id":"a","remoteId":"1","name":"A"}]"#)
+                .with_header(Header::from_bytes("ETag", "\"cat-v1\"").unwrap())
+        }
+    });
+    let client = Client::new(&url);
+    let resp = client.list_mods_conditional(None).unwrap().unwrap();
+    assert_eq!(resp.etag.as_deref(), Some("\"cat-v1\""));
+    assert_eq!(resp.mods.len(), 1);
+    assert!(
+        client
+            .list_mods_conditional(Some("\"cat-v1\""))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

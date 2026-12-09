@@ -5,16 +5,20 @@
 //! `GameBanana`'s side degrades one tab instead of breaking the page. Text
 //! (`text`) is the HTML `GameBanana` sends; the UI converts it to plain text.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use ureq::Agent;
 
+use crate::dto::{DownloadFile, ModDto};
 use crate::error::ApiError;
 use crate::http::{deserialize_null_default, get_with_redirects, shared_api_agent};
 
 const DEFAULT_BASE: &str = "https://gamebanana.com/apiv11";
+/// GameBanana's game ID for Valve's Deadlock.
+pub const DEADLOCK_GAME_ID: u32 = 20_948;
 const PER_PAGE: u32 = 15;
 const BODY_LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -129,12 +133,98 @@ struct FileWire {
     added: Option<i64>,
     #[serde(rename = "_nDownloadCount", default)]
     downloads: Option<u64>,
+    #[serde(rename = "_sDownloadUrl", default)]
+    download_url: Option<String>,
+    #[serde(rename = "_sMd5Checksum", default)]
+    md5_checksum: Option<String>,
     #[serde(
         rename = "_bIsArchived",
         default,
         deserialize_with = "deserialize_null_default"
     )]
     archived: bool,
+}
+
+#[derive(Deserialize)]
+struct SubfeedRecordWire {
+    #[serde(rename = "_idRow", default)]
+    id_row: Option<u64>,
+    #[serde(rename = "_sModelName", default)]
+    model_name: Option<String>,
+    #[serde(rename = "_sName", default)]
+    name: Option<String>,
+    #[serde(rename = "_sProfileUrl", default)]
+    profile_url: Option<String>,
+    #[serde(rename = "_aRootCategory", default)]
+    root_category: Option<NamedWire>,
+    #[serde(rename = "_aSubmitter", default)]
+    submitter: Option<NamedWire>,
+    #[serde(rename = "_nLikeCount", default)]
+    like_count: Option<u64>,
+    #[serde(rename = "_nViewCount", default)]
+    view_count: Option<u64>,
+    #[serde(
+        rename = "_bHasFiles",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    has_files: bool,
+    #[serde(
+        rename = "_bIsNsfw",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    is_nsfw: bool,
+    #[serde(rename = "_aPreviewMedia", default)]
+    preview_media: Option<PreviewMediaWire>,
+    #[serde(rename = "_tsDateAdded", default)]
+    date_added: Option<i64>,
+    #[serde(rename = "_tsDateModified", default)]
+    date_modified: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct NamedWire {
+    #[serde(rename = "_sName", default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PreviewMediaWire {
+    #[serde(rename = "_aImages", default)]
+    images: Option<Vec<PreviewImageWire>>,
+}
+
+#[derive(Deserialize)]
+struct PreviewImageWire {
+    #[serde(rename = "_sBaseUrl", default)]
+    base_url: Option<String>,
+    #[serde(rename = "_sFile", default)]
+    file: Option<String>,
+}
+
+fn unix_secs_to_iso8601(secs: i64) -> Option<String> {
+    if secs < 0 {
+        return None;
+    }
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z"
+    ))
 }
 
 #[derive(Deserialize)]
@@ -295,6 +385,131 @@ impl GameBananaClient {
             .collect();
         files.sort_by_key(|f| std::cmp::Reverse(f.added));
         Ok(files)
+    }
+
+    /// Downloadable non-archived files with direct download URLs from GameBanana's `ProfilePage`.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Http`], [`ApiError::Network`], or [`ApiError::Parse`].
+    pub fn download_files(
+        &self,
+        remote_id: &str,
+        audio: bool,
+    ) -> Result<Vec<DownloadFile>, ApiError> {
+        let url = format!("{}/ProfilePage", self.item(remote_id, audio)?);
+        let profile: ProfileWire = self.get(&url)?;
+        let mut raw: Vec<(Option<i64>, DownloadFile)> = profile
+            .files
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| !f.archived)
+            .filter_map(|f| {
+                let name = f.name.filter(|n| !n.trim().is_empty())?;
+                let url = f
+                    .download_url
+                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+                Some((
+                    f.added,
+                    DownloadFile {
+                        url,
+                        name,
+                        size: f.size,
+                        md5_checksum: f.md5_checksum.filter(|s| !s.trim().is_empty()),
+                    },
+                ))
+            })
+            .collect();
+        raw.sort_by_key(|(added, _)| std::cmp::Reverse(*added));
+        Ok(raw.into_iter().map(|(_, f)| f).collect())
+    }
+
+    /// Fetch Deadlock mods directly from GameBanana's Subfeed API (fallback when
+    /// the Deadlock Mods API is unreachable).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Http`], [`ApiError::Network`], or [`ApiError::Parse`].
+    pub fn list_deadlock_mods(&self, max_pages: u32) -> Result<Vec<ModDto>, ApiError> {
+        let pages = max_pages.clamp(1, 10);
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+
+        for page in 1..=pages {
+            let url = format!(
+                "{}/Game/{DEADLOCK_GAME_ID}/Subfeed?_nPage={page}&_sSort=default",
+                self.base
+            );
+            let env: Envelope<SubfeedRecordWire> = self.get(&url)?;
+            if let Some(code) = env
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            {
+                return Err(ApiError::Parse(format!("GameBanana error: {code}")));
+            }
+            if env.records.is_empty() {
+                break;
+            }
+            for rec in env.records {
+                let Some(id_num) = rec.id_row else {
+                    continue;
+                };
+                let model = rec.model_name.as_deref().unwrap_or("Mod");
+                if !matches!(model, "Mod" | "Sound") {
+                    continue;
+                }
+                let Some(name) = rec.name.filter(|n| !n.trim().is_empty()) else {
+                    continue;
+                };
+                let remote_id = id_num.to_string();
+                if !seen.insert(remote_id.clone()) {
+                    continue;
+                }
+                let images: Vec<String> = rec
+                    .preview_media
+                    .and_then(|pm| pm.images)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|img| {
+                        let base = img.base_url?;
+                        let file = img.file?;
+                        if base.is_empty() || file.is_empty() {
+                            return None;
+                        }
+                        Some(format!("{}/{file}", base.trim_end_matches('/')))
+                    })
+                    .collect();
+                let thumbnail_url = images.first().cloned();
+                out.push(ModDto {
+                    id: format!("gb-{remote_id}"),
+                    remote_id,
+                    name,
+                    description: None,
+                    remote_url: rec.profile_url,
+                    category: rec.root_category.and_then(|c| c.name),
+                    author: rec.submitter.and_then(|s| s.name),
+                    likes: rec.like_count.unwrap_or(0),
+                    download_count: rec.view_count.unwrap_or(0),
+                    downloadable: rec.has_files,
+                    images,
+                    thumbnail_url,
+                    hero: None,
+                    is_audio: model == "Sound",
+                    is_nsfw: rec.is_nsfw,
+                    remote_added_at: rec.date_added.and_then(unix_secs_to_iso8601),
+                    remote_updated_at: rec.date_modified.and_then(unix_secs_to_iso8601),
+                    files_updated_at: None,
+                    mod_author_id: None,
+                    metadata: None,
+                });
+            }
+            if env.meta.complete {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// One page (1-based) of the changelog, newest first.

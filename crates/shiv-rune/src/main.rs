@@ -46,10 +46,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::{App, AppHandle, AppSpec, GpuMemoryPolicy, Key, TextEdit, Tx, Waker};
-use shiv_api::{Client, ModDto, NativeListing, NativeSourceClient, is_https_or_loopback};
+use shiv_api::{
+    Client, GameBananaClient, ModDto, NativeListing, NativeSourceClient, is_https_or_loopback,
+};
 use shiv_app::builder_bridge::{
     BuilderBridge, BuilderInstallAction, BuilderInstallEvent, BuilderKind,
 };
+use shiv_app::catalog_cache;
 use shiv_app::game_locator::{locate_game, set_game_root_override};
 use shiv_app::link_target::ClipboardTarget;
 use shiv_app::pack_store::PackStore;
@@ -139,7 +142,7 @@ struct SourceMeta {
 }
 
 struct CatalogLoadData {
-    bundle: CatalogBundle,
+    bundle: Option<CatalogBundle>,
     source_meta: Option<SourceMeta>,
 }
 
@@ -1105,6 +1108,88 @@ impl State {
         );
     }
 
+    /// Worker body: pushes cached catalog immediately, then refreshes via conditional API or GameBanana fallback.
+    fn load_catalog_blocking(
+        api_url: &str,
+        catalog_handle: &AppHandle<State>,
+    ) -> Result<CatalogLoadData, String> {
+        let use_disk_cache = api_url == DEFAULT_API_URL;
+        let mut cached_etag = None;
+        let mut had_cache = false;
+        if use_disk_cache && let Some(cached) = catalog_cache::load() {
+            cached_etag = cached.etag;
+            had_cache = true;
+            let cached_bundle = build_catalog_bundle(cached.mods, Vec::new());
+            catalog_handle.update(move |s, tx| {
+                s.browse.apply_loaded_bundle(cached_bundle, Vec::new());
+                s.flush_pending_clipboard();
+                if !matches!(s.probe, ActiveProbe::None) {
+                    tx.request_poll();
+                }
+            });
+        }
+
+        let client = Client::new(api_url);
+        let live_result = client.list_mods_conditional(cached_etag.as_deref());
+        let src = fetch_sources_blocking().ok();
+        let (loaded, source_meta) = match src {
+            Some(s) => (
+                s.loaded,
+                Some(SourceMeta {
+                    detected: s.detected,
+                    saved: s.saved,
+                    raw_listings: s.raw_listings,
+                    counts: s.counts,
+                }),
+            ),
+            None => (Vec::new(), None),
+        };
+
+        let bundle = match live_result {
+            Ok(Some(resp)) => {
+                if use_disk_cache && !resp.mods.is_empty() {
+                    let _ = catalog_cache::save(resp.etag.as_deref(), &resp.mods);
+                }
+                Some(build_catalog_bundle(resp.mods, loaded))
+            }
+            Ok(None) => {
+                if !loaded.is_empty()
+                    && use_disk_cache
+                    && let Some(cached) = catalog_cache::load()
+                {
+                    Some(build_catalog_bundle(cached.mods, loaded))
+                } else {
+                    None
+                }
+            }
+            Err(err) => {
+                if had_cache {
+                    if !loaded.is_empty()
+                        && let Some(cached) = catalog_cache::load()
+                    {
+                        Some(build_catalog_bundle(cached.mods, loaded))
+                    } else {
+                        None
+                    }
+                } else if let Ok(gb_mods) = GameBananaClient::default().list_deadlock_mods(5)
+                    && !gb_mods.is_empty()
+                {
+                    if use_disk_cache {
+                        let _ = catalog_cache::save(None, &gb_mods);
+                    }
+                    Some(build_catalog_bundle(gb_mods, loaded))
+                } else {
+                    return Err(err.to_string());
+                }
+            }
+        };
+        release_freed_memory();
+        Ok(CatalogLoadData {
+            bundle,
+            source_meta,
+        })
+    }
+
     fn start_live_load(&mut self) {
         if self.is_sample || self.load_started {
             return;
@@ -1116,33 +1201,12 @@ impl State {
         self.browse.status = LoadStatus::Loading;
         let api_url = self.api_url.clone();
         let catalog_handle = handle.clone();
+        let done_handle = handle.clone();
         let started = spawn_worker(
             "shiv-rune-catalog",
-            move || -> Result<CatalogLoadData, String> {
-                let client = Client::new(&api_url);
-                let mods = client.list_mods().map_err(|e| e.to_string())?;
-                let src = fetch_sources_blocking().ok();
-                let (loaded, source_meta) = match src {
-                    Some(s) => (
-                        s.loaded,
-                        Some(SourceMeta {
-                            detected: s.detected,
-                            saved: s.saved,
-                            raw_listings: s.raw_listings,
-                            counts: s.counts,
-                        }),
-                    ),
-                    None => (Vec::new(), None),
-                };
-                let bundle = build_catalog_bundle(mods, loaded);
-                release_freed_memory();
-                Ok(CatalogLoadData {
-                    bundle,
-                    source_meta,
-                })
-            },
+            move || Self::load_catalog_blocking(&api_url, &catalog_handle),
             move |result| {
-                catalog_handle.update(move |s, tx| match result {
+                done_handle.update(move |s, tx| match result {
                     Ok(Ok(data)) => {
                         let listings = if let Some(meta) = data.source_meta {
                             s.settings_ui.detected_game_path = meta.detected;
@@ -1153,7 +1217,9 @@ impl State {
                         } else {
                             Vec::new()
                         };
-                        s.browse.apply_loaded_bundle(data.bundle, listings);
+                        if let Some(bundle) = data.bundle {
+                            s.browse.apply_loaded_bundle(bundle, listings);
+                        }
                         if s.screen == Screen::Installed || !s.installed.rows.is_empty() {
                             installed::reload(s, false, installed_hooks());
                         }

@@ -33,6 +33,13 @@ struct PartMeta {
     total: Option<u64>,
 }
 
+/// Conditional catalog response (`GET /v2/mods`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogResponse {
+    pub etag: Option<String>,
+    pub mods: Vec<ModDto>,
+}
+
 /// Blocking HTTP client for the Deadlock Mods API and artifact downloads.
 pub struct Client {
     base: String,
@@ -181,8 +188,38 @@ impl Client {
     /// [`ApiError::Network`] when the transport fails, [`ApiError::Parse`]
     /// when the body is not the JSON shape expected.
     pub fn list_mods(&self) -> Result<Vec<ModDto>, ApiError> {
+        let Some(resp) = self.list_mods_conditional(None)? else {
+            return Ok(Vec::new());
+        };
+        Ok(resp.mods)
+    }
+
+    /// Fetch the catalog with an optional `If-None-Match` `etag`. Returns
+    /// `Ok(None)` when the server answers `304 Not Modified`, otherwise the
+    /// response `ETag` (if sent) and parsed mods.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Http`], [`ApiError::Network`], or [`ApiError::Parse`].
+    pub fn list_mods_conditional(
+        &self,
+        etag: Option<&str>,
+    ) -> Result<Option<CatalogResponse>, ApiError> {
         let url = format!("{}/v2/mods", self.base);
-        let mut resp = get_with_redirects(&self.api, &url, &[], None)?;
+        let headers: Vec<(&str, &str)> = etag
+            .filter(|e| !e.trim().is_empty())
+            .map_or_else(Vec::new, |e| vec![("If-None-Match", e)]);
+        let mut resp = get_with_redirects(&self.api, &url, &headers, None)?;
+        if resp.status().as_u16() == 304 {
+            return Ok(None);
+        }
+        let new_etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
         let content_length = resp.body().content_length();
         if content_length.is_some_and(|n| n > JSON_LIMIT) {
             return Err(ApiError::Network(format!(
@@ -196,7 +233,11 @@ impl Client {
             inner: resp.body_mut().as_reader(),
             remaining: JSON_LIMIT,
         };
-        parse_catalog_reader(reader, hint)
+        let mods = parse_catalog_reader(reader, hint)?;
+        Ok(Some(CatalogResponse {
+            etag: new_etag,
+            mods,
+        }))
     }
 
     /// Download files for a mod, with URLs exactly as the API returns them
