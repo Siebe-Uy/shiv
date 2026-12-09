@@ -822,6 +822,74 @@ fn fetch_rejects_mismatched_content_range() {
 }
 
 #[test]
+fn fetch_rejects_unexpected_206_without_range_and_changed_etag_or_total() {
+    use std::io::Write;
+
+    let url = stub(1, |_| {
+        Response::from_data(b"partial".to_vec()).with_status_code(206)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let err = Client::new(&url)
+        .fetch(&format!("{url}/f"), &dir.path().join("a.zip"), |_, _| {})
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Parse(_)), "{err:?}");
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 20\r\nConnection: close\r\n\r\n0123456789",
+            );
+        }
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nETag: \"v2\"\r\nContent-Range: bytes 10-19/20\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+            );
+        }
+    });
+    let err2 = Client::new("http://unused")
+        .fetch(
+            &format!("http://{addr}/g"),
+            &dir.path().join("b.zip"),
+            |_, _| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err2, ApiError::Parse(_)), "{err2:?}");
+
+    let listener2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener2.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nETag: W/\"weak\"\r\nContent-Length: 20\r\nConnection: close\r\n\r\n0123456789",
+            );
+        }
+        if let Ok((mut sock, _)) = listener2.accept() {
+            let mut req_buf = [0u8; 4096];
+            let n = sock.read(&mut req_buf).unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+            assert!(!req_str.contains("if-range: w/"));
+            assert!(!req_str.contains("range: bytes=10-"));
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n01234567890123456789",
+            );
+        }
+    });
+    let out = dir.path().join("c.zip");
+    Client::new("http://unused")
+        .fetch(&format!("http://{addr2}/h"), &out, |_, _| {})
+        .unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), b"01234567890123456789");
+}
+
+#[test]
 fn gamebanana_collection_parses_profile_page_items() {
     use shiv_api::GameBananaClient;
 

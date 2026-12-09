@@ -332,11 +332,15 @@ fn manager_target(payload: &str) -> Result<LinkTarget, String> {
     if parts.len() > 3 {
         return Err(NOT_AN_INSTALL_LINK.into());
     }
-    let archive = parts
+    let raw_archive = parts
         .first()
         .map(|p| p.trim())
         .filter(|p| !p.is_empty())
         .ok_or_else(|| NOT_AN_INSTALL_LINK.to_owned())?;
+    let archive = raw_archive
+        .strip_prefix("//")
+        .filter(|rest| after_scheme(rest, "https://").is_some())
+        .unwrap_or(raw_archive);
     let (host, _) = host_and_path(
         after_scheme(archive, "https://").ok_or_else(|| NOT_A_GAMEBANANA_DOWNLOAD.to_owned())?,
     );
@@ -846,6 +850,14 @@ mod tests {
             Some(ClipboardTarget::GrimoireShareCode {
                 code: "mp1:abc123XYZ".into()
             })
+        );
+        assert_eq!(
+            classify("gb1click://https://files.gamebanana.com/mods/mod.zip,Mod,42"),
+            Ok(Some(LinkTarget::ManagerInstall {
+                archive_url: "https://files.gamebanana.com/mods/mod.zip".into(),
+                audio: false,
+                mod_id: Some("42".into()),
+            }))
         );
     }
 }

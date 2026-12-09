@@ -147,6 +147,48 @@ fn wait_backoff(delay: Duration, cancel: &AtomicBool) -> bool {
     !cancel.load(Ordering::Relaxed)
 }
 
+struct PartWriter {
+    done: u64,
+    total: Option<u64>,
+    max_end: Option<u64>,
+    file: BufWriter<File>,
+}
+
+fn verify_resumed_part(
+    saved_meta: Option<&PartMeta>,
+    total: u64,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(meta) = saved_meta {
+        if let Some(prev_total) = meta.total
+            && prev_total != total
+        {
+            return Err(ApiError::Parse(format!(
+                "resumed download size changed ({prev_total} -> {total})"
+            )));
+        }
+        if let Some(cur_etag) = etag
+            && meta.etag.as_deref().is_some_and(|prev| prev != cur_etag)
+        {
+            return Err(ApiError::Parse(
+                "ETag changed during resumed download".into(),
+            ));
+        }
+        if let Some(cur_lm) = last_modified
+            && meta
+                .last_modified
+                .as_deref()
+                .is_some_and(|prev| prev != cur_lm)
+        {
+            return Err(ApiError::Parse(
+                "Last-Modified changed during resumed download".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Client {
     /// Construct a client targeting `base_url`.
     #[must_use]
@@ -500,8 +542,9 @@ impl Client {
         part: &Path,
         meta_file: &Path,
         resume_offset: u64,
+        saved_meta: Option<&PartMeta>,
         resp: &ureq::http::Response<ureq::Body>,
-    ) -> Result<(u64, Option<u64>, BufWriter<File>), ApiError> {
+    ) -> Result<PartWriter, ApiError> {
         let status = resp.status().as_u16();
         let etag = resp
             .headers()
@@ -514,6 +557,12 @@ impl Client {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
 
+        if status == 206 && resume_offset == 0 {
+            return Err(ApiError::Parse(
+                "unexpected 206 Partial Content without Range request".into(),
+            ));
+        }
+
         if resume_offset > 0 && status == 206 {
             let Some(range_hdr) = resp
                 .headers()
@@ -522,16 +571,17 @@ impl Client {
             else {
                 return Err(ApiError::Parse("206 response missing Content-Range".into()));
             };
-            let Some((start, _end, total)) = parse_content_range(range_hdr) else {
+            let Some((start, end, total)) = parse_content_range(range_hdr) else {
                 return Err(ApiError::Parse(format!(
                     "invalid Content-Range header: {range_hdr}"
                 )));
             };
-            if start != resume_offset {
+            if start != resume_offset || end < start || end >= total {
                 return Err(ApiError::Parse(format!(
-                    "Content-Range start {start} did not match requested offset {resume_offset}"
+                    "Content-Range {start}-{end}/{total} invalid for offset {resume_offset}"
                 )));
             }
+            verify_resumed_part(saved_meta, total, etag.as_deref(), last_modified.as_deref())?;
             if total > MAX_DOWNLOAD_BYTES {
                 return Err(ApiError::Network(format!(
                     "download exceeds {MAX_DOWNLOAD_BYTES} byte limit ({total} bytes)"
@@ -539,11 +589,12 @@ impl Client {
             }
             let mut f = OpenOptions::new().write(true).open(part)?;
             f.seek(SeekFrom::Start(resume_offset))?;
-            return Ok((
-                resume_offset,
-                Some(total),
-                BufWriter::with_capacity(256 * 1024, f),
-            ));
+            return Ok(PartWriter {
+                done: resume_offset,
+                total: Some(total),
+                max_end: Some(end),
+                file: BufWriter::with_capacity(256 * 1024, f),
+            });
         }
 
         let total = resp
@@ -567,11 +618,12 @@ impl Client {
                 total,
             },
         );
-        Ok((
-            0u64,
+        Ok(PartWriter {
+            done: 0u64,
             total,
-            BufWriter::with_capacity(256 * 1024, File::create(part)?),
-        ))
+            max_end: None,
+            file: BufWriter::with_capacity(256 * 1024, File::create(part)?),
+        })
     }
 
     #[allow(
@@ -595,14 +647,25 @@ impl Client {
         let saved_meta = (existing_len > 0)
             .then(|| read_part_meta(meta_file))
             .flatten()
-            .filter(|m| m.url == url && m.total.is_none_or(|t| existing_len < t));
+            .filter(|m| {
+                let weak_only = m
+                    .etag
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("W/") || e.starts_with("w/"))
+                    && m.last_modified.is_none();
+                !weak_only && m.url == url && m.total.is_none_or(|t| existing_len < t)
+            });
 
         let mut header_buf: Vec<(&str, String)> = Vec::new();
         let mut resume_offset = 0u64;
         if let Some(ref meta) = saved_meta {
             resume_offset = existing_len;
             header_buf.push(("Range", format!("bytes={resume_offset}-")));
-            if let Some(validator) = meta.etag.as_deref().or(meta.last_modified.as_deref()) {
+            let strong_etag = meta
+                .etag
+                .as_deref()
+                .filter(|e| !e.starts_with("W/") && !e.starts_with("w/"));
+            if let Some(validator) = strong_etag.or(meta.last_modified.as_deref()) {
                 header_buf.push(("If-Range", validator.to_owned()));
             }
         }
@@ -610,8 +673,19 @@ impl Client {
 
         let download = shared_download_agent();
         let mut resp = get_with_redirects(&download, url, &headers, allowed_origins)?;
-        let (mut done, total, mut file) =
-            Self::open_part_writer(url, part, meta_file, resume_offset, &resp)?;
+        let PartWriter {
+            mut done,
+            total,
+            max_end: max_end_inclusive,
+            mut file,
+        } = Self::open_part_writer(
+            url,
+            part,
+            meta_file,
+            resume_offset,
+            saved_meta.as_ref(),
+            &resp,
+        )?;
 
         let mut reader = resp.body_mut().as_reader();
         let mut buf = [0u8; 64 * 1024];
@@ -630,6 +704,13 @@ impl Client {
                 return Err(ApiError::Network(format!(
                     "download exceeded {MAX_DOWNLOAD_BYTES} byte limit"
                 )));
+            }
+            if let Some(max_end) = max_end_inclusive
+                && done > max_end.saturating_add(1)
+            {
+                return Err(ApiError::Parse(
+                    "206 response exceeded Content-Range end offset".into(),
+                ));
             }
             if let Some(expected) = total
                 && done > expected

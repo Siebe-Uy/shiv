@@ -53,6 +53,24 @@ impl InstallGuard {
         Ok(Self { file, guard })
     }
 
+    /// Acquire the in-process install mutex after verifying no external process
+    /// holds `<addons>/.shiv/lock`, without keeping an open file handle inside
+    /// `addons` (required before renaming `addons` itself on Windows NTFS).
+    ///
+    /// # Errors
+    ///
+    /// [`InstallError::AlreadyInstalling`] or [`InstallError::Io`].
+    pub(crate) fn probe_and_lock_in_process(
+        addons: &Path,
+    ) -> Result<std::sync::MutexGuard<'static, ()>, InstallError> {
+        let guard = INSTALL_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let probed = FileLock::acquire(addons)?;
+        drop(probed);
+        Ok(guard)
+    }
+
     /// Mint the proof those functions require. It dies with this guard.
     #[must_use]
     pub fn permit(&self) -> InstallPermit<'_> {

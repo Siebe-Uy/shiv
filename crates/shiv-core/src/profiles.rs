@@ -198,7 +198,8 @@ pub fn commit_staged_with_description(
         .is_some_and(|n| n.starts_with(".import-") && crate::fs_util::is_plain_filename(n));
     let valid_dir = staged.parent() == Some(parent.as_path())
         && valid_name
-        && fs::symlink_metadata(staged).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        && fs::symlink_metadata(staged)
+            .is_ok_and(|m| m.is_dir() && !crate::fs_util::is_dir_link(&m));
     if !valid_dir {
         return Err(ProfileError::Unknown);
     }
@@ -612,7 +613,7 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
             }
         }
         Ok(m) if m.is_dir() => {
-            let _guard = crate::install::InstallGuard::acquire(&paths.addons)?;
+            let _guard = crate::install::InstallGuard::probe_and_lock_in_process(&paths.addons)?;
             let (id, name) = if index.profiles.is_empty() && !folder(paths, DEFAULT_ID).exists() {
                 (DEFAULT_ID.to_owned(), "Default".to_owned())
             } else {

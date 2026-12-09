@@ -8,8 +8,10 @@ use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const MAX_ENDPOINT_BYTES: usize = 4096;
 const MAX_REQUEST_BYTES: usize = 8192;
@@ -174,16 +176,19 @@ fn write_endpoint(path: &Path, port: u16, token: &str) -> io::Result<()> {
         "{{\"port\":{port},\"token\":\"{token}\",\"pid\":{}}}\n",
         std::process::id()
     );
-    let tmp = path.with_file_name(format!(".instance.shiv-{}.tmp", std::process::id()));
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".instance.shiv-{}-{seq}.tmp", std::process::id()));
     let write_res = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(payload.as_bytes())?;
-        file.sync_all()?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
         }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(payload.as_bytes())?;
+        file.sync_all()?;
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -260,7 +265,8 @@ fn handle_client(stream: &mut TcpStream, expected_token: &str, on_uri: &UriCallb
     let Ok(cloned) = stream.try_clone() else {
         return;
     };
-    let mut reader = BufReader::new(cloned);
+    let max_wire = u64::try_from(MAX_REQUEST_BYTES + 1).unwrap_or(u64::MAX);
+    let mut reader = BufReader::new(cloned.take(max_wire));
     let Some(req) = read_request(&mut reader) else {
         let _ = write_http_response(stream, 400, "Bad Request");
         return;
@@ -394,6 +400,20 @@ mod tests {
             &endpoint,
             &"x".repeat(MAX_URI_BYTES + 1)
         ));
+
+        // Oversized request line without `\n` is bounded and rejected cleanly.
+        let mut spam = TcpStream::connect(addr).unwrap();
+        let _ = spam.write_all(&vec![b'A'; MAX_REQUEST_BYTES + 64]);
+        let mut buf2 = [0_u8; 64];
+        let n2 = spam.read(&mut buf2).unwrap_or(0);
+        assert!(n2 == 0 || buf2[..n2].starts_with(b"HTTP/1.1 400"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&endpoint).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
         drop(server);
         assert!(!endpoint.exists(), "Drop must remove endpoint file");

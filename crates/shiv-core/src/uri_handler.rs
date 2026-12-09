@@ -3,9 +3,13 @@
 //! Registers `deadlock-mod-manager`, `deadlock-modmanager`, `dlmm`,
 //! `grimoire`, and `gb1click` per-user (no elevated privileges required).
 
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(any(target_os = "linux", windows))]
 use std::process::Command;
 
 /// URI schemes handled by Shiv for 1-click GameBanana installs.
@@ -43,7 +47,12 @@ pub fn desktop_entry_contents(exe: &Path) -> io::Result<String> {
             "executable path must be non-empty UTF-8 without control characters",
         ));
     }
-    let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped = raw
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`")
+        .replace('%', "%%");
     let mime_types: String = SCHEMES.iter().fold(String::new(), |mut acc, s| {
         use std::fmt::Write as _;
         let _ = write!(acc, "x-scheme-handler/{s};");
@@ -62,6 +71,40 @@ pub fn desktop_entry_contents(exe: &Path) -> io::Result<String> {
     ))
 }
 
+#[cfg(windows)]
+fn reg_cmd() -> Command {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = Command::new("reg.exe");
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(any(windows, test))]
+fn windows_command_value(exe: &Path) -> io::Result<String> {
+    let stripped = crate::fs_util::strip_windows_verbatim(exe);
+    let raw = stripped.to_str().map_or("", str::trim);
+    if raw.is_empty() || raw.contains('"') || raw.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "executable path must be non-empty UTF-8 without quotes or control characters",
+        ));
+    }
+    Ok(format!("\"{raw}\" \"%1\""))
+}
+
+#[cfg(any(windows, test))]
+fn windows_command_points_to_shiv(reg_query_stdout: &str) -> bool {
+    reg_query_stdout.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        (lower.contains("reg_sz") || lower.contains("reg_expand_sz"))
+            && (lower.contains("\\shiv.exe\"")
+                || lower.ends_with("\\shiv.exe")
+                || lower.contains("\"shiv.exe\"")
+                || lower.contains("/shiv.exe"))
+    })
+}
+
 /// True when Shiv's per-user 1-click URI handler appears to be registered on this OS.
 #[must_use]
 pub fn is_registered() -> bool {
@@ -72,10 +115,13 @@ pub fn is_registered() -> bool {
     #[cfg(windows)]
     {
         let key = format!(r"HKCU\Software\Classes\{}\shell\open\command", SCHEMES[0]);
-        Command::new("reg.exe")
+        reg_cmd()
             .args(["query", &key, "/ve"])
             .output()
-            .is_ok_and(|out| out.status.success())
+            .is_ok_and(|out| {
+                out.status.success()
+                    && windows_command_points_to_shiv(&String::from_utf8_lossy(&out.stdout))
+            })
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -107,14 +153,7 @@ pub fn register(exe: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        let raw = exe.to_str().map_or("", str::trim);
-        if raw.is_empty() || raw.chars().any(char::is_control) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "executable path must be non-empty UTF-8 without control characters",
-            ));
-        }
-        let cmd_value = format!("\"{raw}\" \"%1\"");
+        let cmd_value = windows_command_value(exe)?;
         for scheme in SCHEMES {
             let base_key = format!(r"HKCU\Software\Classes\{scheme}");
             let desc = format!("URL:{scheme} Protocol");
@@ -166,9 +205,17 @@ pub fn unregister() -> io::Result<()> {
     {
         for scheme in SCHEMES {
             let base_key = format!(r"HKCU\Software\Classes\{scheme}");
-            let _ = Command::new("reg.exe")
-                .args(["delete", &base_key, "/f"])
-                .status();
+            let cmd_key = format!(r"{base_key}\shell\open\command");
+            let ours = reg_cmd()
+                .args(["query", &cmd_key, "/ve"])
+                .output()
+                .is_ok_and(|out| {
+                    out.status.success()
+                        && windows_command_points_to_shiv(&String::from_utf8_lossy(&out.stdout))
+                });
+            if ours {
+                let _ = reg_cmd().args(["delete", &base_key, "/f"]).status();
+            }
         }
         Ok(())
     }
@@ -180,7 +227,7 @@ pub fn unregister() -> io::Result<()> {
 
 #[cfg(windows)]
 fn run_reg<const N: usize>(args: [&str; N]) -> io::Result<()> {
-    let status = Command::new("reg.exe").args(args).status()?;
+    let status = reg_cmd().args(args).status()?;
     if status.success() {
         Ok(())
     } else {
@@ -194,14 +241,31 @@ mod tests {
 
     #[test]
     fn desktop_entry_includes_all_schemes_and_escapes_quotes() {
-        let entry = desktop_entry_contents(Path::new(r#"/opt/shiv "dev"/shiv"#)).unwrap();
-        assert!(entry.contains(r#"Exec="/opt/shiv \"dev\"/shiv" %u"#));
+        let entry =
+            desktop_entry_contents(Path::new(r#"/opt/shiv "dev"/$HOME/100%/shiv"#)).unwrap();
+        assert!(entry.contains(r#"Exec="/opt/shiv \"dev\"/\$HOME/100%%/shiv" %u"#));
         for scheme in SCHEMES {
             assert!(
                 entry.contains(&format!("x-scheme-handler/{scheme};")),
                 "missing scheme {scheme}:\n{entry}"
             );
         }
+    }
+
+    #[test]
+    fn windows_command_guards_quotes_verbatim_and_dmm_keys() {
+        assert_eq!(
+            windows_command_value(Path::new(r"\\?\C:\Program Files\Shiv\shiv.exe")).unwrap(),
+            r#""C:\Program Files\Shiv\shiv.exe" "%1""#
+        );
+        assert!(windows_command_value(Path::new(r#"C:\bad"dir\shiv.exe"#)).is_err());
+
+        assert!(windows_command_points_to_shiv(
+            "    (Default)    REG_SZ    \"C:\\Users\\A\\AppData\\Local\\Shiv\\shiv.exe\" \"%1\"\r\n"
+        ));
+        assert!(!windows_command_points_to_shiv(
+            "    (Default)    REG_SZ    \"C:\\Users\\A\\DeadlockModManager\\DeadlockModManager.exe\" \"%1\"\r\n"
+        ));
     }
 
     #[test]
