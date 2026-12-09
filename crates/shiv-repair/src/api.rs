@@ -2000,7 +2000,14 @@ pub fn scan_file_overlaps(paths: &GamePaths) -> Result<Vec<FileOverlap>, RepairE
         };
         let mod_id_owned = mod_id.to_owned();
         for entry in entries {
-            let normalized = entry.full_path.replace('\\', "/");
+            if shiv_core::vpk_inspect::is_non_conflicting_metadata(&entry.full_path) {
+                continue;
+            }
+            let normalized = if entry.full_path.contains('\\') {
+                std::borrow::Cow::Owned(entry.full_path.replace('\\', "/"))
+            } else {
+                std::borrow::Cow::Borrowed(entry.full_path.as_str())
+            };
             let trimmed = normalized.trim_start_matches('/');
             if trimmed.is_empty() {
                 continue;
@@ -3270,5 +3277,64 @@ mod tests {
             "models/hero.vmdl_c: MissingResource (models/hero.vnmgraph) [informational]"
         );
         assert!(parsed["mods"][1].get("warnings").is_none());
+    }
+
+    fn pack_raw_files(scratch: &Path, files: &[&str], output: &Path) {
+        for rel in files {
+            let p = scratch.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, rel.as_bytes()).unwrap();
+        }
+        pack_directory(scratch, output).unwrap();
+    }
+
+    #[test]
+    fn scan_file_overlaps_ignores_vpk_metadata_and_os_junk() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = GamePaths::from_root(temp.path().join("Deadlock"));
+        fs::create_dir_all(&paths.addons).unwrap();
+
+        pack_raw_files(
+            &temp.path().join("pak01-src"),
+            &["addoninfo.txt", "modinfo.json", "materials/Thumbs.db"],
+            &paths.addons.join("pak01_dir.vpk"),
+        );
+        pack_raw_files(
+            &temp.path().join("pak02-src"),
+            &["addoninfo.txt", "modinfo.json", "materials/Thumbs.db"],
+            &paths.addons.join("pak02_dir.vpk"),
+        );
+
+        let overlaps = scan_file_overlaps(&paths).unwrap();
+        assert!(
+            overlaps.is_empty(),
+            "metadata-only files must not report overlaps: {overlaps:?}"
+        );
+
+        pack_raw_files(
+            &temp.path().join("pak01-real-src"),
+            &[
+                "addoninfo.txt",
+                "modinfo.json",
+                "materials/Thumbs.db",
+                "panorama/layout/citadel_hud_top_bar_player.vxml_c",
+            ],
+            &paths.addons.join("pak01_dir.vpk"),
+        );
+        pack_raw_files(
+            &temp.path().join("pak17-real-src"),
+            &["panorama/layout/citadel_hud_top_bar_player.vxml_c"],
+            &paths.addons.join("pak17_dir.vpk"),
+        );
+
+        let overlaps = scan_file_overlaps(&paths).unwrap();
+        assert_eq!(overlaps.len(), 1);
+        assert_eq!(
+            overlaps[0].path,
+            "panorama/layout/citadel_hud_top_bar_player.vxml_c"
+        );
+        assert_eq!(overlaps[0].winner_pak, 1);
+        assert_eq!(overlaps[0].shadowed.len(), 1);
+        assert_eq!(overlaps[0].shadowed[0].pak, 17);
     }
 }
