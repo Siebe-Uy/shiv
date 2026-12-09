@@ -31,6 +31,7 @@ const MODULES_UNDER_GUARD: &[&str] = &[
     "catalog_cache",
     "complock_calc",
     "game_locator",
+    "ipc",
     "omarchy",
     "pack_store",
     "runtime",

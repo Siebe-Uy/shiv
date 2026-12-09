@@ -13,6 +13,7 @@ pub mod complock_calc;
 pub mod describe;
 pub mod format;
 pub mod game_locator;
+pub mod ipc;
 pub mod link_target;
 pub mod log;
 pub mod omarchy;

@@ -1,0 +1,402 @@
+//! Authenticated loopback single-instance IPC for forwarding 1-click URI links
+//! to an already-running Shiv window.
+
+use std::collections::hash_map::RandomState;
+use std::fs;
+use std::hash::{BuildHasher as _, Hasher as _};
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_ENDPOINT_BYTES: usize = 4096;
+const MAX_REQUEST_BYTES: usize = 8192;
+const MAX_URI_BYTES: usize = 2048;
+const IO_TIMEOUT: Duration = Duration::from_millis(500);
+const TOKEN_HEX_LEN: usize = 64;
+
+type UriCallback = Arc<dyn Fn(String) + Send + Sync + 'static>;
+
+/// Running loopback server accepting authenticated `POST /uri` forwards.
+pub struct InstanceServer {
+    port: u16,
+    token: String,
+    endpoint_path: PathBuf,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl Drop for InstanceServer {
+    /// Worker body: signal accept thread shutdown and clean up our endpoint file.
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(150));
+        if let Some((port, token)) = read_endpoint(&self.endpoint_path)
+            && port == self.port
+            && ct_eq(token.as_bytes(), self.token.as_bytes())
+        {
+            let _ = fs::remove_file(&self.endpoint_path);
+        }
+    }
+}
+
+impl InstanceServer {
+    /// Worker body: bind loopback single-instance IPC in Shiv's cache directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::Error`] when no cache directory is available or binding fails.
+    pub fn start(on_uri: UriCallback) -> io::Result<Arc<Self>> {
+        let Some(path) = default_endpoint_path() else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no cache directory available for instance IPC",
+            ));
+        };
+        Self::start_at(path, on_uri)
+    }
+
+    /// Worker body: bind loopback single-instance IPC and record descriptor at `endpoint_path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::Error`] when creating the directory, writing the endpoint file,
+    /// binding `127.0.0.1:0`, or spawning the listener thread fails.
+    pub fn start_at(endpoint_path: PathBuf, on_uri: UriCallback) -> io::Result<Arc<Self>> {
+        if let Some(parent) = endpoint_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let port = listener.local_addr()?.port();
+        let token = generate_token();
+        write_endpoint(&endpoint_path, port, &token)?;
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let thread_shutdown = Arc::clone(&shutdown);
+        let expected_token = token.clone();
+        std::thread::Builder::new()
+            .name("shiv-instance-ipc".into())
+            .spawn(move || accept_loop(&listener, &thread_shutdown, &expected_token, &on_uri))?;
+
+        Ok(Arc::new(Self {
+            port,
+            token,
+            endpoint_path,
+            shutdown,
+        }))
+    }
+
+    /// Bound loopback port for tests and diagnostics.
+    #[must_use]
+    pub const fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+/// Worker body: attempt to forward `uri` to a running Shiv instance via the default endpoint.
+#[must_use]
+pub fn try_forward_uri(uri: &str) -> bool {
+    let Some(path) = default_endpoint_path() else {
+        return false;
+    };
+    try_forward_uri_at(&path, uri)
+}
+
+/// Worker body: attempt to forward `uri` to an instance registered at `endpoint_path`.
+#[must_use]
+pub fn try_forward_uri_at(endpoint_path: &Path, uri: &str) -> bool {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_URI_BYTES || trimmed.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let Some((port, token)) = read_endpoint(endpoint_path) else {
+        return false;
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let req = format!(
+        "POST /uri HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Shiv-Token: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{trimmed}",
+        trimmed.len()
+    );
+    if stream.write_all(req.as_bytes()).is_err() || stream.flush().is_err() {
+        return false;
+    }
+    let mut resp = [0_u8; 64];
+    let n = stream.read(&mut resp).unwrap_or(0);
+    resp[..n].starts_with(b"HTTP/1.1 200")
+}
+
+fn default_endpoint_path() -> Option<PathBuf> {
+    shiv_core::cache_dir().map(|d| d.join("instance.json"))
+}
+
+/// Worker body: generate a 64-hex-char per-session bearer token.
+fn generate_token() -> String {
+    let mut bytes = [0_u8; 32];
+    #[cfg(unix)]
+    let filled = fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok();
+    #[cfg(not(unix))]
+    let filled = false;
+
+    if !filled {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        for (idx, chunk) in bytes.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            let mut h = RandomState::new().build_hasher();
+            h.write_u128(nanos);
+            h.write_u32(std::process::id());
+            h.write_usize(idx);
+            chunk.copy_from_slice(&h.finish().to_le_bytes());
+        }
+    }
+
+    let mut out = String::with_capacity(TOKEN_HEX_LEN);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Worker body: write endpoint JSON atomically with restricted permissions on Unix.
+fn write_endpoint(path: &Path, port: u16, token: &str) -> io::Result<()> {
+    let payload = format!(
+        "{{\"port\":{port},\"token\":\"{token}\",\"pid\":{}}}\n",
+        std::process::id()
+    );
+    let tmp = path.with_file_name(format!(".instance.shiv-{}.tmp", std::process::id()));
+    let write_res = (|| -> io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(payload.as_bytes())?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Worker body: read and validate `(port, token)` from `endpoint_path`.
+fn read_endpoint(path: &Path) -> Option<(u16, String)> {
+    let file = fs::File::open(path).ok()?;
+    let mut raw = String::new();
+    file.take(u64::try_from(MAX_ENDPOINT_BYTES).unwrap_or(u64::MAX) + 1)
+        .read_to_string(&mut raw)
+        .ok()?;
+    if raw.len() > MAX_ENDPOINT_BYTES {
+        return None;
+    }
+    let port_val = extract_json_u16(&raw, "\"port\":")?;
+    if port_val == 0 {
+        return None;
+    }
+    let token = extract_json_hex_token(&raw, "\"token\":\"")?;
+    Some((port_val, token))
+}
+
+fn extract_json_u16(raw: &str, key: &str) -> Option<u16> {
+    let after = raw.split_once(key)?.1.trim_start();
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+fn extract_json_hex_token(raw: &str, key: &str) -> Option<String> {
+    let after = raw.split_once(key)?.1;
+    let end = after.find('"')?;
+    let token = &after[..end];
+    if token.len() == TOKEN_HEX_LEN && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(token.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Worker body: accept incoming loopback connections until `shutdown` is set.
+fn accept_loop(
+    listener: &TcpListener,
+    shutdown: &AtomicBool,
+    expected_token: &str,
+    on_uri: &UriCallback,
+) {
+    for stream in listener.incoming() {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let Ok(mut sock) = stream else {
+            continue;
+        };
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let _ = sock.set_read_timeout(Some(IO_TIMEOUT));
+        let _ = sock.set_write_timeout(Some(IO_TIMEOUT));
+        handle_client(&mut sock, expected_token, on_uri);
+    }
+}
+
+/// Worker body: validate `POST /uri`, bearer token, and URI body, then dispatch `on_uri`.
+fn handle_client(stream: &mut TcpStream, expected_token: &str, on_uri: &UriCallback) {
+    let Ok(cloned) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(cloned);
+    let Some(req) = read_request(&mut reader) else {
+        let _ = write_http_response(stream, 400, "Bad Request");
+        return;
+    };
+    let Some(token) = req.token else {
+        let _ = write_http_response(stream, 403, "Forbidden");
+        return;
+    };
+    if !ct_eq(token.as_bytes(), expected_token.as_bytes()) {
+        let _ = write_http_response(stream, 403, "Forbidden");
+        return;
+    }
+    if req.uri.is_empty() || req.uri.len() > MAX_URI_BYTES || req.uri.chars().any(char::is_control)
+    {
+        let _ = write_http_response(stream, 400, "Invalid URI");
+        return;
+    }
+    on_uri(req.uri);
+    let _ = write_http_response(stream, 200, "OK");
+}
+
+struct ParsedUriRequest {
+    token: Option<String>,
+    uri: String,
+}
+
+/// Worker body: read bounded HTTP/1.1 `POST /uri` request.
+fn read_request<R: io::Read>(reader: &mut BufReader<R>) -> Option<ParsedUriRequest> {
+    let mut total_read = 0usize;
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).ok()?;
+    if n == 0 || n > MAX_REQUEST_BYTES {
+        return None;
+    }
+    total_read += n;
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "POST" || parts.next()? != "/uri" {
+        return None;
+    }
+
+    let mut token = None;
+    let mut content_len: Option<usize> = None;
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).ok()?;
+        total_read = total_read.saturating_add(n);
+        if n == 0 || total_read > MAX_REQUEST_BYTES {
+            return None;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = trimmed.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("x-shiv-token") {
+                token = Some(val.trim().to_owned());
+            } else if name.trim().eq_ignore_ascii_case("content-length") {
+                content_len = val.trim().parse().ok();
+            }
+        }
+    }
+
+    let len = content_len?;
+    if len == 0 || len > MAX_URI_BYTES {
+        return None;
+    }
+    let mut body = vec![0_u8; len];
+    reader.read_exact(&mut body).ok()?;
+    let uri = String::from_utf8(body).ok()?.trim().to_owned();
+    Some(ParsedUriRequest { token, uri })
+}
+
+/// Worker body: write a minimal HTTP/1.1 status response.
+fn write_http_response(stream: &mut TcpStream, status: u16, msg: &str) -> io::Result<()> {
+    let resp = format!(
+        "HTTP/1.1 {status} {msg}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+        msg.len()
+    );
+    stream.write_all(resp.as_bytes())?;
+    stream.flush()
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn forward_round_trip_delivers_uri_and_rejects_bad_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = dir.path().join("instance.json");
+        let (tx, rx) = mpsc::channel();
+        let server = InstanceServer::start_at(
+            endpoint.clone(),
+            Arc::new(move |uri| {
+                let _ = tx.send(uri);
+            }),
+        )
+        .unwrap();
+
+        let uri = "deadlock-mod-manager:https://gamebanana.com/dl/9,Mod,650634";
+        assert!(try_forward_uri_at(&endpoint, uri));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), uri);
+
+        // Wrong token is rejected with 403 and never invokes the callback.
+        let addr = SocketAddr::from(([127, 0, 0, 1], server.port()));
+        let mut sock = TcpStream::connect(addr).unwrap();
+        sock.write_all(
+            b"POST /uri HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Shiv-Token: bad\r\nContent-Length: 4\r\n\r\nhttp",
+        )
+        .unwrap();
+        let mut buf = [0_u8; 64];
+        let n = sock.read(&mut buf).unwrap();
+        assert!(buf[..n].starts_with(b"HTTP/1.1 403"));
+        assert!(rx.try_recv().is_err());
+
+        // Oversized or control-char URIs are refused cleanly.
+        assert!(!try_forward_uri_at(&endpoint, "a\nb"));
+        assert!(!try_forward_uri_at(
+            &endpoint,
+            &"x".repeat(MAX_URI_BYTES + 1)
+        ));
+
+        drop(server);
+        assert!(!endpoint.exists(), "Drop must remove endpoint file");
+        assert!(!try_forward_uri_at(&endpoint, uri));
+    }
+}

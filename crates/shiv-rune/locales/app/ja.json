@@ -765,5 +765,10 @@
   "installed.conflicts.move_above": "優先する",
   "installed.conflicts.disable_loser": "無効化",
   "installed.conflicts.files.other": "{{count}} 個のファイル",
-  "installed.conflicts.row_badge.other": "{{count}} 件の競合"
+  "installed.conflicts.row_badge.other": "{{count}} 件の競合",
+  "settings.uri.kicker": "ブラウザ 1クリックリンク",
+  "settings.uri.registered": "deadlock-mod-manager://、dlmm://、grimoire://、gb1click:// が登録されています。",
+  "settings.uri.unregistered": "未登録です。登録すると GameBanana の 1クリックリンクを Shiv で直接開けます。",
+  "settings.uri.register_btn": "登録する",
+  "settings.uri.unregister_btn": "解除"
 }

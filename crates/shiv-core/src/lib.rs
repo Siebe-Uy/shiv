@@ -31,6 +31,7 @@ pub mod settings;
 pub mod sidecar;
 pub mod steam_user;
 pub mod timestamp;
+pub mod uri_handler;
 pub mod vanilla;
 pub mod vpk_inspect;
 

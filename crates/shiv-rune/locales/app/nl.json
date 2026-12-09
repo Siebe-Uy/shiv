@@ -809,5 +809,10 @@
   "installed.conflicts.files.one": "{{count}} bestand",
   "installed.conflicts.files.other": "{{count}} bestanden",
   "installed.conflicts.row_badge.one": "{{count}} conflict",
-  "installed.conflicts.row_badge.other": "{{count}} conflicten"
+  "installed.conflicts.row_badge.other": "{{count}} conflicten",
+  "settings.uri.kicker": "1-KLIK-BROWSERLINKS",
+  "settings.uri.registered": "Geregistreerd voor deadlock-mod-manager://, dlmm://, grimoire:// en gb1click://.",
+  "settings.uri.unregistered": "Niet geregistreerd. Registreer om GameBanana 1-kliklinks direct in Shiv te openen.",
+  "settings.uri.register_btn": "Registreren",
+  "settings.uri.unregister_btn": "Verwijderen"
 }

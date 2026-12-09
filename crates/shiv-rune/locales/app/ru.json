@@ -903,5 +903,10 @@
   "installed.conflicts.row_badge.one": "{{count}} конфликт",
   "installed.conflicts.row_badge.few": "{{count}} конфликта",
   "installed.conflicts.row_badge.many": "{{count}} конфликтов",
-  "installed.conflicts.row_badge.other": "{{count}} конфликтов"
+  "installed.conflicts.row_badge.other": "{{count}} конфликтов",
+  "settings.uri.kicker": "ССЫЛКИ В 1 КЛИК ИЗ БРАУЗЕРА",
+  "settings.uri.registered": "Зарегистрировано для ссылок deadlock-mod-manager://, dlmm://, grimoire:// и gb1click://.",
+  "settings.uri.unregistered": "Не зарегистрировано. Зарегистрируйте, чтобы открывать ссылки GameBanana в 1 клик прямо в Shiv.",
+  "settings.uri.register_btn": "Зарегистрировать",
+  "settings.uri.unregister_btn": "Удалить"
 }

@@ -3074,3 +3074,23 @@ pub(crate) fn installed_conflicts_disable_loser() -> &'static str {
 pub(crate) fn installed_conflicts_row_badge(count: usize) -> String {
     I18N.plural_format(p_k!("installed.conflicts.row_badge"), count as u64, &[])
 }
+
+pub(crate) fn settings_uri_kicker() -> &'static str {
+    tr(k!("settings.uri.kicker"))
+}
+
+pub(crate) fn settings_uri_registered() -> &'static str {
+    tr(k!("settings.uri.registered"))
+}
+
+pub(crate) fn settings_uri_unregistered() -> &'static str {
+    tr(k!("settings.uri.unregistered"))
+}
+
+pub(crate) fn settings_uri_register_btn() -> &'static str {
+    tr(k!("settings.uri.register_btn"))
+}
+
+pub(crate) fn settings_uri_unregister_btn() -> &'static str {
+    tr(k!("settings.uri.unregister_btn"))
+}

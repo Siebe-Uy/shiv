@@ -20,6 +20,7 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
     let game_panel = game_folder_section(ctx, hooks);
     let steam_panel = steam_trackers_section(ctx, hooks);
     let updates_panel = updates_section(ctx, hooks);
+    let uri_panel = uri_handler_card(ctx, hooks);
     let sources_panel = registries_shortcut_row(ctx, hooks);
     let runtime_panel = runtime_card(ctx);
 
@@ -44,6 +45,7 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
                     .shrink()
                     .gap(14.0)
                     .child(updates_panel)
+                    .child(uri_panel)
                     .child(sources_panel)
                     .child(runtime_panel),
             )
@@ -54,6 +56,7 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
             .child(game_panel)
             .child(steam_panel)
             .child(updates_panel)
+            .child(uri_panel)
             .child(sources_panel)
             .child(runtime_panel)
     };
@@ -536,6 +539,79 @@ fn steam_account_row<S: 'static>(
                 .build(kit),
         ),
     )
+}
+
+fn uri_handler_card<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+    let (p, kit, ui) = (ctx.p, ctx.kit, ctx.ui);
+    let toggle_cb = hooks.toggle_uri_handler;
+    let status_text = if ui.uri_registered {
+        i18n::settings_uri_registered()
+    } else {
+        i18n::settings_uri_unregistered()
+    };
+    let btn_label = if ui.uri_registered {
+        i18n::settings_uri_unregister_btn()
+    } else {
+        i18n::settings_uri_register_btn()
+    };
+    let mut btn = Button::new(btn_label)
+        .variant(if ui.uri_registered {
+            ButtonVariant::Ghost
+        } else {
+            ButtonVariant::Outline
+        })
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| toggle_cb(s));
+    if ui.uri_busy {
+        btn = btn.state(KitState::Disabled);
+    }
+
+    let mut card = col()
+        .w_full()
+        .gap(8.0)
+        .padding(14.0)
+        .radius(radius::SM)
+        .fill(p.sunken)
+        .border(1.0, p.border)
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(i18n::settings_uri_kicker())
+                                .font(KICKER)
+                                .color(p.text_subtle),
+                        )
+                        .child(
+                            text(status_text)
+                                .font(type_::LABEL)
+                                .color(if ui.uri_registered {
+                                    p.ok
+                                } else {
+                                    p.text_muted
+                                })
+                                .w_full()
+                                .wrap(),
+                        ),
+                )
+                .child(el().key("settings-uri-toggle").child(btn.build(kit))),
+        );
+    if let Some(err) = &ui.uri_error {
+        card = card.child(
+            text(err.clone())
+                .font(type_::LABEL)
+                .color(p.danger)
+                .w_full()
+                .wrap(),
+        );
+    }
+    card
 }
 
 fn runtime_card(ctx: &ViewCtx<'_>) -> El {

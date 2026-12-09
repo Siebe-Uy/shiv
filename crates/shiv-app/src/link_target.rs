@@ -6,13 +6,23 @@
 //! downloads, and every refusal carries the message the dialog shows.
 
 /// The 1-click schemes GameBanana's buttons fire at the other managers:
-/// Deadlock Mod Manager's three, and Grimoire's.
-const MANAGER_SCHEMES: [&str; 4] = [
+/// Deadlock Mod Manager's three, Grimoire's, and generic `gb1click:`.
+const MANAGER_SCHEMES: [&str; 5] = [
     "deadlock-mod-manager:",
     "deadlock-modmanager:",
     "dlmm:",
     "grimoire:",
+    "gb1click:",
 ];
+
+/// True when `raw` begins with a recognized 1-click mod manager URI scheme.
+#[must_use]
+pub fn is_manager_uri(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    MANAGER_SCHEMES
+        .iter()
+        .any(|scheme| after_scheme(trimmed, scheme).is_some())
+}
 
 const NOT_A_MOD_PAGE: &str =
     "That is a GameBanana page, but not a mod or sound page. Paste the mod's page link.";
@@ -407,6 +417,25 @@ mod tests {
         LinkTarget::Download {
             url: url.to_owned(),
         }
+    }
+
+    #[test]
+    fn gb1click_and_is_manager_uri_work() {
+        assert!(is_manager_uri(
+            "gb1click:https://gamebanana.com/dl/9,Mod,650634"
+        ));
+        assert!(is_manager_uri(
+            "  DEADLOCK-MOD-MANAGER:https://gamebanana.com/dl/9,Mod,650634  "
+        ));
+        assert!(!is_manager_uri("https://gamebanana.com/mods/650634"));
+        assert_eq!(
+            classify("gb1click:https://gamebanana.com/dl/9,Mod,650634"),
+            Ok(Some(LinkTarget::ManagerInstall {
+                archive_url: "https://gamebanana.com/dl/9".into(),
+                audio: false,
+                mod_id: Some("650634".into()),
+            }))
+        );
     }
 
     #[test]

@@ -124,6 +124,7 @@ const fn settings_hooks() -> settings::Hooks<State> {
         toggle_tracker_site: State::toggle_tracker_site,
         open_registries_in_browse: State::open_registries_in_browse,
         auto_fix_mods: State::set_auto_fix_mods,
+        toggle_uri_handler: State::toggle_uri_handler,
     }
 }
 

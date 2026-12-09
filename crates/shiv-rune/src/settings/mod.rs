@@ -59,6 +59,9 @@ pub(crate) struct SettingsUiState {
     pub(crate) add_source_busy: bool,
     pub(crate) add_source_status: Option<String>,
     pub(crate) pending_source_review: Option<SourceDescriptor>,
+    pub(crate) uri_registered: bool,
+    pub(crate) uri_busy: bool,
+    pub(crate) uri_error: Option<String>,
 }
 
 impl SettingsUiState {
@@ -77,6 +80,9 @@ impl SettingsUiState {
             add_source_busy: false,
             add_source_status: None,
             pending_source_review: None,
+            uri_registered: false,
+            uri_busy: false,
+            uri_error: None,
         }
     }
 
@@ -141,6 +147,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) toggle_tracker_site: fn(&mut S, TrackerSite, bool),
     pub(crate) open_registries_in_browse: fn(&mut S),
     pub(crate) auto_fix_mods: fn(&mut S, bool),
+    pub(crate) toggle_uri_handler: fn(&mut S),
 }
 
 impl<S: 'static> Clone for Hooks<S> {

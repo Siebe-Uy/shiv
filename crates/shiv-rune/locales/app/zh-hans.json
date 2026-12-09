@@ -765,5 +765,10 @@
   "installed.conflicts.move_above": "设为优先",
   "installed.conflicts.disable_loser": "禁用",
   "installed.conflicts.files.other": "{{count}} 个文件",
-  "installed.conflicts.row_badge.other": "{{count}} 个冲突"
+  "installed.conflicts.row_badge.other": "{{count}} 个冲突",
+  "settings.uri.kicker": "浏览器一键安装链接",
+  "settings.uri.registered": "已注册 deadlock-mod-manager://、dlmm://、grimoire:// 和 gb1click:// 协议。",
+  "settings.uri.unregistered": "尚未注册。注册后可直接在 Shiv 中打开 GameBanana 一键安装链接。",
+  "settings.uri.register_btn": "注册协议",
+  "settings.uri.unregister_btn": "取消注册"
 }
