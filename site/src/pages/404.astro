@@ -1,0 +1,57 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { withBase } from '../lib/paths';
+---
+
+<BaseLayout
+  title="Page not found | Shiv"
+  description="The requested Shiv page could not be found."
+>
+  <section class="container not-found">
+    <h1>Page not found</h1>
+    <p>
+      The page you requested does not exist at this route. Return to the landing workbench or browse the documentation index.
+    </p>
+    <div class="actions">
+      <a class="primary" href={withBase('/')}>Return home</a>
+      <a href={withBase('/docs/features/')}>Browse documentation</a>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .not-found {
+    padding-block: 5rem 6rem;
+    max-width: var(--prose-max);
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  .not-found h1 {
+    font-size: clamp(2.25rem, 4vw, 3.25rem);
+  }
+
+  .not-found p {
+    color: var(--text-muted);
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.25rem;
+    padding-top: 0.5rem;
+  }
+
+  .primary {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.7rem 1.35rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--accent);
+    color: var(--on-accent);
+    font-weight: 600;
+    text-decoration: none;
+  }
+</style>

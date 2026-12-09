@@ -48,7 +48,13 @@ class CiScopeTests(unittest.TestCase):
     def test_prose_and_scripts_affect_no_crate(self) -> None:
         self.assertEqual(
             cs.affected_crates(
-                ["README.md", "scripts/x.py", ".gitignore", ".github/workflows/docs.yml"],
+                [
+                    "README.md",
+                    "scripts/x.py",
+                    ".gitignore",
+                    ".github/workflows/docs.yml",
+                    "site/src/pages/index.astro",
+                ],
                 DEPS,
             ),
             set(),

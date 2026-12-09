@@ -1,0 +1,157 @@
+---
+import ModeToggle from './ModeToggle.svelte';
+import { getSiteMeta } from '../lib/meta';
+import { withBase } from '../lib/paths';
+
+const meta = getSiteMeta();
+
+const docLinks = [
+  { label: 'Features', href: withBase('/docs/features/') },
+  { label: 'Install', href: withBase('/docs/install/') },
+  { label: 'Comparison', href: withBase('/docs/comparison/') },
+  { label: 'Design system', href: withBase('/docs/design/') },
+];
+
+const engineeringLinks = [
+  { label: 'Hardware performance', href: withBase('/docs/performance/results/') },
+  { label: 'Proof plan', href: withBase('/docs/performance/proof-plan/') },
+  { label: 'Code quality invariants', href: withBase('/docs/engineering/code-quality/') },
+  { label: 'Changelog', href: withBase('/docs/changelog/') },
+];
+---
+
+<footer class="site-footer">
+  <div class="container footer-grid">
+    <div class="footer-brand">
+      <div class="brand-lockup">
+        <span class="brand-name">SHIV</span>
+        <span class="brand-ver">v{meta.version}</span>
+      </div>
+      <p class="colophon">
+        Native Rust mod manager for Deadlock licensed under GPL-3.0. Built by Baxter Society using the Deadlock Mods API and GameBanana. Not affiliated with Valve.
+      </p>
+    </div>
+
+    <div class="footer-links">
+      <h3>Documentation</h3>
+      <ul>
+        {docLinks.map((item) => (
+          <li><a href={item.href}>{item.label}</a></li>
+        ))}
+      </ul>
+    </div>
+
+    <div class="footer-links">
+      <h3>Engineering</h3>
+      <ul>
+        {engineeringLinks.map((item) => (
+          <li><a href={item.href}>{item.label}</a></li>
+        ))}
+      </ul>
+    </div>
+
+    <div class="footer-controls">
+      <h3>Appearance</h3>
+      <ModeToggle client:load />
+      <div class="external-links">
+        <a href={meta.releaseUrl} target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+        <a href={meta.repoUrl} target="_blank" rel="noopener noreferrer">Source repository</a>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<style>
+  .site-footer {
+    border-top: 1px solid var(--border);
+    background-color: var(--bg-sunken);
+    padding-block: 3.5rem;
+  }
+
+  .footer-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 2.5rem;
+  }
+
+  @media (min-width: 860px) {
+    .footer-grid {
+      grid-template-columns: 1.5fr 1fr 1fr 1.1fr;
+      gap: 2rem;
+    }
+  }
+
+  .footer-brand {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .brand-lockup {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+  }
+
+  .brand-name {
+    font-family: var(--font-display);
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text);
+  }
+
+  .brand-ver {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--accent-text);
+  }
+
+  .colophon {
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+    max-width: 42ch;
+    line-height: 1.55;
+  }
+
+  .footer-links,
+  .footer-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .footer-links h3,
+  .footer-controls h3 {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .footer-links ul {
+    list-style: none;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .footer-links a,
+  .external-links a {
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+    text-decoration: none;
+  }
+
+  .footer-links a:hover,
+  .external-links a:hover {
+    color: var(--text);
+  }
+
+  .external-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    padding-top: 0.25rem;
+  }
+</style>

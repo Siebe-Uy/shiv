@@ -1,0 +1,267 @@
+---
+import DocsMobileMenu from '../components/DocsMobileMenu.svelte';
+import BaseLayout from './BaseLayout.astro';
+import { getSiteMeta, groupDocsBySection } from '../lib/meta';
+import { withBase } from '../lib/paths';
+import '../styles/prose.css';
+
+interface Props {
+  title: string;
+  description: string;
+  section: string;
+  currentSlug: string;
+}
+
+const { title, description, section, currentSlug } = Astro.props;
+const meta = getSiteMeta();
+const groups = groupDocsBySection(meta.docs);
+
+const currentIndex = meta.docs.findIndex((item) => item.slug === currentSlug);
+const prevDoc = currentIndex > 0 ? meta.docs[currentIndex - 1] : null;
+const nextDoc =
+  currentIndex >= 0 && currentIndex < meta.docs.length - 1
+    ? meta.docs[currentIndex + 1]
+    : null;
+const currentHref = withBase(`/docs/${currentSlug}/`);
+---
+
+<BaseLayout title={`${title} | Shiv`} description={description} currentPath={currentHref}>
+  <div class="container docs-shell">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <nav class="sidebar-nav">
+        {groups.map((group) => (
+          <div class="sidebar-group">
+            <div class="sidebar-heading">{group.section}</div>
+            <ul>
+              {group.items.map((item) => (
+                <li>
+                  <a
+                    class="sidebar-link"
+                    data-current={item.slug === currentSlug ? 'true' : undefined}
+                    href={item.href}
+                  >
+                    {item.title}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </nav>
+    </aside>
+
+    <article class="docs-article">
+      <div class="mobile-menu-slot">
+        <DocsMobileMenu client:load groups={groups} currentSlug={currentSlug} />
+      </div>
+
+      <header class="docs-header">
+        <div class="docs-breadcrumb">
+          <a href={withBase('/docs/')}>Documentation</a>
+          <span aria-hidden="true">/</span>
+          <span>{section}</span>
+        </div>
+        <h1>{title}</h1>
+        <p class="docs-desc">{description}</p>
+      </header>
+
+      <div class="prose">
+        <slot />
+      </div>
+
+      {(prevDoc || nextDoc) && (
+        <nav class="docs-pagination" aria-label="Document pagination">
+          {prevDoc ? (
+            <a class="pager-link pager-prev" href={prevDoc.href}>
+              <span class="pager-dir">Previous</span>
+              <span class="pager-title">{prevDoc.title}</span>
+            </a>
+          ) : (
+            <span></span>
+          )}
+          {nextDoc && (
+            <a class="pager-link pager-next" href={nextDoc.href}>
+              <span class="pager-dir">Next</span>
+              <span class="pager-title">{nextDoc.title}</span>
+            </a>
+          )}
+        </nav>
+      )}
+    </article>
+  </div>
+</BaseLayout>
+
+<style>
+  .docs-shell {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 2rem;
+    padding-block: 2rem 4.5rem;
+  }
+
+  @media (min-width: 960px) {
+    .docs-shell {
+      grid-template-columns: 248px minmax(0, 1fr);
+      gap: 3.5rem;
+      padding-block: 3rem 5rem;
+    }
+  }
+
+  .docs-sidebar {
+    display: none;
+  }
+
+  @media (min-width: 960px) {
+    .docs-sidebar {
+      display: block;
+    }
+  }
+
+  .sidebar-nav {
+    position: sticky;
+    top: calc(var(--header-height) + 1.75rem);
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    padding-right: 1rem;
+    border-right: 1px solid var(--border);
+  }
+
+  .sidebar-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .sidebar-heading {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .sidebar-group ul {
+    list-style: none;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .sidebar-link {
+    display: block;
+    padding: 0.35rem 0.6rem;
+    border-left: 2px solid transparent;
+    color: var(--text-muted);
+    text-decoration: none;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .sidebar-link:hover {
+    color: var(--text);
+  }
+
+  .sidebar-link[data-current="true"] {
+    color: var(--accent-text);
+    border-left-color: var(--accent);
+    background-color: var(--accent-soft);
+    font-weight: 500;
+  }
+
+  .mobile-menu-slot {
+    margin-bottom: 1.5rem;
+  }
+
+  @media (min-width: 960px) {
+    .mobile-menu-slot {
+      display: none;
+    }
+  }
+
+  .docs-article {
+    min-width: 0;
+  }
+
+  .docs-header {
+    padding-bottom: 1.75rem;
+    margin-bottom: 2rem;
+    border-bottom: 1px solid var(--border-strong);
+    max-width: var(--prose-max);
+  }
+
+  .docs-breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+  }
+
+  .docs-breadcrumb a {
+    color: var(--text-muted);
+    text-decoration: none;
+  }
+
+  .docs-breadcrumb a:hover {
+    color: var(--accent-text);
+  }
+
+  .docs-header h1 {
+    font-size: clamp(2.1rem, 4vw, 3rem);
+    line-height: 1.05;
+    margin-bottom: 0.75rem;
+  }
+
+  .docs-desc {
+    font-size: var(--text-body);
+    color: var(--text-muted);
+    line-height: 1.6;
+  }
+
+  .docs-pagination {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1rem;
+    margin-top: 3.5rem;
+    padding-top: 1.75rem;
+    border-top: 1px solid var(--border-strong);
+    max-width: var(--prose-max);
+  }
+
+  @media (min-width: 640px) {
+    .docs-pagination {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  .pager-link {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    text-decoration: none;
+    background-color: var(--surface);
+  }
+
+  .pager-link:hover {
+    border-color: var(--accent);
+  }
+
+  .pager-next {
+    text-align: right;
+  }
+
+  .pager-dir {
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+  }
+
+  .pager-title {
+    font-size: var(--text-body);
+    font-weight: 600;
+    color: var(--text);
+  }
+</style>

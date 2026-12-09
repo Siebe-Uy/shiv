@@ -1,25 +1,25 @@
 # Comparison: DMM vs. Grimoire vs. Shiv
 
-Side-by-side comparison of the three Deadlock mod managers based on market analysis and the current state of **Shiv (`v0.20.0`)**.
+Side-by-side comparison of the three Deadlock mod managers based on current architecture and **Shiv (`v0.21.0`)**.
 
-| Category / Feature | Deadlock Mod Manager (DMM) | Grimoire | Shiv (`v0.20.0`) |
+| Category / Feature | Deadlock Mod Manager (DMM) | Grimoire | Shiv (`v0.21.0`) |
 | --- | --- | --- | --- |
-| **Tech Stack** | Tauri (Rust backend) + React/TypeScript (WebView2 / WebKitGTK) | Electron + Vite | **Native Rust GPU UI** (`rune`, no WebView) |
-| **RAM Footprint & Runtime** | High (several hundred MB up to > 2 GB depending on WebView usage) | High (Electron overhead) | **Low & Zero Match Overhead**: Linux reference (`lea`): ~62 MB `RssAnon` / ~150 MB `Pss` warm idle, 0 frames > 16 ms at 60 Hz scroll; **0 MB in-match** via *Launch & Close* / Headless CLI |
-| **Catalog, Search & Offline Resilience** | GameBanana via custom DMM API (dependent on API availability) | GameBanana + offline full-text search | In-memory `CatalogIndex` (< 1 ms search across 10,000 mods) + **disk catalog cache** (`ETag`/`304`) + **direct GameBanana fallback** + custom `dmm-source` registries |
-| **Downloader** | Standard downloader (community reports of 0% stalls) | GameBanana downloads + collections | Native `ureq` downloader with **HTTP `Range`/`If-Range` resume**, **3× retry backoff**, multi-file variant picker & checksums |
-| **99-Mod Limit Solution** | Limited / workarounds | Yes (overflow folders + VPK merge) | **Yes** — overflow shards (`addons2..=addons10` up to **990 paks**) with automatic `gameinfo.gi` mounts |
-| **Conflict Detection** | Basic / load order | Yes (file conflicts incl. bulk-ignore & global mods) | **Yes** — directory-level cross-mod VPK file conflict scanner with **Prioritize / Disable** dialog |
-| **Patch Repair & Vanilla Mode** | Experimental fixes | Targeted patchers (e.g., camera fix after patches) | **Yes** — deterministic patch repair scanner with preview/backup/undo, **auto-fix on launch** & **1-click Vanilla mode** |
-| **Profiles & Fast Switching** | Profiles + share codes + JSON Interchange | Profiles + `mp1:` codes + `.modprofile` | Instant switching via **symlinks (Linux/macOS)** & **NTFS junctions (Windows)**; DMM share codes, Grimoire `mp1:` codes, `.modprofile` & Interchange (incl. profiles & crosshairs) |
-| **1-Click Browser Links & Migration** | 1-click schemes + Grimoire import | 1-click schemes + DMM auto-import + GameBanana collections | `deadlock-mod-manager://`, `dlmm://`, `grimoire://`, `gb1click://` with **single-instance IPC**, **DMM/Grimoire auto-detection** (`Detect Managers`), GameBanana collections & local archives (`zip`/`rar`/`7z`/`vpk`) |
-| **Headless / CLI & Auto-Exit** | No | No | **Yes** — *Launch & Close* + Headless CLI (`shiv launch`, `status`, `repair`, `update`, `profiles list\|switch`) |
-| **Extras & Scope (Bloat vs. Focus)** | All-in-one suite: server browser, server picker (firewall rules), match/hero stats, Discord RPC, Mod Foundry, crosshair/autoexec editor | Cosmetic power suite: Hero Locker, live 3D preview (particles/physics), ability VFX recoloring, skin shuffle | **Competitive & Zero-Bloat**: crosshair editor, FPS / CompLock presets — intentionally **no** 3D engine, no stats tracker, no Discord RPC |
-| **Platform Support** | Windows-first; shakier Linux/WebKitGTK experience | Windows + Linux (AUR, Flatpak, RPM) | **Linux-First** (native Wayland/X11, AppImage, Flatpak, Nix, Proton/Steam detection) + Windows (Inno installer) + macOS |
-| **Windows Code Signing** | **Yes** (SignPath.io) | Partial / community | Currently unsigned (SmartScreen prompt possible; SignPath.io policy documented in `CODE-SIGNING-POLICY.md`) |
+| **Tech stack** | Tauri (Rust backend) + React/TypeScript (WebView2 / WebKitGTK) | Electron + Vite | **Native Rust GPU UI** (`rune`, no WebView) |
+| **Memory & runtime** | Several hundred MB up to > 2 GB depending on WebView usage | Electron baseline overhead | Linux reference (`lea`): `~62 MB` `RssAnon` / `~150 MB` `Pss` warm idle; `0` frames > 16 ms during scroll; **`0 MB` in-match** via *Launch & Close* or CLI |
+| **Catalog & offline resilience** | GameBanana via custom DMM API | GameBanana + offline full-text search | In-memory `CatalogIndex` (`< 1 ms` search across 10,000+ mods) + disk `ETag`/`304` cache + direct GameBanana fallback + custom `dmm-source` registries |
+| **Downloader** | Standard downloader (community reports of `0%` stalls) | GameBanana downloads + collections | Native `ureq` downloader with HTTP `Range`/`If-Range` resume, 3x retry backoff, multi-file variant picker, and checksum verification |
+| **99-pak limit** | Limited / manual workarounds | Yes (overflow folders + VPK merge) | **Yes**: automatic overflow shards `addons2..=addons10` (up to **990 paks**) with managed `gameinfo.gi` mounts |
+| **Conflict detection** | Basic load-order listing | Yes (file conflicts incl. bulk-ignore & global mods) | **Yes**: directory-level VPK file conflict scanner with **Prioritize / Disable** resolution dialog |
+| **Patch repair & Vanilla** | Experimental fixes | Targeted patchers (e.g. post-patch camera fixes) | **Yes**: deterministic patch repair scanner with diff preview, backup/undo, optional auto-fix on launch, and 1-click Vanilla mode |
+| **Profiles & sharing** | Profiles + share codes + JSON Interchange | Profiles + `mp1:` codes + `.modprofile` | Instant switching via **symlinks** (Linux/macOS) & **NTFS junctions** (Windows); DMM share codes, Grimoire `mp1:` codes, `.modprofile` & Interchange |
+| **1-click links & migration** | 1-click schemes + Grimoire import | 1-click schemes + DMM auto-import + GameBanana collections | `deadlock-mod-manager://`, `dlmm://`, `grimoire://`, `gb1click://` via single-instance IPC, auto-detect migration, collections & `.zip`/`.rar`/`.7z`/`.vpk` drops |
+| **Headless CLI & auto-exit** | No | No | **Yes**: *Launch & Close* + CLI (`shiv launch`, `status`, `repair`, `update`, `profiles list\|switch`) |
+| **Scope & extras** | All-in-one suite: server browser, server picker, match/hero stats, Discord RPC, Mod Foundry, crosshair/autoexec | Cosmetic power suite: Hero Locker, live 3D preview (particles/physics), ability VFX recoloring, skin shuffle | **Focused competitive toolkit**: live crosshair editor, FPS & CompLock presets with restorable backups; intentionally no 3D engine, stats tracker, or Discord RPC |
+| **Platforms** | Windows-first; uneven Linux/WebKitGTK behavior | Windows + Linux (AUR, Flatpak, RPM) | **Linux-first** (native Wayland/X11, AppImage, Flatpak, Nix, Proton/Steam detection) + Windows (Inno setup + portable) + macOS |
+| **Windows code signing** | **Yes** (SignPath.io) | Partial / community | Currently unsigned (SmartScreen prompt possible; SignPath.io policy documented in `CODE-SIGNING-POLICY.md`; releases carry `.minisig` signatures) |
 
-## Positioning at a Glance
+## Choosing the right tool
 
-- **DMM:** Best fit for players who want an *all-in-one community suite* including a server browser, match stats, Mod Foundry, and Discord Rich Presence, and do not mind WebView resource overhead.
-- **Grimoire:** Best fit for *cosmetic power users* looking for per-slot Hero Locker customization, live 3D previews, and VFX recoloring.
-- **Shiv:** Best fit for *competitive & minimalist players (especially on Linux / Steam Deck)* who prioritize instant responsiveness, FPS / CompLock presets, patch safety, 0 MB in-match overhead, and a lean native Rust client with zero bloat.
+- **Deadlock Mod Manager (DMM):** Fits players who want an all-in-one suite with a server browser, firewall server picker, match stats, Mod Foundry, and Discord Rich Presence, and are comfortable keeping a WebView app running.
+- **Grimoire:** Fits cosmetic power users who want a per-slot Hero Locker, live 3D particle/physics previews, ability VFX recoloring, and skin shuffling.
+- **Shiv:** Fits players (especially on Linux, Steam Deck, or competitive setups) who want instant startup, sub-millisecond catalog search, deterministic post-patch repair, CompLock and FPS presets, and zero memory overhead once Deadlock launches.

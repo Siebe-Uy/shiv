@@ -1,0 +1,36 @@
+{
+  "name": "shiv-site",
+  "private": true,
+  "version": "0.21.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "prepare:docs": "python3 ../scripts/build_site_docs.py --out src/content/docs --meta src/generated/site-meta.json --public public/assets",
+    "dev": "npm run prepare:docs && astro dev",
+    "build": "astro build",
+    "build:local": "npm run prepare:docs && astro build",
+    "preview": "astro preview",
+    "check": "astro check",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@astrojs/svelte": "^9.1.6",
+    "@ui-sdk/core": "^0.1.0-beta.24",
+    "@ui-sdk/svelte": "^0.1.0-beta.24",
+    "astro": "^7.4.14",
+    "svelte": "^5.60.2"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@sveltejs/vite-plugin-svelte": "^6.2.4",
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/svelte": "^5.2.8",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^24.0.0",
+    "jsdom": "^28.1.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

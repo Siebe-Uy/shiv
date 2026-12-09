@@ -1,0 +1,117 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { getSiteMeta, groupDocsBySection } from '../../lib/meta';
+import { withBase } from '../../lib/paths';
+
+const meta = getSiteMeta();
+const groups = groupDocsBySection(meta.docs);
+---
+
+<BaseLayout
+  title="Documentation | Shiv"
+  description="Complete documentation, design system, hardware performance baselines, and engineering invariants for Shiv."
+  currentPath={withBase('/docs/')}
+>
+  <section class="container docs-index">
+    <header class="index-head">
+      <h1>Documentation</h1>
+      <p>
+        Installation guides, feature mechanics, design specifications, and verified performance measurements for Shiv v{meta.version}.
+      </p>
+    </header>
+
+    <div class="sections-grid">
+      {groups.map((group) => (
+        <section class="section-block">
+          <h2>{group.section}</h2>
+          <div class="entry-list">
+            {group.items.map((item) => (
+              <a class="entry-row" href={item.href}>
+                <h3>{item.title}</h3>
+                <p>{item.description}</p>
+              </a>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .docs-index {
+    padding-block: 3rem 5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 3rem;
+  }
+
+  .index-head {
+    max-width: var(--prose-max);
+    padding-bottom: 1.75rem;
+    border-bottom: 1px solid var(--border-strong);
+  }
+
+  .index-head h1 {
+    font-size: clamp(2.25rem, 4.5vw, 3.25rem);
+    line-height: 1.04;
+    margin-bottom: 0.75rem;
+  }
+
+  .index-head p {
+    color: var(--text-muted);
+  }
+
+  .sections-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 2.5rem 3rem;
+  }
+
+  @media (min-width: 860px) {
+    .sections-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .section-block {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .section-block h2 {
+    font-size: clamp(1.5rem, 2.4vw, 2rem);
+  }
+
+  .entry-list {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--border-strong);
+  }
+
+  .entry-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding-block: 1rem;
+    border-bottom: 1px solid var(--border);
+    text-decoration: none;
+  }
+
+  .entry-row h3 {
+    color: var(--text);
+    transition-property: color;
+    transition-duration: 150ms;
+    transition-timing-function: var(--ease-out);
+  }
+
+  .entry-row:hover h3 {
+    color: var(--accent-text);
+  }
+
+  .entry-row p {
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+  }
+</style>

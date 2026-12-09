@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
     paths:
+      - "site/**"
       - "docs/**"
+      - "DESIGN.md"
       - "README.md"
       - "cliff.toml"
       - "crates/shiv-rune/Cargo.toml"
@@ -38,6 +40,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
       - name: Install git-cliff
         run: |
           mkdir -p "$RUNNER_TEMP/git-cliff"
@@ -72,23 +79,30 @@ jobs:
           )
           "$RUNNER_TEMP/git-cliff/git-cliff" --strip header --body "$body" \
             | sed "s|<REPO>|$GITHUB_REPOSITORY|g" > "$RUNNER_TEMP/changelog.md"
-      - name: Stage Starlight site content
+      - name: Stage Astro site content and assets
         run: |
           python3 scripts/build_site_docs.py \
-            --out _site_docs \
+            --out site/src/content/docs \
+            --meta site/src/generated/site-meta.json \
+            --public site/public/assets \
             --base "$SITE_BASE" \
             --repo "$GITHUB_REPOSITORY" \
             --changelog-file "$RUNNER_TEMP/changelog.md"
-      - name: Build Starlight site
-        uses: peteretelej/starlight-action@46e05cb7c9cfc5e1e3fe49f8fd4307c57348f935 # v1.0.5
+      - name: Install site dependencies
+        working-directory: site
+        run: npm ci
+      - name: Typecheck and run site tests
+        working-directory: site
+        run: |
+          npm run check
+          npm test
+      - name: Build static site
+        working-directory: site
+        run: npm run build
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
-          docs: _site_docs
-          title: Shiv
-          description: Lean, fast, GPU-accelerated Deadlock mod manager built in Rust — zero Electron, zero bloat.
-          logo: style/svg/shiv-icon.svg
-          base: ${{ env.SITE_BASE }}
-          config: docs/site/starlight.config.json
-          custom_css: docs/site/brass-noir.css
+          path: site/dist
 
   deploy:
     needs: build

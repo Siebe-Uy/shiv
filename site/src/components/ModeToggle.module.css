@@ -1,0 +1,59 @@
+.control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  align-self: flex-start;
+  isolation: isolate;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-sunken);
+}
+
+.indicator {
+  position: absolute;
+  z-index: -1;
+  top: var(--segmented-control-indicator-top);
+  left: var(--segmented-control-indicator-left);
+  width: var(--segmented-control-indicator-width);
+  height: var(--segmented-control-indicator-height);
+  border-radius: 2px;
+  background-color: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  transition-property: top, left, width, height;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease-out);
+}
+
+.indicator:not([data-visible]) {
+  opacity: 0;
+}
+
+.indicator[data-activation-direction="none"] {
+  transition: none;
+}
+
+.item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  padding: 0.3125rem 0.7rem;
+  cursor: pointer;
+  border-radius: 2px;
+  transition-property: color;
+  transition-duration: 150ms;
+  transition-timing-function: var(--ease-out);
+}
+
+.item:hover {
+  color: var(--text);
+}
+
+.item[data-checked] {
+  color: var(--text);
+}

@@ -33,7 +33,7 @@ CRATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 # Paths that cannot change what the cargo tests exercise. Anything else that
 # is not inside a known crate (lockfile, toolchain, workflows, build config)
 # is treated as affecting every crate.
-INERT_PREFIXES = ("docs/", "scripts/", "packaging/", "style/")
+INERT_PREFIXES = ("docs/", "scripts/", "packaging/", "style/", "site/")
 INERT_FILES = {
     "LICENSE",
     "AGENTS.md",
