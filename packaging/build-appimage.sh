@@ -27,9 +27,7 @@ if [[ -z "$libpath" ]]; then
   exit 1
 fi
 libdir="$(dirname "$libpath")"
-# appimagetool's xz preset (-b 16384) shrinks the SquashFS image well below the
-# 25 MiB gate while keeping small blocks for random-access startup.
-ARCH=x86_64 LDAI_COMP="${LDAI_COMP:-xz}" LINUXDEPLOY_OUTPUT_VERSION="$version" \
+ARCH=x86_64 LINUXDEPLOY_OUTPUT_VERSION="$version" \
   linuxdeploy --appdir AppDir \
     --executable "$root/target/release/shiv" \
     --library "$libdir/libxkbcommon.so.0" \
