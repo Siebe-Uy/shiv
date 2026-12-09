@@ -13,6 +13,28 @@ DEPS = {
     "vpkmanager": set(),
 }
 
+SHIV_RUNE_CARGO_BUMP = """\
+--- a/crates/shiv-rune/Cargo.toml
++++ b/crates/shiv-rune/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "shiv-rune"
+-version = "0.19.0"
++version = "0.20.0"
+ edition = "2024"
+"""
+
+SHIV_RUNE_LOCK_BUMP = """\
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4000,7 +4000,7 @@ dependencies = [
+ [[package]]
+ name = "shiv-rune"
+-version = "0.19.0"
++version = "0.20.0"
+ dependencies = [
+"""
+
 
 class CiScopeTests(unittest.TestCase):
     def test_leaf_change_pulls_in_its_dependents(self) -> None:
@@ -41,6 +63,65 @@ class CiScopeTests(unittest.TestCase):
     def test_version_bump_detected(self) -> None:
         self.assertTrue(cs.version_bumped('-version = "0.1.0"\n+version = "0.2.0"\n'))
         self.assertFalse(cs.version_bumped('-serde = "1"\n+serde = "2"\n'))
+
+    def test_app_version_bump_diff_and_release_metadata_only(self) -> None:
+        self.assertTrue(cs.is_app_version_bump_diff(SHIV_RUNE_CARGO_BUMP))
+        self.assertTrue(cs.is_app_version_bump_diff(SHIV_RUNE_LOCK_BUMP))
+        self.assertTrue(cs.is_app_version_bump_diff(""))
+
+        dep_change = SHIV_RUNE_CARGO_BUMP + '+serde = "1.0"\n'
+        self.assertFalse(cs.is_app_version_bump_diff(dep_change))
+
+        other_pkg = SHIV_RUNE_LOCK_BUMP.replace('"shiv-rune"', '"serde"')
+        self.assertFalse(cs.is_app_version_bump_diff(other_pkg))
+
+        paths = [
+            "Cargo.lock",
+            "crates/shiv-rune/Cargo.toml",
+            "packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml",
+        ]
+        self.assertTrue(
+            cs.is_release_metadata_only(
+                paths, cargo_diff=SHIV_RUNE_CARGO_BUMP, lock_diff=SHIV_RUNE_LOCK_BUMP
+            )
+        )
+        self.assertFalse(
+            cs.is_release_metadata_only(
+                [*paths, "crates/shiv-rune/src/main.rs"],
+                cargo_diff=SHIV_RUNE_CARGO_BUMP,
+                lock_diff=SHIV_RUNE_LOCK_BUMP,
+            )
+        )
+        self.assertFalse(
+            cs.is_release_metadata_only(
+                paths, cargo_diff=dep_change, lock_diff=SHIV_RUNE_LOCK_BUMP
+            )
+        )
+
+    def test_needs_perf_for_release(self) -> None:
+        self.assertFalse(
+            cs.needs_perf_for_release(
+                [
+                    "Cargo.lock",
+                    "crates/shiv-rune/Cargo.toml",
+                    "crates/shiv-rune/src/main.rs",
+                    "packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml",
+                ],
+                DEPS,
+                lock_diff_since_tag=SHIV_RUNE_LOCK_BUMP,
+            )
+        )
+        for paths, lock_diff in [
+            (["crates/shiv-core/src/addons.rs"], ""),
+            (["crates/shiv-api/src/client.rs"], ""),
+            (["crates/vpkmanager/src/lib.rs"], ""),
+            (["Cargo.lock"], '-version = "1"\n+version = "2"\n'),
+            (None, ""),
+        ]:
+            self.assertTrue(
+                cs.needs_perf_for_release(paths, DEPS, lock_diff_since_tag=lock_diff),
+                repr(paths),
+            )
 
     def test_needs_windows_skips_plain_rust_file(self) -> None:
         got = cs.needs_windows(
@@ -116,10 +197,73 @@ class CiScopeTests(unittest.TestCase):
                 "test_args": "",
                 "run_windows": "false",
                 "run_perf": "false",
+                "perf_base": "",
             },
         )
 
-    def test_decide_scope_runs_full_on_pending_release_push(self) -> None:
+    def test_decide_scope_skips_rust_and_windows_on_release_metadata_only(self) -> None:
+        paths = [
+            "Cargo.lock",
+            "crates/shiv-rune/Cargo.toml",
+            "packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml",
+        ]
+        no_perf = cs.decide_scope(
+            event="push",
+            usable_base=True,
+            paths=paths,
+            deps=DEPS,
+            version_changed=True,
+            pending_release=True,
+            labels=set(),
+            file_contents=lambda _: "",
+            diff_text=lambda _: "",
+            release_metadata_only=True,
+            perf_needed_for_release=False,
+            latest_tag="v0.20.0",
+        )
+        self.assertEqual(
+            no_perf,
+            {
+                "full": "false",
+                "run_check": "true",
+                "run_rust": "false",
+                "test_all": "false",
+                "test_args": "",
+                "run_windows": "false",
+                "run_perf": "false",
+                "perf_base": "",
+            },
+        )
+
+        with_perf = cs.decide_scope(
+            event="push",
+            usable_base=True,
+            paths=paths,
+            deps=DEPS,
+            version_changed=True,
+            pending_release=True,
+            labels=set(),
+            file_contents=lambda _: "",
+            diff_text=lambda _: "",
+            release_metadata_only=True,
+            perf_needed_for_release=True,
+            latest_tag="v0.20.0",
+        )
+        self.assertEqual(
+            with_perf,
+            {
+                "full": "false",
+                "run_check": "true",
+                "run_rust": "false",
+                "test_all": "false",
+                "test_args": "",
+                "run_windows": "false",
+                "run_perf": "true",
+                "perf_base": "v0.20.0",
+            },
+        )
+
+    def test_decide_scope_runs_full_on_pending_release_code_push(self) -> None:
         got = cs.decide_scope(
             event="push",
             usable_base=True,
@@ -130,6 +274,9 @@ class CiScopeTests(unittest.TestCase):
             labels=set(),
             file_contents=lambda _: "",
             diff_text=lambda _: "",
+            release_metadata_only=False,
+            perf_needed_for_release=True,
+            latest_tag="v0.20.0",
         )
         self.assertEqual(
             got,
@@ -141,6 +288,7 @@ class CiScopeTests(unittest.TestCase):
                 "test_args": "",
                 "run_windows": "true",
                 "run_perf": "true",
+                "perf_base": "v0.20.0",
             },
         )
 
@@ -166,6 +314,7 @@ class CiScopeTests(unittest.TestCase):
                 "test_args": "",
                 "run_windows": "false",
                 "run_perf": "false",
+                "perf_base": "",
             },
         )
 
@@ -191,6 +340,7 @@ class CiScopeTests(unittest.TestCase):
                 "test_args": "-p shiv-api -p shiv-app -p shiv-rune",
                 "run_windows": "true",
                 "run_perf": "true",
+                "perf_base": "",
             },
         )
 
@@ -208,6 +358,7 @@ class CiScopeTests(unittest.TestCase):
         self.assertEqual(dispatch["full"], "true")
         self.assertEqual(dispatch["run_windows"], "true")
         self.assertEqual(dispatch["run_perf"], "true")
+        self.assertEqual(dispatch["perf_base"], "")
 
     def test_release_pending_compares_cargo_version_against_tag(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

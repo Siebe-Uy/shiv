@@ -27,8 +27,10 @@ env:
 
 jobs:
   # Decides which jobs and crates have to run (scripts/ci_scope.py). Normal
-  # post-merge pushes to main skip duplicate work unless a release is pending;
-  # PRs run the affected crates plus Windows/perf whenever relevant or labeled.
+  # post-merge pushes to main skip duplicate work; pure release metadata bumps
+  # skip Windows & Rust recompile and run perf against the previous tag only
+  # when shiv-core/shiv-api changed; PRs run affected crates plus Windows/perf
+  # whenever relevant or labeled.
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -40,6 +42,7 @@ jobs:
       test_args: ${{ steps.scope.outputs.test_args }}
       run_windows: ${{ steps.scope.outputs.run_windows }}
       run_perf: ${{ steps.scope.outputs.run_perf }}
+      perf_base: ${{ steps.scope.outputs.perf_base }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -156,13 +159,16 @@ jobs:
           cache-on-failure: true
       - name: Resolve the bench comparison base
         env:
+          SCOPE_PERF_BASE: ${{ needs.scope.outputs.perf_base }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_BEFORE: ${{ github.event.before }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+          if [ -n "$SCOPE_PERF_BASE" ] && git cat-file -e "${SCOPE_PERF_BASE}^{commit}" 2>/dev/null; then
+            base="$SCOPE_PERF_BASE"
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
             base="$PR_BASE_SHA"
           elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
             base="$EVENT_BEFORE"

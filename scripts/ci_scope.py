@@ -2,14 +2,17 @@
 """Decide which CI jobs and crates must run for a push, PR, or manual dispatch.
 
 Pull requests run the unified Linux check job (`check`), scoped to affected
-crates (or skipping Rust builds entirely when no crate is affected), plus the
-Windows job whenever Windows-sensitive files or `cfg(windows)`/`cfg(unix)` code
-is touched (or via the `windows` PR label), and `perf` via the `perf` PR label.
+crates (or skipping Rust builds entirely when no crate or only release metadata
+is touched), plus the Windows job whenever Windows-sensitive files or
+`cfg(windows)`/`cfg(unix)` code is touched (or via the `windows` PR label), and
+`perf` via the `perf` PR label.
 
 Normal post-merge `push` runs to `main` are skipped once the PR checks already
-passed, EXCEPT when a release version in `crates/shiv-rune/Cargo.toml` is ahead
-of the latest `v*` tag (landing the release PR or follow-up fixes while waiting
-for its tag) or on `workflow_dispatch`, where everything runs in full (`full=true`).
+passed. Release pushes (a version-bump push or any push while
+`crates/shiv-rune/Cargo.toml` is ahead of the latest `v*` tag) skip Windows
+and Rust recompilation when only release metadata files changed, and run `perf`
+against the latest `v*` tag only when `shiv-core` or `shiv-api` (or their
+dependencies) changed since that tag.
 """
 
 from __future__ import annotations
@@ -32,6 +35,14 @@ CRATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 # is treated as affecting every crate.
 INERT_PREFIXES = ("docs/", "scripts/", "packaging/", "style/")
 INERT_FILES = {"LICENSE", "AGENTS.md", "README.md", "cliff.toml", "flake.lock", "flake.nix"}
+
+RELEASE_METADATA_FILES = {
+    VERSION_FILE,
+    "Cargo.lock",
+    "packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml",
+}
+PERF_CRATES = {"shiv-core", "shiv-api"}
+VERSION_LINE_RE = re.compile(r'^[+-]version\s*=\s*"\d+\.\d+\.\d+"$')
 
 WINDOWS_SENSITIVE_FILES = {
     "crates/shiv-core/tests/alloc_ceilings.rs",
@@ -102,15 +113,64 @@ def workspace_deps(root: Path) -> dict[str, set[str]]:
     return deps
 
 
+def latest_version_tag() -> str | None:
+    tags = git("tag", "--list", "v*", "--sort=-v:refname").splitlines()
+    return tags[0] if tags else None
+
+
 def release_pending(root: Path, *, latest_tag: str | None = None) -> bool:
     """True when `crates/shiv-rune/Cargo.toml` is ahead of the latest `v*` tag."""
     current = data_release.package_version((root / VERSION_FILE).read_text())
-    if latest_tag is None:
-        tags = git("tag", "--list", "v*", "--sort=-v:refname").splitlines()
-        tag = tags[0] if tags else "v0.0.0"
-    else:
-        tag = latest_tag
+    tag = latest_version_tag() or "v0.0.0" if latest_tag is None else latest_tag
     return data_release.cmp_version(current=current, tag=tag) == "ahead"
+
+
+def is_app_version_bump_diff(diff: str) -> bool:
+    """True when `diff` only changes `shiv-rune`'s package version string."""
+    lines = diff.splitlines()
+    removed = [i for i, line in enumerate(lines) if line.startswith("-") and not line.startswith("---")]
+    added = [i for i, line in enumerate(lines) if line.startswith("+") and not line.startswith("+++")]
+    if not removed and not added:
+        return True
+    if len(removed) != 1 or len(added) != 1:
+        return False
+    r_idx, a_idx = removed[0], added[0]
+    if a_idx != r_idx + 1:
+        return False
+    if not (VERSION_LINE_RE.fullmatch(lines[r_idx]) and VERSION_LINE_RE.fullmatch(lines[a_idx])):
+        return False
+    return r_idx > 0 and lines[r_idx - 1] == ' name = "shiv-rune"'
+
+
+def is_release_metadata_only(
+    paths: list[str], *, cargo_diff: str, lock_diff: str
+) -> bool:
+    """True when `paths` only touches release version/metainfo metadata."""
+    if not paths or any(path not in RELEASE_METADATA_FILES for path in paths):
+        return False
+    if VERSION_FILE in paths and not is_app_version_bump_diff(cargo_diff):
+        return False
+    if "Cargo.lock" in paths and not is_app_version_bump_diff(lock_diff):
+        return False
+    return True
+
+
+def needs_perf_for_release(
+    paths_since_tag: list[str] | None,
+    deps: dict[str, set[str]],
+    *,
+    lock_diff_since_tag: str,
+) -> bool:
+    """True when `shiv-core` or `shiv-api` changed since the previous release tag."""
+    if paths_since_tag is None:
+        return True
+    filtered = [
+        path
+        for path in paths_since_tag
+        if not (path == "Cargo.lock" and is_app_version_bump_diff(lock_diff_since_tag))
+    ]
+    affected = affected_crates(filtered, deps)
+    return affected is None or bool(affected & PERF_CRATES)
 
 
 def needs_windows(
@@ -149,46 +209,92 @@ def decide_scope(
     labels: set[str],
     file_contents: Callable[[str], str],
     diff_text: Callable[[str], str],
+    release_metadata_only: bool = False,
+    perf_needed_for_release: bool = False,
+    latest_tag: str | None = None,
 ) -> dict[str, str]:
-    full = (
-        (event == "workflow_dispatch")
-        or (not usable_base)
-        or version_changed
-        or (event == "push" and pending_release)
-    )
-    if event == "push" and not full:
+    if event == "workflow_dispatch" or not usable_base:
+        return {
+            "full": "true",
+            "run_check": "true",
+            "run_rust": "true",
+            "test_all": "true",
+            "test_args": "",
+            "run_windows": "true",
+            "run_perf": "true",
+            "perf_base": "",
+        }
+
+    if event == "push":
+        if not pending_release and not version_changed:
+            return {
+                "full": "false",
+                "run_check": "false",
+                "run_rust": "false",
+                "test_all": "false",
+                "test_args": "",
+                "run_windows": "false",
+                "run_perf": "false",
+                "perf_base": "",
+            }
+        run_perf = perf_needed_for_release
+        perf_base = (latest_tag or "") if run_perf else ""
+        if release_metadata_only:
+            return {
+                "full": "false",
+                "run_check": "true",
+                "run_rust": "false",
+                "test_all": "false",
+                "test_args": "",
+                "run_windows": "false",
+                "run_perf": str(run_perf).lower(),
+                "perf_base": perf_base,
+            }
+        return {
+            "full": "true",
+            "run_check": "true",
+            "run_rust": "true",
+            "test_all": "true",
+            "test_args": "",
+            "run_windows": "true",
+            "run_perf": str(run_perf).lower(),
+            "perf_base": perf_base,
+        }
+
+    if release_metadata_only:
+        run_perf = ("perf" in labels) or perf_needed_for_release
         return {
             "full": "false",
-            "run_check": "false",
+            "run_check": "true",
             "run_rust": "false",
             "test_all": "false",
             "test_args": "",
-            "run_windows": "false",
-            "run_perf": "false",
+            "run_windows": str("windows" in labels).lower(),
+            "run_perf": str(run_perf).lower(),
+            "perf_base": (latest_tag or "") if run_perf else "",
         }
 
-    affected = None if full else affected_crates(paths, deps)
-    test_all = full or affected is None
+    affected = affected_crates(paths, deps)
+    test_all = affected is None
     crates = [] if test_all else sorted(affected)
     for crate in crates:
         if not CRATE_NAME.fullmatch(crate):
             sys.exit(f"refusing crate name {crate!r}")
     run_check = True
     run_rust = test_all or bool(crates)
-    run_windows = (
-        full
-        or ("windows" in labels)
-        or needs_windows(paths, affected, file_contents=file_contents, diff_text=diff_text)
+    run_windows = ("windows" in labels) or needs_windows(
+        paths, affected, file_contents=file_contents, diff_text=diff_text
     )
-    run_perf = full or ("perf" in labels)
+    run_perf = "perf" in labels
     return {
-        "full": str(full).lower(),
+        "full": "false",
         "run_check": str(run_check).lower(),
         "run_rust": str(run_rust).lower(),
         "test_all": str(test_all).lower(),
         "test_args": " ".join(f"-p {c}" for c in crates),
         "run_windows": str(run_windows).lower(),
         "run_perf": str(run_perf).lower(),
+        "perf_base": "",
     }
 
 
@@ -218,11 +324,34 @@ def main() -> int:
 
     paths: list[str] = []
     version_changed = False
+    cargo_diff = ""
+    lock_diff = ""
     if usable_base:
         paths = git("diff", "--name-only", base, args.head).splitlines()
-        version_changed = version_bumped(git("diff", base, args.head, "--", VERSION_FILE))
+        cargo_diff = git("diff", base, args.head, "--", VERSION_FILE)
+        lock_diff = git("diff", base, args.head, "--", "Cargo.lock")
+        version_changed = version_bumped(cargo_diff)
 
-    pending_release = (args.event == "push") and release_pending(root)
+    tag = latest_version_tag()
+    pending_release = (args.event == "push") and release_pending(
+        root, latest_tag=tag or "v0.0.0"
+    )
+    metadata_only = usable_base and is_release_metadata_only(
+        paths, cargo_diff=cargo_diff, lock_diff=lock_diff
+    )
+
+    perf_needed = False
+    if pending_release or version_changed or metadata_only:
+        if tag is not None:
+            paths_since_tag = git("diff", "--name-only", tag, args.head).splitlines()
+            lock_diff_since_tag = git("diff", tag, args.head, "--", "Cargo.lock")
+        else:
+            paths_since_tag = None
+            lock_diff_since_tag = ""
+        perf_needed = needs_perf_for_release(
+            paths_since_tag, deps, lock_diff_since_tag=lock_diff_since_tag
+        )
+
     labels = {part.strip().lower() for part in args.labels.split(",") if part.strip()}
 
     def read_file_text(rel: str) -> str:
@@ -242,6 +371,9 @@ def main() -> int:
         labels=labels,
         file_contents=read_file_text,
         diff_text=read_diff_text,
+        release_metadata_only=metadata_only,
+        perf_needed_for_release=perf_needed,
+        latest_tag=tag,
     )
     for key, val in scope.items():
         print(f"{key}={val}")
