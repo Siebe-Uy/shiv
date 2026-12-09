@@ -771,5 +771,14 @@
   "settings.uri.unregistered": "未登録です。登録すると GameBanana の 1クリックリンクを Shiv で直接開けます。",
   "settings.uri.register_btn": "登録する",
   "settings.uri.unregister_btn": "解除",
-  "settings.close_on_launch": "Deadlock 起動後に Shiv を自動で閉じる"
+  "settings.close_on_launch": "Deadlock 起動後に Shiv を自動で閉じる",
+  "profiles.import.tab.detect": "他マネージャーを検出",
+  "profiles.import.bundle.extras": "{{profiles}} 件のプロフィール・{{crosshairs}} 件のクロスヘアを含む",
+  "profiles.import.bundle.apply_crosshair": "同梱のクロスヘアを Steam 設定に適用",
+  "profiles.detect.rescan": "再スキャン",
+  "profiles.detect.scanning": "インストール済みマネージャーを検索中...",
+  "profiles.detect.empty": "Deadlock Mod Manager または Grimoire のデータフォルダが見つかりませんでした。",
+  "profiles.detect.summary": "{{bundles}} バンドル · {{profiles}} .modprofile · {{vpks}} VPK",
+  "profiles.detect.import_bundle": "バンドルを読み込む",
+  "profiles.detect.load_profile": "{{name}} を読み込む"
 }

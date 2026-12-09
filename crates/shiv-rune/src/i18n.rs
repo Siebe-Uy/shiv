@@ -3098,3 +3098,49 @@ pub(crate) fn settings_uri_unregister_btn() -> &'static str {
 pub(crate) fn settings_close_on_launch() -> &'static str {
     tr(k!("settings.close_on_launch"))
 }
+
+pub(crate) fn profiles_import_tab_detect() -> &'static str {
+    tr(k!("profiles.import.tab.detect"))
+}
+
+pub(crate) fn profiles_import_bundle_extras(profiles: usize, crosshairs: usize) -> String {
+    fmt(
+        k!("profiles.import.bundle.extras"),
+        &[("profiles", &profiles), ("crosshairs", &crosshairs)],
+    )
+}
+
+pub(crate) fn profiles_import_bundle_apply_crosshair() -> &'static str {
+    tr(k!("profiles.import.bundle.apply_crosshair"))
+}
+
+pub(crate) fn profiles_detect_rescan() -> &'static str {
+    tr(k!("profiles.detect.rescan"))
+}
+
+pub(crate) fn profiles_detect_scanning() -> &'static str {
+    tr(k!("profiles.detect.scanning"))
+}
+
+pub(crate) fn profiles_detect_empty() -> &'static str {
+    tr(k!("profiles.detect.empty"))
+}
+
+pub(crate) fn profiles_detect_summary(bundles: usize, profiles: usize, vpks: usize) -> String {
+    fmt(
+        k!("profiles.detect.summary"),
+        &[
+            ("bundles", &bundles),
+            ("profiles", &profiles),
+            ("vpks", &vpks),
+        ],
+    )
+}
+
+pub(crate) fn profiles_detect_import_bundle() -> &'static str {
+    tr(k!("profiles.detect.import_bundle"))
+}
+
+pub(crate) fn profiles_detect_load_profile(name: &str) -> String {
+    fmt(k!("profiles.detect.load_profile"), &[("name", &name)])
+}

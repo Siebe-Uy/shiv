@@ -771,5 +771,14 @@
   "settings.uri.unregistered": "尚未注册。注册后可直接在 Shiv 中打开 GameBanana 一键安装链接。",
   "settings.uri.register_btn": "注册协议",
   "settings.uri.unregister_btn": "取消注册",
-  "settings.close_on_launch": "启动 Deadlock 后自动关闭 Shiv"
+  "settings.close_on_launch": "启动 Deadlock 后自动关闭 Shiv",
+  "profiles.import.tab.detect": "检测管理器",
+  "profiles.import.bundle.extras": "包含 {{profiles}} 个配置方案 · {{crosshairs}} 个准星",
+  "profiles.import.bundle.apply_crosshair": "将包内准星应用到 Steam 用户配置",
+  "profiles.detect.rescan": "重新扫描",
+  "profiles.detect.scanning": "正在扫描已安装的管理器...",
+  "profiles.detect.empty": "未找到 Deadlock Mod Manager 或 Grimoire 数据目录。",
+  "profiles.detect.summary": "{{bundles}} 个导出包 · {{profiles}} 个 .modprofile · {{vpks}} 个 VPK",
+  "profiles.detect.import_bundle": "导入导出包",
+  "profiles.detect.load_profile": "加载 {{name}}"
 }

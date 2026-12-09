@@ -179,6 +179,73 @@ pub fn to_commands(c: &CrosshairConfig) -> String {
     )
 }
 
+/// Export `c` as a `citadel_crosshair_*` convar map for Interchange bundles.
+#[must_use]
+pub fn to_convar_map(c: &CrosshairConfig) -> BTreeMap<String, String> {
+    [
+        ("citadel_crosshair_color_r", c.color.r.to_string()),
+        ("citadel_crosshair_color_g", c.color.g.to_string()),
+        ("citadel_crosshair_color_b", c.color.b.to_string()),
+        (
+            "citadel_crosshair_pip_outline_border",
+            u8::from(c.pip_border).to_string(),
+        ),
+        (
+            "citadel_crosshair_pip_gap_static",
+            c.pip_gap_static.to_string(),
+        ),
+        ("citadel_crosshair_pip_opacity", js_number(c.pip_opacity)),
+        ("citadel_crosshair_pip_width", js_number(c.width)),
+        ("citadel_crosshair_pip_height", js_number(c.height)),
+        ("citadel_crosshair_pip_gap", js_number(c.gap)),
+        ("citadel_crosshair_dot_opacity", js_number(c.dot_opacity)),
+        (
+            "citadel_crosshair_dot_outline_opacity",
+            js_number(c.dot_outline_opacity),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
+/// Parse an Interchange `crosshairs[].convars` map into a [`CrosshairConfig`].
+/// Accepts both `citadel_crosshair_*` and `crosshair_*` keys and clamps values
+/// to the valid crosshair ranges. Returns `None` if no recognized key is found.
+#[must_use]
+pub fn from_convar_map(map: &BTreeMap<String, String>) -> Option<CrosshairConfig> {
+    let mut cfg = CrosshairConfig::default();
+    let mut found = false;
+    for (k, v) in map {
+        let value = v.trim().trim_matches('"');
+        if apply_convar_kv(&mut cfg, k, value) {
+            found = true;
+        }
+    }
+    found.then_some(cfg)
+}
+
+fn apply_convar_kv(c: &mut CrosshairConfig, key: &str, value: &str) -> bool {
+    let canonical = key.strip_prefix("citadel_").unwrap_or(key);
+    match canonical {
+        "crosshair_color_r" => set(&mut c.color.r, channel(value)),
+        "crosshair_color_g" => set(&mut c.color.g, channel(value)),
+        "crosshair_color_b" => set(&mut c.color.b, channel(value)),
+        "crosshair_pip_outline_border" | "crosshair_pip_border" => c.pip_border = truthy(value),
+        "crosshair_pip_gap_static" => c.pip_gap_static = truthy(value),
+        "crosshair_pip_opacity" => set_clamped(&mut c.pip_opacity, number(value), OPACITY_RANGE),
+        "crosshair_pip_width" => set_clamped(&mut c.width, number(value), SIZE_RANGE),
+        "crosshair_pip_height" => set_clamped(&mut c.height, number(value), SIZE_RANGE),
+        "crosshair_pip_gap" => set_clamped(&mut c.gap, number(value), GAP_RANGE),
+        "crosshair_dot_opacity" => set_clamped(&mut c.dot_opacity, number(value), OPACITY_RANGE),
+        "crosshair_dot_outline_opacity" => {
+            set_clamped(&mut c.dot_outline_opacity, number(value), OPACITY_RANGE);
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// The hero-settings keys for `c` with their quoted values, as the old app's
 /// `CrosshairConfig::settings` writes them. `crosshair_themed = false` makes
 /// the game use these values instead of each hero's themed crosshair.
@@ -251,27 +318,9 @@ fn read_crosshair_state(s: &HeroSettings<'_>) -> Result<LoadedCrosshair, ()> {
         if key == "crosshair_themed" {
             continue;
         }
-        match key.as_str() {
-            "crosshair_color_r" => set(&mut c.color.r, channel(value)),
-            "crosshair_color_g" => set(&mut c.color.g, channel(value)),
-            "crosshair_color_b" => set(&mut c.color.b, channel(value)),
-            "crosshair_pip_outline_border" => c.pip_border = truthy(value),
-            "crosshair_pip_gap_static" => c.pip_gap_static = truthy(value),
-            "crosshair_pip_opacity" => {
-                set_clamped(&mut c.pip_opacity, number(value), OPACITY_RANGE);
-            }
-            "crosshair_pip_width" => set_clamped(&mut c.width, number(value), SIZE_RANGE),
-            "crosshair_pip_height" => set_clamped(&mut c.height, number(value), SIZE_RANGE),
-            "crosshair_pip_gap" => set_clamped(&mut c.gap, number(value), GAP_RANGE),
-            "crosshair_dot_opacity" => {
-                set_clamped(&mut c.dot_opacity, number(value), OPACITY_RANGE);
-            }
-            "crosshair_dot_outline_opacity" => {
-                set_clamped(&mut c.dot_outline_opacity, number(value), OPACITY_RANGE);
-            }
-            _ => continue,
+        if apply_convar_kv(&mut c, key, value) {
+            found = true;
         }
-        found = true;
     }
     let themed_enabled = s
         .get("crosshair_themed")
@@ -746,5 +795,29 @@ mod tests {
             load(&paths, &user_dir),
             Err(CrosshairError::InvalidSettings(_))
         ));
+    }
+
+    #[test]
+    fn convar_map_round_trips_and_clamps() {
+        let cfg = CrosshairConfig {
+            color: Rgb {
+                r: 12,
+                g: 220,
+                b: 90,
+            },
+            pip_border: true,
+            pip_gap_static: true,
+            pip_opacity: 0.75,
+            width: 6.0,
+            height: 14.0,
+            gap: -3.0,
+            dot_opacity: 0.5,
+            dot_outline_opacity: 0.25,
+        };
+        let map = to_convar_map(&cfg);
+        assert_eq!(from_convar_map(&map), Some(cfg));
+
+        let empty = BTreeMap::new();
+        assert_eq!(from_convar_map(&empty), None);
     }
 }

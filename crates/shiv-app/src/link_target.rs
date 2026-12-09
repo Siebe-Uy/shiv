@@ -40,6 +40,8 @@ pub enum LinkTarget {
     Download { url: String },
     /// Open the catalog page of this GameBanana submission.
     GameBananaPage { audio: bool, remote_id: String },
+    /// Import a GameBanana mod collection in the Profiles importer.
+    GameBananaCollection { id: String },
     /// Ask deadlocker.net which GameBanana submission its page names.
     DeadlockerPage { slug: String },
     /// A DMM or Grimoire 1-click link: GameBanana's `archive,mod|sound,id`
@@ -61,6 +63,12 @@ pub enum ClipboardTarget {
     GameBananaPage {
         audio: bool,
         remote_id: String,
+    },
+    GameBananaCollection {
+        id: String,
+    },
+    GrimoireShareCode {
+        code: String,
     },
     DeadlockerPage {
         slug: String,
@@ -217,9 +225,17 @@ pub fn classify_clipboard(text: &str) -> Option<ClipboardTarget> {
     {
         return None;
     }
+    if let Some(rest) = after_scheme(t, "mp1:")
+        && !rest.is_empty()
+    {
+        return Some(ClipboardTarget::GrimoireShareCode { code: t.to_owned() });
+    }
     match classify(t).ok()?? {
         LinkTarget::GameBananaPage { audio, remote_id } => {
             Some(ClipboardTarget::GameBananaPage { audio, remote_id })
+        }
+        LinkTarget::GameBananaCollection { id } => {
+            Some(ClipboardTarget::GameBananaCollection { id })
         }
         LinkTarget::DeadlockerPage { slug } => Some(ClipboardTarget::DeadlockerPage { slug }),
         LinkTarget::ManagerInstall {
@@ -281,6 +297,9 @@ pub fn gamebanana_submission(answer: &str) -> Result<(bool, String), String> {
 fn web_target(url: &str, rest: &str) -> Result<LinkTarget, String> {
     let (host, path) = host_and_path(rest);
     if host_is(host, "gamebanana.com") {
+        if let Some(id) = collection_of(path) {
+            return Ok(LinkTarget::GameBananaCollection { id });
+        }
         return match submission_of(path) {
             Some((audio, remote_id)) => Ok(LinkTarget::GameBananaPage { audio, remote_id }),
             // A GameBanana file link (`/dl/<id>`) is a download like any other.
@@ -390,6 +409,18 @@ fn submission_of(path: &str) -> Option<(bool, String)> {
         _ => return None,
     };
     valid_id(id).then(|| (audio, id.to_owned()))
+}
+
+/// Extract a numeric collection id from a `gamebanana.com/collections/<id>` path.
+#[must_use]
+pub fn collection_of(path: &str) -> Option<String> {
+    let mut parts = path.trim_matches('/').split('/');
+    let kind = parts.next()?;
+    let id = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    (kind == "collections" && valid_id(id)).then(|| id.to_owned())
 }
 
 /// A GameBanana submission id: digits, at most ten.
@@ -801,5 +832,20 @@ mod tests {
                 "expected ignored clipboard text: {ignored:?}"
             );
         }
+
+        assert_eq!(
+            classify("https://gamebanana.com/collections/4242"),
+            Ok(Some(LinkTarget::GameBananaCollection { id: "4242".into() }))
+        );
+        assert_eq!(
+            classify_clipboard("https://gamebanana.com/collections/4242"),
+            Some(ClipboardTarget::GameBananaCollection { id: "4242".into() })
+        );
+        assert_eq!(
+            classify_clipboard("mp1:abc123XYZ"),
+            Some(ClipboardTarget::GrimoireShareCode {
+                code: "mp1:abc123XYZ".into()
+            })
+        );
     }
 }

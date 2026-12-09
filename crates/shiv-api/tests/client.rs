@@ -820,3 +820,41 @@ fn fetch_rejects_mismatched_content_range() {
     assert!(!dir.path().join("m.zip.part").exists());
     assert!(!dir.path().join("m.zip.part.meta").exists());
 }
+
+#[test]
+fn gamebanana_collection_parses_profile_page_items() {
+    use shiv_api::GameBananaClient;
+
+    let body = r#"{
+        "_sName": "Comp HUDs",
+        "_aCollectionItems": [
+            {
+                "_aItem": {
+                    "_idRow": 55110,
+                    "_sModelName": "Mod",
+                    "_sName": "Minimal HUD",
+                    "_sProfileUrl": "https://gamebanana.com/mods/55110"
+                }
+            },
+            {
+                "_idRow": 77220,
+                "_sModelName": "Sound",
+                "_sName": "Crisp Hit",
+                "_sProfileUrl": "https://gamebanana.com/sounds/77220"
+            }
+        ]
+    }"#;
+    let url = stub(1, move |req| {
+        assert_eq!(req.url(), "/Collection/4242/ProfilePage");
+        json(body)
+    });
+    let gb = GameBananaClient::new(&url);
+    let col = gb.collection("4242").unwrap();
+    assert_eq!(col.id, "4242");
+    assert_eq!(col.name, "Comp HUDs");
+    assert_eq!(col.items.len(), 2);
+    assert_eq!(col.items[0].id, "55110");
+    assert_eq!(col.items[0].model_name, "Mod");
+    assert_eq!(col.items[1].id, "77220");
+    assert_eq!(col.items[1].model_name, "Sound");
+}

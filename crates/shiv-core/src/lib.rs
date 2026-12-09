@@ -20,6 +20,7 @@ pub mod install;
 pub mod interchange;
 pub mod launch;
 pub mod link;
+pub mod migrate;
 pub mod mount;
 mod pak_slot;
 pub mod perf;

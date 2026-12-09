@@ -909,5 +909,14 @@
   "settings.uri.unregistered": "Не зарегистрировано. Зарегистрируйте, чтобы открывать ссылки GameBanana в 1 клик прямо в Shiv.",
   "settings.uri.register_btn": "Зарегистрировать",
   "settings.uri.unregister_btn": "Удалить",
-  "settings.close_on_launch": "Автоматически закрывать Shiv после запуска Deadlock"
+  "settings.close_on_launch": "Автоматически закрывать Shiv после запуска Deadlock",
+  "profiles.import.tab.detect": "Найти менеджеры",
+  "profiles.import.bundle.extras": "Включает {{profiles}} профилей · {{crosshairs}} прицелов",
+  "profiles.import.bundle.apply_crosshair": "Применить прицел из набора в настройки Steam",
+  "profiles.detect.rescan": "Сканировать снова",
+  "profiles.detect.scanning": "Поиск установленных менеджеров...",
+  "profiles.detect.empty": "Папки Deadlock Mod Manager или Grimoire не найдены.",
+  "profiles.detect.summary": "{{bundles}} набор(ов) · {{profiles}} .modprofile · {{vpks}} VPK",
+  "profiles.detect.import_bundle": "Импортировать набор",
+  "profiles.detect.load_profile": "Загрузить {{name}}"
 }

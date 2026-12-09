@@ -82,6 +82,23 @@ pub enum Comments {
     Page(Page<Comment>),
 }
 
+/// One submission listed inside a `GameBanana` collection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionItem {
+    pub id: String,
+    pub name: String,
+    pub model_name: String,
+    pub url: Option<String>,
+}
+
+/// A `GameBanana` collection fetched from `/Collection/{id}/ProfilePage`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameBananaCollection {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<CollectionItem>,
+}
+
 #[derive(Deserialize)]
 struct Envelope<T> {
     #[serde(
@@ -121,6 +138,38 @@ struct Meta {
 struct ProfileWire {
     #[serde(rename = "_aFiles", default)]
     files: Option<Vec<FileWire>>,
+}
+
+#[derive(Deserialize)]
+struct CollectionWire {
+    #[serde(rename = "_sName", default)]
+    name: Option<String>,
+    #[serde(
+        rename = "_aCollectionItems",
+        default = "Vec::new",
+        deserialize_with = "deserialize_null_default"
+    )]
+    collection_items: Vec<CollectionItemWire>,
+    #[serde(
+        rename = "_aSubmissions",
+        default = "Vec::new",
+        deserialize_with = "deserialize_null_default"
+    )]
+    submissions: Vec<CollectionItemWire>,
+}
+
+#[derive(Deserialize)]
+struct CollectionItemWire {
+    #[serde(rename = "_idRow", default)]
+    id_row: Option<u64>,
+    #[serde(rename = "_sModelName", default)]
+    model_name: Option<String>,
+    #[serde(rename = "_sName", default)]
+    name: Option<String>,
+    #[serde(rename = "_sProfileUrl", default)]
+    profile_url: Option<String>,
+    #[serde(rename = "_aItem", default)]
+    inner: Option<Box<CollectionItemWire>>,
 }
 
 #[derive(Deserialize)]
@@ -603,5 +652,55 @@ impl GameBananaClient {
             total: env.meta.count,
             complete: env.meta.complete,
         }))
+    }
+
+    /// Fetch a `GameBanana` collection (`/Collection/{id}/ProfilePage`) and
+    /// extract the submission items it links.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Parse`] if `id` is empty or non-numeric or decode fails;
+    /// [`ApiError::Http`], [`ApiError::Network`] on transport failures.
+    pub fn collection(&self, id: &str) -> Result<GameBananaCollection, ApiError> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ApiError::Parse(format!(
+                "invalid GameBanana collection id: {id:?}"
+            )));
+        }
+        let url = format!("{}/Collection/{trimmed}/ProfilePage", self.base);
+        let wire: CollectionWire = self.get(&url)?;
+        let raw_items = if wire.collection_items.is_empty() {
+            wire.submissions
+        } else {
+            wire.collection_items
+        };
+        let items = raw_items
+            .into_iter()
+            .filter_map(|mut raw| {
+                let entry = if let Some(inner) = raw.inner.take() {
+                    *inner
+                } else {
+                    raw
+                };
+                let row_id = entry.id_row?.to_string();
+                let model_name = entry.model_name.unwrap_or_else(|| "Mod".to_owned());
+                let name = entry.name.filter(|s| !s.trim().is_empty())?;
+                Some(CollectionItem {
+                    id: row_id,
+                    name,
+                    model_name,
+                    url: entry.profile_url,
+                })
+            })
+            .collect();
+        Ok(GameBananaCollection {
+            id: trimmed.to_owned(),
+            name: wire
+                .name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("Collection {trimmed}")),
+            items,
+        })
     }
 }

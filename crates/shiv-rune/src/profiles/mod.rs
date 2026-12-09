@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 use rune::{AppHandle, TextEdit};
 use shiv_api::{ModDto, SharedProfileMod};
 use shiv_core::interchange::BundlePreview;
+use shiv_core::migrate::DetectedManager;
 use shiv_core::profiles::{self, Profile, ProfileModEntry, ProfileSummary};
 
 use crate::ui_kit::Tone;
@@ -28,6 +29,7 @@ pub(crate) struct ProfileRow {
 pub(crate) enum ImportTab {
     Bundle,
     ShareCode,
+    Detect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +62,10 @@ pub(crate) struct ImportModal {
     pub(crate) bundle_path: Option<PathBuf>,
     pub(crate) bundle_preview: Option<BundlePreview>,
     pub(crate) bundle_dest: BundleDest,
+    pub(crate) apply_crosshair: bool,
     pub(crate) share_preview: Option<SharePreview>,
+    pub(crate) detected_managers: Vec<DetectedManager>,
+    pub(crate) detect_ran: bool,
     pub(crate) busy: bool,
     pub(crate) progress: Option<(usize, usize, String)>,
     pub(crate) cancel: Arc<AtomicBool>,
@@ -188,7 +193,10 @@ impl ProfilesState {
             bundle_path: None,
             bundle_preview: None,
             bundle_dest: BundleDest::NewProfile,
+            apply_crosshair: true,
             share_preview: None,
+            detected_managers: Vec::new(),
+            detect_ran: false,
             busy: false,
             progress: None,
             cancel: Arc::new(AtomicBool::new(false)),

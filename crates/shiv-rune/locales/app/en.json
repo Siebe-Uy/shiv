@@ -815,5 +815,14 @@
   "settings.uri.unregistered": "Not registered. Register to open GameBanana 1-click links directly in Shiv.",
   "settings.uri.register_btn": "Register handler",
   "settings.uri.unregister_btn": "Unregister",
-  "settings.close_on_launch": "Close Shiv automatically after launching Deadlock"
+  "settings.close_on_launch": "Close Shiv automatically after launching Deadlock",
+  "profiles.import.tab.detect": "Detect Managers",
+  "profiles.import.bundle.extras": "Includes {{profiles}} profile(s) · {{crosshairs}} crosshair(s)",
+  "profiles.import.bundle.apply_crosshair": "Apply bundled crosshair to Steam user config",
+  "profiles.detect.rescan": "Scan managers",
+  "profiles.detect.scanning": "Scanning installed managers...",
+  "profiles.detect.empty": "No Deadlock Mod Manager or Grimoire data folders were found.",
+  "profiles.detect.summary": "{{bundles}} bundle(s) · {{profiles}} .modprofile file(s) · {{vpks}} VPK file(s)",
+  "profiles.detect.import_bundle": "Import bundle",
+  "profiles.detect.load_profile": "Load {{name}}"
 }

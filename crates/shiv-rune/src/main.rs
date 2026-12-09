@@ -1442,6 +1442,12 @@ impl State {
                     local_suggested_name: None,
                 });
             }
+            Ok(Some(LinkTarget::GameBananaCollection { id })) => {
+                self.open_clipboard_target(ResolvedClipboard {
+                    target: ClipboardTarget::GameBananaCollection { id },
+                    local_suggested_name: None,
+                });
+            }
             Ok(Some(LinkTarget::DeadlockerPage { slug })) => {
                 self.open_clipboard_target(ResolvedClipboard {
                     target: ClipboardTarget::DeadlockerPage { slug },
@@ -1454,6 +1460,16 @@ impl State {
             }
             Ok(None) | Err(_) => {}
         }
+    }
+
+    fn open_profiles_share_import(&mut self, input: &str) {
+        self.set_screen(Screen::Profiles);
+        self.profiles.open_import_modal();
+        if let Some(m) = self.profiles.import_modal.as_mut() {
+            m.tab = profiles::ImportTab::ShareCode;
+        }
+        self.profiles.import_share_code_input = TextEdit::new(input);
+        profiles::worker::fetch_share_code(self, profiles_hooks());
     }
 
     fn open_clipboard_target(&mut self, resolved: ResolvedClipboard) {
@@ -1506,6 +1522,13 @@ impl State {
                 self.installed
                     .open_local_modal(&path, local_suggested_name.as_deref().unwrap_or(""));
                 self.set_screen(Screen::Installed);
+            }
+            ClipboardTarget::GameBananaCollection { id } => {
+                let url = format!("https://gamebanana.com/collections/{id}");
+                self.open_profiles_share_import(&url);
+            }
+            ClipboardTarget::GrimoireShareCode { code } => {
+                self.open_profiles_share_import(&code);
             }
             ClipboardTarget::WebUrl { url } => {
                 let needle = url.trim().trim_end_matches('/');

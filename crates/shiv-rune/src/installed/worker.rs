@@ -607,6 +607,41 @@ fn submit_file_install<S: 'static>(
     );
 }
 
+fn resolve_deadlocker_link<S: 'static>(slug: String, handle: rune::AppHandle<S>, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let open_gb = hooks.open_gb_link;
+    spawn_worker(
+        "shiv-rune-deadlocker",
+        move || {
+            let url = DeadlockerClient::default()
+                .mod_link(&slug)
+                .map_err(|e| e.to_string())?;
+            link_target::classify(&url)?
+                .ok_or_else(|| i18n::installed_err_unrecognized_link().to_owned())
+        },
+        move |res| {
+            handle.update(move |app, _| match res {
+                Ok(Ok(LinkTarget::GameBananaPage { audio, remote_id })) => {
+                    write(app).local_modal = None;
+                    open_gb(app, audio, remote_id);
+                }
+                Ok(Ok(_)) => {
+                    if let Some(m) = &mut write(app).local_modal {
+                        m.busy = false;
+                        m.error = Some(i18n::installed_err_unsupported_link().into());
+                    }
+                }
+                Ok(Err(err)) | Err(err) => {
+                    if let Some(m) = &mut write(app).local_modal {
+                        m.busy = false;
+                        m.error = Some(err);
+                    }
+                }
+            });
+        },
+    );
+}
+
 pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let write_act = hooks.write_activity;
@@ -633,40 +668,13 @@ pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             (hooks.open_gb_link)(s, audio, remote_id);
             return;
         }
+        Ok(Some(LinkTarget::GameBananaCollection { .. })) => {
+            modal.error = Some(i18n::installed_err_unsupported_link().into());
+        }
         Ok(Some(LinkTarget::DeadlockerPage { slug })) => {
             modal.busy = true;
             modal.error = None;
-            let open_gb = hooks.open_gb_link;
-            spawn_worker(
-                "shiv-rune-deadlocker",
-                move || {
-                    let url = DeadlockerClient::default()
-                        .mod_link(&slug)
-                        .map_err(|e| e.to_string())?;
-                    link_target::classify(&url)?
-                        .ok_or_else(|| i18n::installed_err_unrecognized_link().to_owned())
-                },
-                move |res| {
-                    handle.update(move |app, _| match res {
-                        Ok(Ok(LinkTarget::GameBananaPage { audio, remote_id })) => {
-                            write(app).local_modal = None;
-                            open_gb(app, audio, remote_id);
-                        }
-                        Ok(Ok(_)) => {
-                            if let Some(m) = &mut write(app).local_modal {
-                                m.busy = false;
-                                m.error = Some(i18n::installed_err_unsupported_link().into());
-                            }
-                        }
-                        Ok(Err(err)) | Err(err) => {
-                            if let Some(m) = &mut write(app).local_modal {
-                                m.busy = false;
-                                m.error = Some(err);
-                            }
-                        }
-                    });
-                },
-            );
+            resolve_deadlocker_link(slug, handle, hooks);
             return;
         }
         Ok(Some(
