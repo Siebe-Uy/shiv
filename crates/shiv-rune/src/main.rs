@@ -13,6 +13,7 @@ static ALLOC: procwatch::alloc::Counting = procwatch::alloc::Counting::system();
 
 mod activity;
 mod browse;
+mod cli_runner;
 mod clipboard;
 mod complock;
 mod conflict;
@@ -199,7 +200,7 @@ pub(crate) struct State {
 }
 
 impl State {
-    fn minimal(api_url: String, probe: ActiveProbe) -> Self {
+    fn minimal(api_url: String, pending_uri: Option<String>, probe: ActiveProbe) -> Self {
         let app_settings = AppSettings::default();
         let prefs = UiPrefs::default();
         let pack_store = Arc::new(PackStore::system(env!("CARGO_PKG_VERSION")));
@@ -226,7 +227,7 @@ impl State {
             updater: UpdaterState::new(),
             clipboard: ClipboardState::default(),
             pending_clipboard: None,
-            pending_uri: None,
+            pending_uri,
             instance_server: None,
             omarchy_theme: None,
             #[cfg(target_os = "linux")]
@@ -243,7 +244,7 @@ impl State {
 
     #[cfg(test)]
     fn new_for_test() -> Self {
-        let mut s = Self::minimal(DEFAULT_API_URL.to_owned(), ActiveProbe::None);
+        let mut s = Self::minimal(DEFAULT_API_URL.to_owned(), None, ActiveProbe::None);
         scenes::load_browse_dark(&mut s);
         s
     }
@@ -567,6 +568,13 @@ impl State {
     fn set_auto_fix_mods(&mut self, on: bool) {
         if self.app_settings.auto_fix_mods != on {
             self.app_settings.auto_fix_mods = on;
+            self.save_app_settings();
+        }
+    }
+
+    fn set_close_on_launch(&mut self, on: bool) {
+        if self.app_settings.close_on_launch != on {
+            self.app_settings.close_on_launch = on;
             self.save_app_settings();
         }
     }
@@ -1663,6 +1671,7 @@ pub(crate) fn launch_hooks() -> launch::Hooks<State> {
         write: |s| &mut s.launch,
         handle_of: |s| s.handle.clone(),
         auto_fix_enabled: |s| s.app_settings.auto_fix_mods,
+        close_on_launch: |s| s.app_settings.close_on_launch,
         open_repair: |s| s.set_screen(Screen::Repair),
         on_repair_finished: |s| {
             s.repair.invalidate_signature();
@@ -1904,6 +1913,7 @@ fn main() {
     tune_allocator();
 
     let api_url = std::env::var("SHIV_API_URL").unwrap_or_else(|_| DEFAULT_API_URL.to_owned());
+    let startup_uri = cli_runner::dispatch_before_gui(&api_url);
     let probe_mode = probe::frame_probe_mode(std::env::var_os("SHIV_FRAME_PROBE").as_deref());
     let wait_for_scroll = std::env::var("SHIV_SCROLL_SECS").is_ok_and(|v| v.parse::<u64>().is_ok());
     let recorder = (probe_mode != FrameProbeMode::Off)
@@ -1970,7 +1980,7 @@ fn main() {
         })
         .init(move || {
             let probe = init_probe.borrow_mut().take().unwrap_or(ActiveProbe::None);
-            State::minimal(api_url.clone(), probe)
+            State::minimal(api_url.clone(), startup_uri.clone(), probe)
         });
 
     if recorder.is_some() || perf_recorder.is_some() {
@@ -3400,5 +3410,34 @@ pub(crate) mod tests {
         rt.frame(0.3);
         assert_eq!(rt.state.app_settings.dismissed_update_tag, None);
         assert!(rt.find("toast-update").is_some());
+    }
+
+    #[test]
+    fn settings_close_on_launch_switch_toggles_app_settings() {
+        let _i18n_guard = lock_i18n();
+        let mut s = State::new_for_test();
+        s.set_screen(Screen::Settings);
+        let mut rt = Runtime::new(
+            s,
+            shell::view,
+            (1320.0, 2000.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+
+        assert!(!rt.state.app_settings.close_on_launch);
+        let sw = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("settings-close-on-launch"))
+            .expect("close_on_launch switch");
+        let (x, y) = (sw.rect[0] + 16.0, sw.rect[1] + sw.rect[3] * 0.5);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+        assert!(rt.state.app_settings.close_on_launch);
     }
 }

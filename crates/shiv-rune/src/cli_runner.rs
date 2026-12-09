@@ -1,0 +1,345 @@
+//! Headless CLI subcommands and pre-window single-instance URI handoff.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::process;
+
+use shiv_api::{Client, DownloadFile, GameBananaClient, ModDto};
+use shiv_app::cli::{Cli, CliCommand, parse};
+use shiv_app::game_locator::{locate_game, set_game_root_override};
+use shiv_app::ipc::try_forward_uri;
+use shiv_core::complock;
+use shiv_core::drift::{Drift, Published, drift};
+use shiv_core::game::{self, GamePaths};
+use shiv_core::health;
+use shiv_core::install::{InstallGuard, ModMeta, install_with};
+use shiv_core::launch::launch as launch_game;
+use shiv_core::mount::sync_shard_mounts;
+use shiv_core::profiles::{self, Profiles};
+use shiv_core::settings::{self, AppSettings};
+use shiv_core::sidecar;
+use shiv_core::vanilla;
+use shiv_core::vpk_inspect;
+use shiv_repair::{RepairStatus, apply_with, game_build, scan};
+
+/// Run any CLI flag or subcommand before initializing the GUI window.
+///
+/// Exits the process directly for `--help`, `--version`, invalid flags,
+/// headless subcommands, or URIs forwarded to an already-running GUI instance.
+/// Returns `Some(uri)` when the GUI should start and handle the URI locally.
+#[must_use]
+pub(crate) fn dispatch_before_gui(api_url: &str) -> Option<String> {
+    match parse(std::env::args().skip(1), env!("CARGO_PKG_VERSION")) {
+        Cli::Print(out) => {
+            println!("{out}");
+            process::exit(0);
+        }
+        Cli::Fail(err) => {
+            eprintln!("{err}");
+            process::exit(2);
+        }
+        Cli::Run { uri } => {
+            if let Some(ref target) = uri
+                && try_forward_uri(target)
+            {
+                process::exit(0);
+            }
+            uri
+        }
+        Cli::Command(cmd) => {
+            if let Err(err) = run_command(cmd, api_url) {
+                eprintln!("error: {err}");
+                process::exit(1);
+            }
+            process::exit(0);
+        }
+    }
+}
+
+fn resolve_paths() -> Result<(AppSettings, GamePaths), String> {
+    let app_settings = settings::load();
+    set_game_root_override(
+        app_settings
+            .game_path_override
+            .as_deref()
+            .map(PathBuf::from),
+    );
+    let paths = locate_game().map_err(|e| e.to_string())?;
+    Ok((app_settings, paths))
+}
+
+fn find_profile_id(list: &Profiles, target: &str) -> Result<String, String> {
+    let needle = target.trim();
+    list.profiles
+        .iter()
+        .find(|p| p.id == needle || p.name.eq_ignore_ascii_case(needle))
+        .map(|p| p.id.clone())
+        .ok_or_else(|| format!("profile not found: {needle}"))
+}
+
+fn run_command(cmd: CliCommand, api_url: &str) -> Result<(), String> {
+    match cmd {
+        CliCommand::Launch {
+            profile,
+            vanilla,
+            no_fix,
+        } => run_launch(profile.as_deref(), vanilla, no_fix),
+        CliCommand::Status => run_status(),
+        CliCommand::Repair { apply } => run_repair(apply),
+        CliCommand::Update => run_update(api_url),
+        CliCommand::ProfilesList => run_profiles_list(),
+        CliCommand::ProfilesSwitch { target } => run_profiles_switch(&target),
+    }
+}
+
+fn run_launch(profile: Option<&str>, vanilla: bool, no_fix: bool) -> Result<(), String> {
+    let (app_settings, paths) = resolve_paths()?;
+    if game::running_at(&paths.root) {
+        println!("Deadlock is already running.");
+        return Ok(());
+    }
+    if let Some(target) = profile {
+        let loaded = profiles::load(&paths).map_err(|e| e.to_string())?;
+        let target_id = find_profile_id(&loaded, target)?;
+        if loaded.active != target_id {
+            profiles::switch(&paths, &target_id).map_err(|e| e.to_string())?;
+            println!("Switched profile to {target_id}");
+        }
+    }
+    if vanilla {
+        vanilla::enable(&paths).map_err(|e| e.to_string())?;
+        if let Err(err) = launch_game(&paths) {
+            let _ = vanilla::restore(&paths);
+            return Err(err.to_string());
+        }
+        println!("Launched Deadlock in vanilla mode.");
+        return Ok(());
+    }
+    let _ = sync_shard_mounts(&paths);
+    if !no_fix && app_settings.auto_fix_mods {
+        let build = game_build(&paths).unwrap_or(0);
+        let report = scan(&paths, build).map_err(|e| e.to_string())?;
+        let fixable: Vec<_> = report
+            .mods
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m.status,
+                    RepairStatus::Fixable | RepairStatus::PartlyFixable
+                )
+            })
+            .map(|m| m.mod_id.clone())
+            .collect();
+        if !fixable.is_empty() {
+            let fixed = apply_with(&paths, &fixable, || game::running_at(&paths.root))
+                .map_err(|e| e.to_string())?;
+            println!("Auto-repaired {} mod(s).", fixed.fixed.len());
+        }
+    }
+    launch_game(&paths).map_err(|e| e.to_string())?;
+    println!("Launched Deadlock.");
+    Ok(())
+}
+
+fn run_status() -> Result<(), String> {
+    let (_, paths) = resolve_paths()?;
+    let running = game::running_at(&paths.root);
+    let mods = sidecar::group_all_shards(&paths.addons);
+    let enabled = mods
+        .iter()
+        .filter(|m| m.vpks.iter().any(|v| v.enabled))
+        .count();
+    let conflicts = vpk_inspect::scan_conflicts(&paths.addons);
+    let findings = health::check(&paths);
+
+    println!("Game root: {}", paths.root.display());
+    println!("Running:   {}", if running { "yes" } else { "no" });
+    if let Ok(p) = profiles::load(&paths) {
+        let name = p
+            .profiles
+            .iter()
+            .find(|item| item.id == p.active)
+            .map_or(p.active.as_str(), |item| item.name.as_str());
+        println!("Profile:   {name} ({})", p.active);
+    }
+    println!(
+        "Mods:      {} total, {enabled} enabled, {} file conflict pair(s)",
+        mods.len(),
+        conflicts.pairs.len()
+    );
+    println!("Health:    {} finding(s)", findings.len());
+    for f in findings {
+        println!("  - {}", f.detail);
+    }
+    Ok(())
+}
+
+fn run_repair(apply: bool) -> Result<(), String> {
+    let (_, paths) = resolve_paths()?;
+    let build = game_build(&paths).unwrap_or(0);
+    let report = scan(&paths, build).map_err(|e| e.to_string())?;
+    let fixable: Vec<_> = report
+        .mods
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.status,
+                RepairStatus::Fixable | RepairStatus::PartlyFixable
+            )
+        })
+        .map(|m| m.mod_id.clone())
+        .collect();
+    println!(
+        "Scanned {} mod(s) for build {build}: {} fixable.",
+        report.mods.len(),
+        fixable.len()
+    );
+    for item in &report.mods {
+        if item.status != RepairStatus::Works {
+            println!(
+                "  [{}] {}: {}",
+                status_tag(item.status),
+                item.name,
+                item.summary
+            );
+        }
+    }
+    if apply && !fixable.is_empty() {
+        let outcome = apply_with(&paths, &fixable, || game::running_at(&paths.root))
+            .map_err(|e| e.to_string())?;
+        println!("Applied repairs to {} mod(s).", outcome.fixed.len());
+    }
+    Ok(())
+}
+
+const fn status_tag(status: RepairStatus) -> &'static str {
+    match status {
+        RepairStatus::Works => "OK",
+        RepairStatus::Fixable => "FIXABLE",
+        RepairStatus::PartlyFixable => "PARTIAL",
+        RepairStatus::NeedsUpdate => "NEEDS-UPDATE",
+        RepairStatus::Fixed => "FIXED",
+        RepairStatus::OriginalFiles => "ORIGINAL",
+        RepairStatus::NotChecked => "UNCHECKED",
+    }
+}
+
+fn run_profiles_list() -> Result<(), String> {
+    let (_, paths) = resolve_paths()?;
+    let loaded = profiles::load(&paths).map_err(|e| e.to_string())?;
+    for p in &loaded.profiles {
+        let marker = if p.id == loaded.active { "*" } else { " " };
+        println!("{marker} {} ({})", p.name, p.id);
+    }
+    Ok(())
+}
+
+fn run_profiles_switch(target: &str) -> Result<(), String> {
+    let (_, paths) = resolve_paths()?;
+    let loaded = profiles::load(&paths).map_err(|e| e.to_string())?;
+    let target_id = find_profile_id(&loaded, target)?;
+    profiles::switch(&paths, &target_id).map_err(|e| e.to_string())?;
+    println!("Switched active profile to {target_id}");
+    Ok(())
+}
+
+fn fetch_catalog(client: &Client) -> Result<Vec<ModDto>, String> {
+    match client.list_mods() {
+        Ok(mods) if !mods.is_empty() => Ok(mods),
+        Ok(_) => GameBananaClient::default()
+            .list_deadlock_mods(1)
+            .map_err(|e| e.to_string()),
+        Err(err) => GameBananaClient::default()
+            .list_deadlock_mods(1)
+            .map_err(|_| err.to_string()),
+    }
+}
+
+fn fetch_downloads(client: &Client, dto: &ModDto) -> Result<Vec<DownloadFile>, String> {
+    match client.downloads(&dto.remote_id) {
+        Ok(files) if !files.is_empty() => Ok(files),
+        Ok(_) => GameBananaClient::default()
+            .download_files(&dto.remote_id, dto.is_audio)
+            .map_err(|e| e.to_string()),
+        Err(err) => GameBananaClient::default()
+            .download_files(&dto.remote_id, dto.is_audio)
+            .map_err(|_| err.to_string()),
+    }
+}
+
+fn safe_archive_name(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', '\0'])
+    {
+        "mod.zip"
+    } else {
+        trimmed
+    }
+}
+
+fn run_update(api_url: &str) -> Result<(), String> {
+    let (_, paths) = resolve_paths()?;
+    let installed = sidecar::group_all_shards(&paths.addons);
+    let client = Client::new(api_url);
+    let catalog: BTreeMap<String, ModDto> = fetch_catalog(&client)?
+        .into_iter()
+        .map(|m| (m.id.clone(), m))
+        .collect();
+
+    let mut updated = 0usize;
+    let tempdir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    for item in &installed {
+        let Some(sc) = item.sidecar.as_ref() else {
+            continue;
+        };
+        if sidecar::is_local(&sc.mod_id) || sc.mod_id.starts_with(complock::MOD_PREFIX) {
+            continue;
+        }
+        let Some(dto) = catalog.get(&sc.mod_id) else {
+            continue;
+        };
+        let Some(ver) = dto.version() else {
+            continue;
+        };
+        let revs: BTreeSet<String> = std::iter::once(ver.to_owned()).collect();
+        if drift(item, &Published::Current(revs)) != Drift::UpdateAvailable {
+            continue;
+        }
+        let files = fetch_downloads(&client, dto)?;
+        let Some(dl) = files.first() else {
+            continue;
+        };
+        let dest = tempdir.path().join(safe_archive_name(&dl.name));
+        client
+            .fetch(&dl.url, &dest, |_, _| {})
+            .map_err(|e| e.to_string())?;
+        let meta = ModMeta {
+            mod_id: dto.id.clone(),
+            name: dto.name.clone(),
+            version: dto.version().map(ToOwned::to_owned),
+            version_label: dto.version().map(ToOwned::to_owned),
+            thumbnail_url: dto.effective_thumbnail_url().map(ToOwned::to_owned),
+            nsfw: dto.is_nsfw,
+            hero: dto.hero.clone(),
+            category: dto.category.clone(),
+        };
+        let guard = InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
+        install_with(
+            &dest,
+            meta,
+            &paths,
+            || game::running_at(&paths.root),
+            guard.permit(),
+        )
+        .map_err(|e| e.to_string())?;
+        println!("Updated {} to {ver}", dto.name);
+        updated += 1;
+    }
+    if updated == 0 {
+        println!("All catalog mods are up to date.");
+    }
+    Ok(())
+}

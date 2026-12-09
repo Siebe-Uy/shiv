@@ -134,6 +134,10 @@ const fn default_auto_check_updates() -> bool {
 }
 
 /// Top-level application preferences saved in `settings.json`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent persisted user preferences"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -146,6 +150,7 @@ pub struct AppSettings {
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
     pub auto_fix_mods: bool,
+    pub close_on_launch: bool,
     pub dismissed_update_tag: Option<String>,
 }
 
@@ -160,6 +165,7 @@ impl Default for AppSettings {
             game_path_override: None,
             auto_check_updates: default_auto_check_updates(),
             auto_fix_mods: false,
+            close_on_launch: false,
             dismissed_update_tag: None,
         }
     }
@@ -314,6 +320,7 @@ mod tests {
             game_path_override: Some("/games/Deadlock".into()),
             auto_check_updates: false,
             auto_fix_mods: true,
+            close_on_launch: true,
             dismissed_update_tag: Some("v0.19.0".into()),
         };
         save_to(&path, &custom).unwrap();
@@ -322,6 +329,7 @@ mod tests {
         let all_false = AppSettings::default();
         assert!(all_false.auto_check_updates);
         assert!(!all_false.auto_fix_mods);
+        assert!(!all_false.close_on_launch);
         assert_eq!(all_false.dismissed_update_tag, None);
         save_to(&path, &all_false).unwrap();
         assert_eq!(load_from(&path), all_false);
@@ -331,6 +339,7 @@ mod tests {
         let legacy = load_from(&legacy_path);
         assert!(legacy.auto_check_updates);
         assert!(!legacy.auto_fix_mods);
+        assert!(!legacy.close_on_launch);
         assert_eq!(legacy.dismissed_update_tag, None);
         assert_eq!(legacy.nav_layout, NavLayout::Sidebar);
     }

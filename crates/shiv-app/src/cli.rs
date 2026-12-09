@@ -1,69 +1,252 @@
-//! Command-line flags. Shiv is a GUI and takes no options, but a flag must
-//! never start the window or block: `--version` and `--help` print and
-//! exit, anything else starting with `-` is an error (exit 2).
+//! Command-line flag and subcommand parsing for `shiv`.
 
-use std::ffi::OsString;
+use crate::link_target::is_manager_uri;
+
+/// Headless CLI subcommands executed before opening the GUI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliCommand {
+    /// Sync mounts (optionally switching profile first), repair if needed, and launch Deadlock.
+    Launch {
+        profile: Option<String>,
+        vanilla: bool,
+        no_fix: bool,
+    },
+    /// Print game path, active profile, mount health, and conflict counts.
+    Status,
+    /// Scan (and optionally apply) mod repairs for the current Deadlock build.
+    Repair { apply: bool },
+    /// Check installed mods with source sidecars for updates and download newer revisions.
+    Update,
+    /// List available profiles.
+    ProfilesList,
+    /// Switch to a profile by id or exact name.
+    ProfilesSwitch { target: String },
+}
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Cli {
-    /// No flags: open the window.
-    Run,
+    /// Open the window, optionally forwarding a 1-click URI.
+    Run { uri: Option<String> },
+    /// Run a headless subcommand and exit.
+    Command(CliCommand),
     /// Print this to stdout and exit 0.
     Print(String),
     /// Print this to stderr and exit 2.
     Fail(String),
 }
 
-const USAGE: &str = "Usage: shiv [--version | --help]
+const USAGE: &str = "\
+Shiv — minimal mod manager for Deadlock
 
-Shiv is a desktop mod manager for Deadlock; run it without options to open
-the window.
+USAGE:
+    shiv [OPTIONS]
+    shiv <URI>
+    shiv <SUBCOMMAND>
 
-Options:
-  -V, --version  Print the version and exit
-  -h, --help     Print this help and exit
-";
+OPTIONS:
+    -h, --help       Print help
+    -V, --version    Print version
 
-/// Parse process arguments (without `argv[0]`) using the frontend's `version`.
+SUBCOMMANDS:
+    launch [--profile <name|id>] [--vanilla] [--no-fix]
+        Sync shard mounts, auto-repair if enabled, launch Deadlock, and exit
+    status
+        Print game root, active profile, health, and installed mod counts
+    repair [--apply]
+        Scan installed mods for Valve-patch breakages (apply fixes with --apply)
+    update
+        Update installed catalog mods to their latest published revisions
+    profiles list
+        List local mod profiles
+    profiles switch <name|id>
+        Activate another local mod profile";
+
+/// Parse `args` (argv\[1..\]) into [`Cli`].
 #[must_use]
-pub fn parse(args: impl IntoIterator<Item = OsString>, version: &str) -> Cli {
+pub fn parse<I, S>(args: I, version: &str) -> Cli
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    if items.is_empty() {
+        return Cli::Run { uri: None };
+    }
+
+    let first = items[0].as_str();
+    match first {
+        "-h" | "--help" => {
+            if items.len() == 1 {
+                Cli::Print(USAGE.to_owned())
+            } else {
+                Cli::Fail(format!("unexpected argument: {}", items[1]))
+            }
+        }
+        "-V" | "--version" => {
+            if items.len() == 1 {
+                Cli::Print(format!("shiv {version}"))
+            } else {
+                Cli::Fail(format!("unexpected argument: {}", items[1]))
+            }
+        }
+        "launch" => parse_launch(&items[1..]),
+        "status" => {
+            if items.len() == 1 {
+                Cli::Command(CliCommand::Status)
+            } else {
+                Cli::Fail(format!("unexpected argument to `status`: {}", items[1]))
+            }
+        }
+        "repair" => parse_repair(&items[1..]),
+        "update" => {
+            if items.len() == 1 {
+                Cli::Command(CliCommand::Update)
+            } else {
+                Cli::Fail(format!("unexpected argument to `update`: {}", items[1]))
+            }
+        }
+        "profiles" => parse_profiles(&items[1..]),
+        other if items.len() == 1 && is_manager_uri(other) => Cli::Run {
+            uri: Some(other.to_owned()),
+        },
+        other => Cli::Fail(format!("unknown argument: {other}\n\n{USAGE}")),
+    }
+}
+
+fn parse_launch(args: &[String]) -> Cli {
+    let mut profile = None;
+    let mut vanilla = false;
+    let mut no_fix = false;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--vanilla" => vanilla = true,
+            "--no-fix" => no_fix = true,
+            "--profile" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Cli::Fail("--profile requires a value".to_owned());
+                };
+                profile = Some(val.clone());
+            }
+            arg if arg.starts_with("--profile=") => {
+                let val = &arg["--profile=".len()..];
+                if val.is_empty() {
+                    return Cli::Fail("--profile requires a non-empty value".to_owned());
+                }
+                profile = Some(val.to_owned());
+            }
+            "-h" | "--help" => return Cli::Print(USAGE.to_owned()),
+            other => return Cli::Fail(format!("unknown option for `launch`: {other}")),
+        }
+        idx += 1;
+    }
+    Cli::Command(CliCommand::Launch {
+        profile,
+        vanilla,
+        no_fix,
+    })
+}
+
+fn parse_repair(args: &[String]) -> Cli {
+    let mut apply = false;
     for arg in args {
-        match arg.to_str() {
-            Some("-V" | "--version") => {
-                return Cli::Print(format!("shiv {version}\n"));
-            }
-            Some("-h" | "--help") => return Cli::Print(USAGE.to_owned()),
-            Some(flag) if flag.starts_with('-') => {
-                return Cli::Fail(format!("shiv: unknown option '{flag}'\n\n{USAGE}"));
-            }
-            None if arg.to_string_lossy().starts_with('-') => {
-                return Cli::Fail(format!("shiv: unknown option\n\n{USAGE}"));
-            }
-            // Positional arguments were always ignored; keep it that way.
-            _ => {}
+        match arg.as_str() {
+            "--apply" => apply = true,
+            "-h" | "--help" => return Cli::Print(USAGE.to_owned()),
+            other => return Cli::Fail(format!("unknown option for `repair`: {other}")),
         }
     }
-    Cli::Run
+    Cli::Command(CliCommand::Repair { apply })
+}
+
+fn parse_profiles(args: &[String]) -> Cli {
+    match args {
+        [sub] if sub == "list" => Cli::Command(CliCommand::ProfilesList),
+        [sub, target] if sub == "switch" && !target.trim().is_empty() => {
+            Cli::Command(CliCommand::ProfilesSwitch {
+                target: target.clone(),
+            })
+        }
+        [flag] if flag == "-h" || flag == "--help" => Cli::Print(USAGE.to_owned()),
+        _ => Cli::Fail(format!("invalid arguments for `profiles`\n\n{USAGE}")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Cli, CliCommand, parse};
 
-    fn run(args: &[&str]) -> Cli {
-        parse(args.iter().map(OsString::from), env!("CARGO_PKG_VERSION"))
+    #[test]
+    fn no_args_runs_gui() {
+        assert_eq!(parse::<[&str; 0], _>([], "0.1.0"), Cli::Run { uri: None });
     }
 
     #[test]
-    fn flags_print_or_fail_and_never_run() {
-        let version = format!("shiv {}\n", env!("CARGO_PKG_VERSION"));
-        assert_eq!(run(&["--version"]), Cli::Print(version.clone()));
-        assert_eq!(run(&["-V"]), Cli::Print(version));
-        assert!(matches!(run(&["--help"]), Cli::Print(t) if t.starts_with("Usage: shiv")));
-        assert!(matches!(run(&["-h"]), Cli::Print(_)));
-        assert!(matches!(run(&["--frobnicate"]), Cli::Fail(t) if t.contains("--frobnicate")));
-        assert_eq!(run(&[]), Cli::Run);
-        assert_eq!(run(&["some/path"]), Cli::Run);
+    fn uri_arg_runs_gui_with_uri() {
+        assert_eq!(
+            parse(["gb1click://Mod,42,1"], "0.1.0"),
+            Cli::Run {
+                uri: Some("gb1click://Mod,42,1".to_owned())
+            }
+        );
+    }
+
+    #[test]
+    fn help_and_version_print() {
+        assert!(matches!(parse(["--help"], "0.1.0"), Cli::Print(s) if s.contains("USAGE")));
+        assert!(matches!(parse(["-h"], "0.1.0"), Cli::Print(s) if s.contains("USAGE")));
+        assert_eq!(
+            parse(["--version"], "0.1.0"),
+            Cli::Print("shiv 0.1.0".to_owned())
+        );
+        assert_eq!(parse(["-V"], "0.1.0"), Cli::Print("shiv 0.1.0".to_owned()));
+    }
+
+    #[test]
+    fn subcommands_parse() {
+        assert_eq!(
+            parse(["launch", "--profile", "comp", "--no-fix"], "0.1.0"),
+            Cli::Command(CliCommand::Launch {
+                profile: Some("comp".to_owned()),
+                vanilla: false,
+                no_fix: true,
+            })
+        );
+        assert_eq!(
+            parse(["launch", "--vanilla"], "0.1.0"),
+            Cli::Command(CliCommand::Launch {
+                profile: None,
+                vanilla: true,
+                no_fix: false,
+            })
+        );
+        assert_eq!(parse(["status"], "0.1.0"), Cli::Command(CliCommand::Status));
+        assert_eq!(
+            parse(["repair", "--apply"], "0.1.0"),
+            Cli::Command(CliCommand::Repair { apply: true })
+        );
+        assert_eq!(parse(["update"], "0.1.0"), Cli::Command(CliCommand::Update));
+        assert_eq!(
+            parse(["profiles", "list"], "0.1.0"),
+            Cli::Command(CliCommand::ProfilesList)
+        );
+        assert_eq!(
+            parse(["profiles", "switch", "sweat"], "0.1.0"),
+            Cli::Command(CliCommand::ProfilesSwitch {
+                target: "sweat".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn unknown_flag_fails() {
+        assert!(matches!(parse(["--bogus"], "0.1.0"), Cli::Fail(_)));
+        assert!(matches!(parse(["--help", "extra"], "0.1.0"), Cli::Fail(_)));
+        assert!(matches!(
+            parse(["launch", "--profile"], "0.1.0"),
+            Cli::Fail(_)
+        ));
     }
 }

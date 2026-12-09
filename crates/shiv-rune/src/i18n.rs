@@ -3094,3 +3094,7 @@ pub(crate) fn settings_uri_register_btn() -> &'static str {
 pub(crate) fn settings_uri_unregister_btn() -> &'static str {
     tr(k!("settings.uri.unregister_btn"))
 }
+
+pub(crate) fn settings_close_on_launch() -> &'static str {
+    tr(k!("settings.close_on_launch"))
+}

@@ -770,5 +770,6 @@
   "settings.uri.registered": "deadlock-mod-manager://、dlmm://、grimoire://、gb1click:// が登録されています。",
   "settings.uri.unregistered": "未登録です。登録すると GameBanana の 1クリックリンクを Shiv で直接開けます。",
   "settings.uri.register_btn": "登録する",
-  "settings.uri.unregister_btn": "解除"
+  "settings.uri.unregister_btn": "解除",
+  "settings.close_on_launch": "Deadlock 起動後に Shiv を自動で閉じる"
 }

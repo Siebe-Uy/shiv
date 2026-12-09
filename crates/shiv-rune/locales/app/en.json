@@ -814,5 +814,6 @@
   "settings.uri.registered": "Registered for deadlock-mod-manager://, dlmm://, grimoire://, and gb1click:// links.",
   "settings.uri.unregistered": "Not registered. Register to open GameBanana 1-click links directly in Shiv.",
   "settings.uri.register_btn": "Register handler",
-  "settings.uri.unregister_btn": "Unregister"
+  "settings.uri.unregister_btn": "Unregister",
+  "settings.close_on_launch": "Close Shiv automatically after launching Deadlock"
 }

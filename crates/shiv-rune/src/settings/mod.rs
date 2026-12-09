@@ -147,6 +147,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) toggle_tracker_site: fn(&mut S, TrackerSite, bool),
     pub(crate) open_registries_in_browse: fn(&mut S),
     pub(crate) auto_fix_mods: fn(&mut S, bool),
+    pub(crate) close_on_launch: fn(&mut S, bool),
     pub(crate) toggle_uri_handler: fn(&mut S),
 }
 

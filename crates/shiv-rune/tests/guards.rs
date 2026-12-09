@@ -74,10 +74,16 @@ const MODULES_UNDER_GUARD: &[&str] = &[
 ];
 
 /// `src/main.rs` modules outside the guards, each with a documented reason.
-const MODULES_OUTSIDE_THE_GUARDS: &[(&str, &str)] = &[(
-    "scenes",
-    "offline showcase/screenshot fixture loaders; never run on the live event loop",
-)];
+const MODULES_OUTSIDE_THE_GUARDS: &[(&str, &str)] = &[
+    (
+        "cli_runner",
+        "headless CLI and pre-window URI handoff; runs before the GUI event loop starts and exits",
+    ),
+    (
+        "scenes",
+        "offline showcase/screenshot fixture loaders; never run on the live event loop",
+    ),
+];
 
 #[derive(Debug, PartialEq)]
 struct Finding {

@@ -385,16 +385,36 @@ fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
         );
     }
 
+    card.child(launch_switches(
+        kit,
+        app.auto_fix_mods,
+        app.close_on_launch,
+        hooks,
+    ))
+}
+
+fn launch_switches<S: 'static>(kit: &Kit, af_val: bool, col_val: bool, hooks: Hooks<S>) -> El {
     let af_cb = hooks.auto_fix_mods;
-    let af_val = app.auto_fix_mods;
-    card.child(
-        el().key("settings-auto-fix-mods").child(
-            Switch::new(af_val)
-                .label(i18n::repair_auto_fix_toggle())
-                .on_toggle(move |s: &mut S| af_cb(s, !af_val))
-                .build(kit),
-        ),
-    )
+    let col_cb = hooks.close_on_launch;
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            el().key("settings-auto-fix-mods").child(
+                Switch::new(af_val)
+                    .label(i18n::repair_auto_fix_toggle())
+                    .on_toggle(move |s: &mut S| af_cb(s, !af_val))
+                    .build(kit),
+            ),
+        )
+        .child(
+            el().key("settings-close-on-launch").child(
+                Switch::new(col_val)
+                    .label(i18n::settings_close_on_launch())
+                    .on_toggle(move |s: &mut S| col_cb(s, !col_val))
+                    .build(kit),
+            ),
+        )
 }
 
 fn steam_trackers_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
