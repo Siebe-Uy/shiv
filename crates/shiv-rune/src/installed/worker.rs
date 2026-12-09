@@ -275,27 +275,47 @@ pub(super) fn confirm_uninstall<S: 'static>(s: &mut S, mod_id: String, hooks: Ho
 
 pub(super) fn open_restore_modal<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<S>) {
     let write = hooks.write;
+    let Some(idx) = write(s).index_of(&mod_id) else {
+        return;
+    };
+    let fallback_name = write(s).rows[idx].name.clone();
+    open_restore_modal_for_id(s, mod_id, fallback_name, hooks);
+}
+
+pub(crate) fn open_restore_modal_for_id<S: 'static>(
+    s: &mut S,
+    mod_id: String,
+    fallback_name: String,
+    hooks: Hooks<S>,
+) {
+    let write = hooks.write;
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    let st = write(s);
-    let Some(idx) = st.index_of(&mod_id) else {
-        return;
+    let current_ver = {
+        let st = write(s);
+        st.index_of(&mod_id)
+            .and_then(|idx| st.rows[idx].version.clone())
     };
-    let row_item = st.rows[idx].clone();
+    let peek_id = mod_id.clone();
     spawn_worker(
         "shiv-rune-backup-peek",
         move || -> Option<Backup> {
             let paths = locate_game().ok()?;
-            latest_backup(&paths.addons, &mod_id)
+            latest_backup(&paths.addons, &peek_id)
         },
         move |backup| {
             handle.update(move |app, _| {
                 if let Ok(Some(bk)) = backup {
+                    let display_name = if bk.sidecar.name.is_empty() || bk.sidecar.name == mod_id {
+                        fallback_name
+                    } else {
+                        bk.sidecar.name.clone()
+                    };
                     write(app).restore_modal = Some(RestoreModal {
-                        mod_id: row_item.id,
-                        name: row_item.name,
-                        current_ver: row_item.version,
+                        mod_id,
+                        name: display_name,
+                        current_ver,
                         backup: bk,
                     });
                 } else {

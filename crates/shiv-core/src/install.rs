@@ -2683,11 +2683,54 @@ pub fn replace_local_with(
         swap.undo(&backup);
         return Err(e.into());
     }
+    let final_backup = adopt_replaced_backup_for(addons_dir, target, &sc, &plan, &backup);
     ensure_addons_mounted(addons_dir);
     Ok(Replaced {
         sidecar: sc,
-        backup,
+        backup: final_backup,
     })
+}
+
+fn adopt_replaced_backup_for(
+    addons_dir: &Path,
+    target: &InstalledMod,
+    sc: &Sidecar,
+    plan: &ReplacementPlan,
+    backup: &Path,
+) -> PathBuf {
+    let retired_files: Vec<String> = plan
+        .retire
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+        .collect();
+    let previous_sidecar = target.sidecar.clone().unwrap_or_else(|| {
+        let mut vpks = plan.dir_names.clone();
+        vpks.sort();
+        Sidecar {
+            mod_id: sc.mod_id.clone(),
+            name: sc.name.clone(),
+            version: None,
+            version_label: None,
+            thumbnail_url: None,
+            vpks,
+            nsfw: Some(false),
+            hero: None,
+            category: None,
+            notes: None,
+            source: None,
+            stamps: None,
+            unverified: None,
+            files: None,
+        }
+    });
+    crate::reset::adopt_replaced_backup(
+        addons_dir,
+        &sc.mod_id,
+        &previous_sidecar,
+        backup,
+        &retired_files,
+    )
+    .unwrap_or_else(|_| backup.to_path_buf())
 }
 
 struct ReplacementSwap {

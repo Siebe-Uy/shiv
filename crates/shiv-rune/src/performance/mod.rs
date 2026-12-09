@@ -73,7 +73,9 @@ pub(crate) struct PackTransfer {
 pub(crate) struct PerfState {
     pub(crate) installed_packs: BTreeMap<String, InstalledPackInfo>,
     pub(crate) builder_hpbars: Option<BuilderPak>,
+    pub(crate) builder_hpbars_restore_id: Option<String>,
     pub(crate) builder_hitsound: bool,
+    pub(crate) builder_hitsound_restore_id: Option<String>,
     pub(crate) complock_active_on_disk: bool,
     pub(crate) complock_gameinfo_outdated: bool,
     pub(crate) has_gameinfo_backup: bool,
@@ -105,7 +107,9 @@ impl PerfState {
         Self {
             installed_packs: BTreeMap::new(),
             builder_hpbars: None,
+            builder_hpbars_restore_id: None,
             builder_hitsound: false,
+            builder_hitsound_restore_id: None,
             complock_active_on_disk: false,
             complock_gameinfo_outdated: false,
             has_gameinfo_backup: false,

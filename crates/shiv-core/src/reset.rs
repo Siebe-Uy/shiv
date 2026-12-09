@@ -165,6 +165,9 @@ pub fn restore_previous(
         Some(m) => Some(move_aside(addons, m)?),
         None => None,
     };
+    if previous.sidecar.mod_id != mod_id {
+        let _ = sidecar::remove(addons, mod_id);
+    }
     if let Err(e) = put_back(addons, &previous) {
         if let Some(d) = &displaced {
             let _ = put_back(addons, d);
@@ -181,21 +184,128 @@ fn counterpart_path(addons: &Path, name: &str) -> PathBuf {
     }
 }
 
-/// The newest backup kept for `mod_id`, if any.
+/// The newest backup kept for `mod_id`, if any (including legacy `replace_local` folders).
 #[must_use]
 pub fn latest_backup(addons: &Path, mod_id: &str) -> Option<Backup> {
     let root = addons.join(RESET_DIR).join(safe(mod_id));
     let mut dirs: Vec<PathBuf> = fs::read_dir(root)
-        .ok()?
+        .ok()
+        .into_iter()
+        .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.join(MANIFEST).is_file())
         .collect();
     dirs.sort();
-    let dir = dirs.pop()?;
-    let text = fs::read_to_string(dir.join(MANIFEST)).ok()?;
-    let mut backup: Backup = serde_json::from_str(&text).ok()?;
-    backup.dir = dir;
-    Some(backup)
+    if let Some(dir) = dirs.pop()
+        && let Ok(text) = fs::read_to_string(dir.join(MANIFEST))
+        && let Ok(mut backup) = serde_json::from_str::<Backup>(&text)
+    {
+        backup.dir = dir;
+        return Some(backup);
+    }
+    latest_legacy_backup(addons, mod_id)
+}
+
+fn parse_legacy_backup_dir(dir_name: &str, safe_id: &str) -> Option<(u64, u32)> {
+    let (secs_raw, rest) = dir_name.split_once('-')?;
+    if secs_raw.is_empty() || !secs_raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let secs = secs_raw.parse::<u64>().ok()?;
+    let seq = if rest == safe_id {
+        0
+    } else if let Some(sfx) = rest.strip_prefix(safe_id).and_then(|r| r.strip_prefix('-'))
+        && !sfx.is_empty()
+        && sfx.bytes().all(|b| b.is_ascii_digit())
+    {
+        sfx.parse::<u32>().ok()?
+    } else {
+        return None;
+    };
+    Some((secs, seq))
+}
+
+fn is_backup_vpk_name(name: &str) -> bool {
+    let base = name
+        .strip_suffix(crate::addons::DISABLED_EXT)
+        .unwrap_or(name);
+    crate::fs_util::is_plain_filename(name)
+        && base.len() > ".vpk".len()
+        && base
+            .get(base.len() - 4..)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(".vpk"))
+}
+
+fn latest_legacy_backup(addons: &Path, mod_id: &str) -> Option<Backup> {
+    let backup_root = addons
+        .join(crate::sidecar::DIR)
+        .join(crate::install::BACKUP_DIR);
+    let safe_id = safe(mod_id);
+    let mut candidates: Vec<(u64, u32, PathBuf, Vec<String>)> = fs::read_dir(backup_root)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let dir_name = entry.file_name().to_str()?.to_owned();
+            let (secs, seq) = parse_legacy_backup_dir(&dir_name, &safe_id)?;
+            let mut vpk_files: Vec<String> = fs::read_dir(&path)
+                .ok()?
+                .flatten()
+                .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
+                .filter_map(|f| f.file_name().into_string().ok())
+                .filter(|n| is_backup_vpk_name(n))
+                .collect();
+            if vpk_files.is_empty() {
+                return None;
+            }
+            vpk_files.sort();
+            Some((secs, seq, path, vpk_files))
+        })
+        .collect();
+    candidates.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+    let (_, _, dir, files) = candidates.pop()?;
+    let mut vpks: Vec<String> = files
+        .iter()
+        .filter_map(|n| {
+            let base = n.strip_suffix(crate::addons::DISABLED_EXT).unwrap_or(n);
+            match addons::parse_pak(base) {
+                Some((_, addons::PakKind::Chunk(_))) => None,
+                _ => Some(base.to_owned()),
+            }
+        })
+        .collect();
+    vpks.sort();
+    let sidecar = match sidecar::read(addons, mod_id).ok().flatten() {
+        Some(mut sc) => {
+            sc.vpks = vpks;
+            sc.stamps = None;
+            sc
+        }
+        None => Sidecar {
+            mod_id: mod_id.to_owned(),
+            name: mod_id.to_owned(),
+            version: None,
+            version_label: None,
+            thumbnail_url: None,
+            vpks,
+            nsfw: Some(false),
+            hero: None,
+            category: None,
+            notes: None,
+            source: None,
+            stamps: None,
+            unverified: None,
+            files: None,
+        },
+    };
+    Some(Backup {
+        dir,
+        sidecar,
+        files,
+    })
 }
 
 fn find(addons: &Path, mod_id: &str) -> Result<InstalledMod, ResetError> {
@@ -229,17 +339,57 @@ pub(crate) fn stash_files(
     Ok(())
 }
 
-fn write_backup(addons: &Path, sidecar: &Sidecar, files: &[PathBuf]) -> Result<Backup, ResetError> {
+fn unique_stamp_dir(root: &Path) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let root = addons.join(RESET_DIR).join(safe(&sidecar.mod_id));
     let mut dir = root.join(format!("{nanos:020}"));
     let mut n = 0u32;
     while dir.exists() {
         n += 1;
         dir = root.join(format!("{nanos:020}-{n}"));
     }
+    dir
+}
+
+pub(crate) fn adopt_replaced_backup(
+    addons: &Path,
+    key_mod_id: &str,
+    previous_sidecar: &Sidecar,
+    retired_dir: &Path,
+    retired_files: &[String],
+) -> Result<PathBuf, ResetError> {
+    if retired_files.is_empty() {
+        return Ok(retired_dir.to_path_buf());
+    }
+    let root = addons.join(RESET_DIR).join(safe(key_mod_id));
+    fs::create_dir_all(&root).map_err(io(&root))?;
+    let dir = unique_stamp_dir(&root);
+    if fs::rename(retired_dir, &dir).is_err() {
+        fs::create_dir_all(&dir).map_err(io(&dir))?;
+        for name in retired_files {
+            let from = retired_dir.join(name);
+            let to = dir.join(name);
+            fs::rename(&from, &to).map_err(io(&from))?;
+        }
+        let _ = fs::remove_dir(retired_dir);
+    }
+    let mut sorted_files = retired_files.to_vec();
+    sorted_files.sort();
+    let backup = Backup {
+        dir: dir.clone(),
+        sidecar: previous_sidecar.clone(),
+        files: sorted_files,
+    };
+    let manifest =
+        serde_json::to_string_pretty(&backup).map_err(|e| io(&dir)(std::io::Error::other(e)))?;
+    crate::fs_util::write_atomic(&dir.join(MANIFEST), manifest.as_bytes()).map_err(io(&dir))?;
+    Ok(dir)
+}
+
+fn write_backup(addons: &Path, sidecar: &Sidecar, files: &[PathBuf]) -> Result<Backup, ResetError> {
+    let root = addons.join(RESET_DIR).join(safe(&sidecar.mod_id));
+    let dir = unique_stamp_dir(&root);
     fs::create_dir_all(&dir).map_err(io(&dir))?;
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     for file in files {

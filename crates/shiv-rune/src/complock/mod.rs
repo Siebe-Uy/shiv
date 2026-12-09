@@ -7,6 +7,7 @@ mod fov_receipt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+pub(crate) use cards::builder_confirm_dialog;
 use damage_anim::DamageAnimPlayer;
 use rune::tok::TextStyle;
 use rune::{El, ScrollSpec, col, row};
@@ -47,6 +48,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) refresh_pack: fn(&mut S),
     pub(crate) open_settings: fn(&mut S),
     pub(crate) open_builder: fn(&mut S, BuilderKind),
+    pub(crate) restore_builder: fn(&mut S, String, String),
 }
 
 impl<S: 'static> Clone for Hooks<S> {
@@ -489,17 +491,14 @@ pub(crate) fn resolve_manifest(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_feed<S: 'static>(
+fn build_feed_banners<S: 'static>(
     state: &CompLockState,
     perf: &PerfState,
-    game_running: bool,
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
     perf_hooks: performance::Hooks<S>,
 ) -> El {
-    let lens = hooks.write;
-    let pack = &state.pack;
     let mut feed = col().w_full().gap(16.0);
     if state.pack.too_old() || state.pack_store.needs_update(&state.pack) {
         let open_settings = hooks.open_settings;
@@ -541,6 +540,21 @@ fn build_feed<S: 'static>(
             kit,
         ));
     }
+    feed
+}
+
+fn build_feed<S: 'static>(
+    state: &CompLockState,
+    perf: &PerfState,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+    perf_hooks: performance::Hooks<S>,
+) -> El {
+    let lens = hooks.write;
+    let pack = &state.pack;
+    let mut feed = build_feed_banners(state, perf, p, kit, hooks, perf_hooks);
     if state.section.shows_base() {
         if let Some(gi) = pack.gameinfo_card() {
             feed = feed.child(cards::gameinfo_card(
@@ -592,7 +606,13 @@ fn build_feed<S: 'static>(
             ));
         }
     }
-    feed.child(cards::web_configurators_card::<S>(perf, p, kit, hooks))
+    feed.child(cards::web_configurators_card::<S>(
+        perf,
+        game_running,
+        p,
+        kit,
+        hooks,
+    ))
 }
 
 /// Renders the CompLock Pack Studio screen with real pack deployment and pending `gameinfo.gi` staging.

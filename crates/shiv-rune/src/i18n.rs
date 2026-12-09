@@ -3305,3 +3305,51 @@ pub(crate) fn profiles_detect_import_bundle() -> &'static str {
 pub(crate) fn profiles_detect_load_profile(name: &str) -> String {
     fmt(k!("profiles.detect.load_profile"), &[("name", &name)])
 }
+
+pub(crate) fn complock_builder_confirm_kicker() -> &'static str {
+    tr(k!("complock.builder_confirm_kicker"))
+}
+
+pub(crate) fn complock_builder_confirm_replace_title(kind: &str) -> String {
+    fmt(
+        k!("complock.builder_confirm_replace_title"),
+        &[("kind", &kind)],
+    )
+}
+
+pub(crate) fn complock_builder_confirm_install_title(kind: &str) -> String {
+    fmt(
+        k!("complock.builder_confirm_install_title"),
+        &[("kind", &kind)],
+    )
+}
+
+pub(crate) fn complock_builder_confirm_replace_body(name: &str, pak: &str, size: &str) -> String {
+    fmt(
+        k!("complock.builder_confirm_replace_body"),
+        &[("name", &name), ("pak", &pak), ("size", &size)],
+    )
+}
+
+pub(crate) fn complock_builder_confirm_install_body(kind: &str, size: &str) -> String {
+    fmt(
+        k!("complock.builder_confirm_install_body"),
+        &[("kind", &kind), ("size", &size)],
+    )
+}
+
+pub(crate) fn complock_builder_confirm_replace_btn() -> &'static str {
+    tr(k!("complock.builder_confirm_replace_btn"))
+}
+
+pub(crate) fn complock_builder_confirm_install_btn() -> &'static str {
+    tr(k!("complock.builder_confirm_install_btn"))
+}
+
+pub(crate) fn complock_builder_kind_hitsound() -> &'static str {
+    tr(k!("complock.builder_kind_hitsound"))
+}
+
+pub(crate) fn complock_builder_kind_hpbars() -> &'static str {
+    tr(k!("complock.builder_kind_hpbars"))
+}

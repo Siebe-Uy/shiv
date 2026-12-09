@@ -871,5 +871,14 @@
   "browse.cat.killstreak_music": "Killstreak-Musik",
   "browse.cat.misc": "Sonstiges",
   "browse.cat_count.one": "{{count}} Kategorie",
-  "browse.cat_count.other": "{{count}} Kategorien"
+  "browse.cat_count.other": "{{count}} Kategorien",
+  "complock.builder_confirm_kicker": "COMPLOCK WEB-BUILDER",
+  "complock.builder_confirm_replace_title": "Vorhandenes {{kind}} überschreiben?",
+  "complock.builder_confirm_install_title": "{{kind}} aus Web-Builder installieren?",
+  "complock.builder_confirm_replace_body": "Dein Browser hat ein neues Paket ({{size}}) gesendet, das zu „{{name}}“ ({{pak}}) passt. Beim Übernehmen wird diese Pak-Datei ersetzt und ein Backup für „Vorherige wiederherstellen“ gesichert.",
+  "complock.builder_confirm_install_body": "Dein Browser hat ein neues {{kind}}-Paket ({{size}}) gesendet. Bestätige die Installation in Deadlocks Addons-Ordner.",
+  "complock.builder_confirm_replace_btn": "Pak überschreiben",
+  "complock.builder_confirm_install_btn": "Pak installieren",
+  "complock.builder_kind_hitsound": "Trefferton",
+  "complock.builder_kind_hpbars": "Lebensleisten"
 }

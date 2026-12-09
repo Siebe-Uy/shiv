@@ -871,5 +871,14 @@
   "browse.cat.killstreak_music": "Killstreak Music",
   "browse.cat.misc": "Other/Misc",
   "browse.cat_count.one": "{{count}} category",
-  "browse.cat_count.other": "{{count}} categories"
+  "browse.cat_count.other": "{{count}} categories",
+  "complock.builder_confirm_kicker": "COMPLOCK WEB BUILDER",
+  "complock.builder_confirm_replace_title": "Overwrite existing {{kind}}?",
+  "complock.builder_confirm_install_title": "Install {{kind}} from Web Builder?",
+  "complock.builder_confirm_replace_body": "Your browser sent a new build ({{size}}) matching \"{{name}}\" ({{pak}}). Installing it replaces that pak in addons and keeps a backup under Restore previous.",
+  "complock.builder_confirm_install_body": "Your browser sent a new {{kind}} build ({{size}}). Review and confirm to install it into Deadlock's addons folder.",
+  "complock.builder_confirm_replace_btn": "Overwrite pak",
+  "complock.builder_confirm_install_btn": "Install pak",
+  "complock.builder_kind_hitsound": "Hitsound",
+  "complock.builder_kind_hpbars": "HP Bars"
 }

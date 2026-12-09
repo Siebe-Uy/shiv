@@ -21,6 +21,7 @@ use shiv_core::install::{
     InstallError, InstallGuard, ModMeta, SlotChoice, install_files_in_slots, uninstall_with,
 };
 use shiv_core::perf::{self, Catalog, CatalogCache, ConfigEntry};
+use shiv_core::reset;
 use shiv_core::sidecar;
 
 use super::{API_BASE, Hooks, InstalledPackInfo, PackTransfer, is_complock_or_builder_mod};
@@ -28,15 +29,21 @@ use crate::activity::RetryTarget;
 use crate::i18n;
 use crate::ui_kit::Tone;
 
-type DiskOnlyPayload = (
-    BTreeMap<String, InstalledPackInfo>,
-    Option<BuilderPak>,
-    bool,
-    bool,
-    bool,
-    bool,
-    Vec<ConfigEntry>,
-);
+struct AddonScan {
+    installed: BTreeMap<String, InstalledPackInfo>,
+    hp_builder: Option<BuilderPak>,
+    hp_restore_id: Option<String>,
+    hitsound_on: bool,
+    hitsound_restore_id: Option<String>,
+}
+
+struct DiskScan {
+    addons: AddonScan,
+    complock_disk: bool,
+    complock_gameinfo_outdated: bool,
+    has_backup: bool,
+    current: Vec<ConfigEntry>,
+}
 
 fn find_matching_pak<'a>(
     vpk_path: &Path,
@@ -63,20 +70,49 @@ fn find_matching_pak<'a>(
     None
 }
 
+fn record_builder_paks(addons: &Path, m: &sidecar::InstalledMod, out: &mut AddonScan) {
+    if !m.is_enabled() {
+        return;
+    }
+    for vpk in &m.vpks {
+        if !vpk.enabled {
+            continue;
+        }
+        if let Some(kind) = complock::detect_builder_pak(&vpk.file, m.sidecar.as_ref()) {
+            let restore_id = m
+                .sidecar
+                .as_ref()
+                .filter(|sc| reset::latest_backup(addons, &sc.mod_id).is_some())
+                .map(|sc| sc.mod_id.clone());
+            match kind {
+                BuilderPak::HpBars { .. } => {
+                    out.hp_builder = Some(kind);
+                    if out.hp_restore_id.is_none() {
+                        out.hp_restore_id = restore_id;
+                    }
+                }
+                BuilderPak::Hitsound => {
+                    out.hitsound_on = true;
+                    if out.hitsound_restore_id.is_none() {
+                        out.hitsound_restore_id = restore_id;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Worker body: scans `addons` against `pack` parts using `(size, crc32)` and builder signatures.
-fn scan_addons_against_pack(
-    addons: &Path,
-    pack: &PackLoad,
-) -> (
-    BTreeMap<String, InstalledPackInfo>,
-    Option<BuilderPak>,
-    bool,
-) {
+fn scan_addons_against_pack(addons: &Path, pack: &PackLoad) -> AddonScan {
     let grouped = sidecar::group(addons);
     let all_paks = pack.all_mod_paks();
-    let mut installed = BTreeMap::new();
-    let mut hp_builder = None;
-    let mut hitsound_on = false;
+    let mut out = AddonScan {
+        installed: BTreeMap::new(),
+        hp_builder: None,
+        hp_restore_id: None,
+        hitsound_on: false,
+        hitsound_restore_id: None,
+    };
 
     for m in &grouped {
         if let Some(ref sc) = m.sidecar
@@ -104,7 +140,7 @@ fn scan_addons_against_pack(
             if version.is_none() && untouched.is_none() {
                 version.clone_from(&sc.version);
             }
-            installed.insert(
+            out.installed.insert(
                 sc.mod_id.clone(),
                 InstalledPackInfo {
                     version,
@@ -118,7 +154,7 @@ fn scan_addons_against_pack(
         {
             for vpk in &m.vpks {
                 if let Some((mod_id, pak)) = find_matching_pak(&vpk.file, &all_paks, None) {
-                    installed.entry(mod_id).or_insert(InstalledPackInfo {
+                    out.installed.entry(mod_id).or_insert(InstalledPackInfo {
                         version: Some(revision(pak)),
                         enabled: m.is_enabled(),
                     });
@@ -128,7 +164,7 @@ fn scan_addons_against_pack(
                         .iter()
                         .find(|(_, pak)| pak.title.eq_ignore_ascii_case(&ident.title))
                 {
-                    installed
+                    out.installed
                         .entry(mod_id.clone())
                         .or_insert(InstalledPackInfo {
                             version: None,
@@ -137,57 +173,47 @@ fn scan_addons_against_pack(
                 }
             }
         }
-        if m.is_enabled() {
-            for vpk in &m.vpks {
-                if !vpk.enabled {
-                    continue;
-                }
-                if let Some(kind) = complock::detect_builder_pak(&vpk.file, m.sidecar.as_ref()) {
-                    match kind {
-                        BuilderPak::HpBars { .. } => hp_builder = Some(kind),
-                        BuilderPak::Hitsound => hitsound_on = true,
-                    }
-                }
-            }
-        }
+        record_builder_paks(addons, m, &mut out);
     }
 
-    (installed, hp_builder, hitsound_on)
+    out
 }
 
 /// Worker body: scans installed CompLock packs and current `gameinfo.gi` ConVars.
-fn scan_disk_blocking(pack: &PackLoad) -> DiskOnlyPayload {
+fn scan_disk_blocking(pack: &PackLoad) -> DiskScan {
     let paths = locate_game().ok();
-    let mut installed = BTreeMap::new();
-    let mut hp_builder = None;
-    let mut hitsound_on = false;
+    let mut addons_scan = AddonScan {
+        installed: BTreeMap::new(),
+        hp_builder: None,
+        hp_restore_id: None,
+        hitsound_on: false,
+        hitsound_restore_id: None,
+    };
     let mut current = Vec::new();
     let mut complock_disk = false;
     let mut complock_gameinfo_outdated = false;
     let mut has_backup = false;
 
     if let Some(ref p) = paths {
-        (installed, hp_builder, hitsound_on) = scan_addons_against_pack(&p.addons, pack);
+        addons_scan = scan_addons_against_pack(&p.addons, pack);
         has_backup = perf::original_backup_path(p).exists()
             || p.gameinfo.with_file_name("gameinfo.gi.bak").exists();
         if let Ok(cur) = perf::read_current(p) {
             current = cur;
-            complock_disk = !current.is_empty() && !installed.is_empty();
+            complock_disk = !current.is_empty() && !addons_scan.installed.is_empty();
             complock_gameinfo_outdated = complock_disk
                 && !pack.entries_slice().is_empty()
                 && !complock::gameinfo_matches_pack(&current, pack);
         }
     }
 
-    (
-        installed,
-        hp_builder,
-        hitsound_on,
+    DiskScan {
+        addons: addons_scan,
         complock_disk,
         complock_gameinfo_outdated,
         has_backup,
         current,
-    )
+    }
 }
 
 pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hooks: Hooks<S>) {
@@ -268,23 +294,16 @@ pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hook
     );
 }
 
-fn apply_disk_payload(p: &mut super::PerfState, payload: DiskOnlyPayload) {
-    let (
-        installed,
-        hp_builder,
-        hitsound_on,
-        complock_disk,
-        complock_gameinfo_outdated,
-        has_backup,
-        current,
-    ) = payload;
-    p.installed_packs = installed;
-    p.builder_hpbars = hp_builder;
-    p.builder_hitsound = hitsound_on;
-    p.complock_active_on_disk = complock_disk;
-    p.complock_gameinfo_outdated = complock_gameinfo_outdated;
-    p.has_gameinfo_backup = has_backup;
-    p.set_current_entries(current);
+fn apply_disk_payload(p: &mut super::PerfState, payload: DiskScan) {
+    p.installed_packs = payload.addons.installed;
+    p.builder_hpbars = payload.addons.hp_builder;
+    p.builder_hpbars_restore_id = payload.addons.hp_restore_id;
+    p.builder_hitsound = payload.addons.hitsound_on;
+    p.builder_hitsound_restore_id = payload.addons.hitsound_restore_id;
+    p.complock_active_on_disk = payload.complock_disk;
+    p.complock_gameinfo_outdated = payload.complock_gameinfo_outdated;
+    p.has_gameinfo_backup = payload.has_backup;
+    p.set_current_entries(payload.current);
 }
 
 fn apply_catalog_to_state(p: &mut super::PerfState, cat: Catalog) {
@@ -878,7 +897,7 @@ mod tests {
         fs::write(&vpk_path, payload).unwrap_or_else(|_| unreachable!());
 
         // 1. Unmanaged VPK matching (size, crc32) maps cleanly with its revision.
-        let (found, _, _) = scan_addons_against_pack(dir.path(), &pack);
+        let found = scan_addons_against_pack(dir.path(), &pack).installed;
         let info = found.get("complock-opta").unwrap_or_else(|| unreachable!());
         assert_eq!(info.version.as_deref(), Some(expected_rev.as_str()));
         assert!(info.enabled);
@@ -904,7 +923,7 @@ mod tests {
         };
         let _ = sidecar::write(dir.path(), &sc);
         fs::write(&vpk_path, b"stale-other-bytes").unwrap_or_else(|_| unreachable!());
-        let (modified, _, _) = scan_addons_against_pack(dir.path(), &pack);
+        let modified = scan_addons_against_pack(dir.path(), &pack).installed;
         assert_eq!(
             modified
                 .get("complock-opta")
@@ -914,7 +933,7 @@ mod tests {
 
         // 3. Restoring matching bytes heals the version check via CRC32 even if stamp differs.
         fs::write(&vpk_path, payload).unwrap_or_else(|_| unreachable!());
-        let (healed, _, _) = scan_addons_against_pack(dir.path(), &pack);
+        let healed = scan_addons_against_pack(dir.path(), &pack).installed;
         assert_eq!(
             healed
                 .get("complock-opta")

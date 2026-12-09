@@ -395,7 +395,9 @@ impl<S: 'static> Clone for Hooks<S> {
 impl<S: 'static> Copy for Hooks<S> {}
 
 pub(crate) use view::{overlay_view, view};
-pub(crate) use worker::{enqueue_dropped_files, pump_batch_queue, reload};
+pub(crate) use worker::{
+    enqueue_dropped_files, open_restore_modal_for_id, pump_batch_queue, reload,
+};
 
 fn format_display_blurb(
     m: &InstalledMod,

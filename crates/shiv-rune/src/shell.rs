@@ -150,6 +150,16 @@ const fn sources_hooks() -> settings::SourcesHooks<State> {
 }
 
 fn active_overlay(s: &State, p: &Palette, kit: &Kit) -> Option<El> {
+    if let Some(modal) = &s.pending_builder_upload {
+        return Some(complock::builder_confirm_dialog(
+            modal,
+            s.launch.running,
+            p,
+            kit,
+            State::confirm_builder_upload,
+            State::cancel_builder_upload,
+        ));
+    }
     if let Some(ov) =
         installed::overlay_view(&s.installed, s.launch.running, p, kit, installed_hooks())
     {
