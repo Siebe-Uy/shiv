@@ -423,12 +423,7 @@ fn clean_description(description: Option<&str>) -> Result<Option<String>, Profil
     Ok(Some(normalized))
 }
 
-/// Inspect a profile's mods in Source 2 load order along with enabled count and disk usage.
-///
-/// # Errors
-///
-/// Returns [`ProfileError::Unknown`] if `id` is not a valid existing profile directory.
-pub fn inspect_profile(paths: &GamePaths, id: &str) -> Result<ProfileSummary, ProfileError> {
+fn collect_profile_dirs(paths: &GamePaths, id: &str) -> Result<Vec<PathBuf>, ProfileError> {
     let dir = if is_set_up(paths) {
         safe_folder(paths, id)
             .filter(|d| d.is_dir())
@@ -439,7 +434,30 @@ pub fn inspect_profile(paths: &GamePaths, id: &str) -> Result<ProfileSummary, Pr
         return Err(ProfileError::Unknown);
     };
 
-    let grouped = crate::sidecar::group(&dir);
+    let mut dirs = vec![dir.clone()];
+    if is_set_up(paths) {
+        let shards_root = dir.join(".shards");
+        for shard in 2..=crate::addons::MAX_SHARDS {
+            if let Some(name) = crate::addons::shard_name(shard) {
+                let candidate = shards_root.join(name);
+                if candidate.is_dir() {
+                    dirs.push(candidate);
+                }
+            }
+        }
+    }
+    Ok(dirs)
+}
+
+/// Inspect a profile's mods in Source 2 load order along with enabled count and disk usage.
+///
+/// # Errors
+///
+/// Returns [`ProfileError::Unknown`] if `id` is not a valid existing profile directory.
+pub fn inspect_profile(paths: &GamePaths, id: &str) -> Result<ProfileSummary, ProfileError> {
+    let dirs = collect_profile_dirs(paths, id)?;
+    let grouped: Vec<crate::sidecar::InstalledMod> =
+        dirs.iter().flat_map(|d| crate::sidecar::group(d)).collect();
     let mut mods = Vec::with_capacity(grouped.len());
     let mut enabled_mods = 0usize;
     let mut total_bytes = 0u64;
@@ -877,13 +895,75 @@ pub fn switch(paths: &GamePaths, id: &str) -> Result<(), ProfileError> {
     }
     safe_folder(paths, id).ok_or(ProfileError::Unknown)?;
     let _guard = crate::install::InstallGuard::acquire(&paths.addons)?;
+    adopt_real_shards(paths, &profiles.active)?;
     point_addons(paths, id)?;
+    sync_profile_shard_links(paths, id);
     let mut index = read_index(paths);
     if let Some(p) = index.profiles.iter_mut().find(|p| p.id == id) {
         p.last_used = Some(crate::timestamp::rfc3339_utc_now());
         let _ = write_index(paths, &index);
     }
     Ok(())
+}
+
+fn shard_storage_dir(paths: &GamePaths, id: &str, shard: u32) -> Option<PathBuf> {
+    let name = crate::addons::shard_name(shard)?;
+    Some(folder(paths, id).join(".shards").join(name))
+}
+
+fn adopt_real_shards(paths: &GamePaths, active_id: &str) -> io::Result<()> {
+    for shard in 2..=crate::addons::MAX_SHARDS {
+        let Some(live) = crate::addons::shard_dir(&paths.addons, shard) else {
+            continue;
+        };
+        let Ok(meta) = fs::symlink_metadata(&live) else {
+            continue;
+        };
+        if meta.is_dir()
+            && !crate::fs_util::is_dir_link(&meta)
+            && let Some(dest) = shard_storage_dir(paths, active_id, shard)
+            && !dest.exists()
+        {
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::rename(&live, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+fn sync_profile_shard_links(paths: &GamePaths, id: &str) {
+    for shard in 2..=crate::addons::MAX_SHARDS {
+        let Some(live) = crate::addons::shard_dir(&paths.addons, shard) else {
+            continue;
+        };
+        let Some(stored) = shard_storage_dir(paths, id, shard) else {
+            continue;
+        };
+        if let Ok(meta) = fs::symlink_metadata(&live)
+            && crate::fs_util::is_dir_link(&meta)
+        {
+            #[cfg(windows)]
+            let _ = crate::fs_util::remove_dir_link(&live);
+            #[cfg(not(windows))]
+            let _ = fs::remove_file(&live);
+        }
+        if stored.is_dir() && !live.exists() {
+            #[cfg(unix)]
+            {
+                let rel = Path::new(DIR)
+                    .join(id)
+                    .join(".shards")
+                    .join(crate::addons::shard_name(shard).unwrap_or_default());
+                let _ = link(&rel, &live);
+            }
+            #[cfg(windows)]
+            {
+                let _ = link(&stored, &live);
+            }
+        }
+    }
 }
 
 #[cfg(all(test, any(unix, windows)))]

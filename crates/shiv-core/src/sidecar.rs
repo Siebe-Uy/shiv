@@ -589,6 +589,21 @@ pub fn group(addons: &Path) -> Vec<InstalledMod> {
     out
 }
 
+/// Group all installed mods across `addons` and any overflow shards (`addons2`..=`addons10`)
+/// in Source 2 load order (shard 1 first, then shard 2..=10).
+#[must_use]
+pub fn group_all_shards(addons: &Path) -> Vec<InstalledMod> {
+    let shards = addons::existing_shards(addons);
+    if shards.len() == 1 {
+        return group(addons);
+    }
+    let mut out = Vec::new();
+    for (_shard, dir) in shards {
+        out.extend(group(&dir));
+    }
+    out
+}
+
 /// Where [`move_mod`] puts a mod in the load order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Move {

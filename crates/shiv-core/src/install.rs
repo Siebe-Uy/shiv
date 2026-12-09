@@ -1174,9 +1174,25 @@ fn place_and_record_with_mode(
     if staged.is_empty() {
         return Err(InstallError::NoVpk);
     }
-    let numbers = allocate_paks(addons_dir, staged.len())?;
+    let (target_dir, numbers) = match allocate_paks(addons_dir, staged.len()) {
+        Ok(numbers) => (addons_dir.to_path_buf(), numbers),
+        Err(InstallError::AddonsFull) => {
+            let (shard, dir, numbers) =
+                crate::pak_slot::allocate_shard_slots(addons_dir, staged.len()).map_err(|err| {
+                    match err {
+                        AddonsError::Full { .. } => InstallError::AddonsFull,
+                        other => InstallError::from(other),
+                    }
+                })?;
+            if shard > 1 {
+                fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+            }
+            (dir, numbers)
+        }
+        Err(err) => return Err(err),
+    };
     place_numbered_with_spec(
-        addons_dir,
+        &target_dir,
         staged,
         &numbers,
         RecordSpec {
@@ -1348,7 +1364,7 @@ fn ensure_addons_mounted(addons: &Path) {
     let Some(paths) = game_paths_of_addons(addons) else {
         return;
     };
-    let _ = crate::mount::fix_addons_mount(&paths);
+    let _ = crate::mount::sync_shard_mounts(&paths);
 }
 
 fn game_paths_of_addons(addons: &Path) -> Option<GamePaths> {
@@ -1363,7 +1379,8 @@ fn game_paths_of_addons(addons: &Path) -> Option<GamePaths> {
     {
         return None;
     }
-    Some(GamePaths::from_root(game.parent()?.to_path_buf()))
+    let root = game.parent()?.to_path_buf();
+    Some(GamePaths::from_root(root))
 }
 
 fn replaced_files_kept(addons_dir: &Path, old: &Sidecar, kept: &[String]) -> bool {

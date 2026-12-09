@@ -15,11 +15,18 @@ use std::path::{Path, PathBuf};
 use crate::game::GamePaths;
 
 /// Whether one `gameinfo.gi` line mounts mods: the `Game` keyword, blanks,
-/// then `citadel/addons` or `citadel/shiv_repair`, optionally with a
-/// trailing slash or `//` comment. The shape is fixed by the format's own
-/// grammar — pinned by the tests below.
+/// then `citadel/addons`, `citadel/addons2`..=`citadel/addons10`, or
+/// `citadel/shiv_repair`, optionally with a trailing slash or `//` comment.
 fn is_mod_mount(line: &str) -> bool {
-    matches!(mount_path_of(line), Some("addons" | "shiv_repair"))
+    let Some(rest) = mount_path_of(line) else {
+        return false;
+    };
+    if matches!(rest, "addons" | "shiv_repair") {
+        return true;
+    }
+    rest.strip_prefix("addons")
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|n| (2..=crate::addons::MAX_SHARDS).contains(&n))
 }
 
 /// The search path a `gameinfo.gi` line mounts: the segment after the

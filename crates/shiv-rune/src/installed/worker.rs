@@ -52,7 +52,7 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
         "shiv-rune-installed-load",
         move || -> Result<(Vec<InstalledMod>, Vec<RowItem>, bool, ConflictReport), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
-            let grouped = sidecar::group(&paths.addons);
+            let grouped = sidecar::group_all_shards(&paths.addons);
             let reg_sources = Registry::load(&paths).map_or_default(|r| r.sources().to_vec());
             let stale = overlay_state(&paths) == OverlayState::Stale;
             let conflicts = vpk_inspect::scan_conflicts(&paths.addons);

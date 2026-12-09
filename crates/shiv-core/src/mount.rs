@@ -8,14 +8,16 @@
 //! (the addons folder) as its `MOD` and write path, can no longer find
 //! `cfg/user_keys_default.vcfg`, and aborts at launch. Nothing else changes.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 
 use kv_parser::{ParseOptions, SourceDocument, SourceKind, line_start};
 
+use crate::addons;
 use crate::game::GamePaths;
-use crate::health::{ADDONS_SEARCH_PATH, client_symbol, mounts_addons_in};
+use crate::health::{client_symbol, mounted_shards_in};
 use crate::vanilla;
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -29,6 +31,18 @@ fn invalid(message: impl Into<String>) -> io::Error {
 /// [`io::ErrorKind::InvalidData`] when the file cannot be parsed or has no
 /// active `Game citadel` entry to anchor the line on.
 pub fn with_addons_mount(text: &str) -> io::Result<Option<String>> {
+    with_shard_mounts(text, &[1])
+}
+
+/// `text` with every requested addons shard (`1` -> `citadel/addons`,
+/// `2..=10` -> `citadel/addons2..=10`) mounted in ascending order before
+/// `Game citadel`, or `None` when all requested shards are already mounted.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::InvalidData`] when the file cannot be parsed or has no
+/// active `Game citadel` entry to anchor missing mounts on.
+pub fn with_shard_mounts(text: &str, shards: &[u32]) -> io::Result<Option<String>> {
     let parse_error =
         |e: kv_parser::KvError| invalid(format!("gameinfo.gi could not be parsed: {e}"));
     // Source 2 reads backslashes literally in gameinfo.gi.
@@ -40,9 +54,16 @@ pub fn with_addons_mount(text: &str) -> io::Result<Option<String>> {
         },
     )
     .map_err(parse_error)?;
-    if mounts_addons_in(&doc).map_err(parse_error)? {
+    let mounted = mounted_shards_in(&doc).map_err(parse_error)?;
+    let missing: BTreeSet<u32> = shards
+        .iter()
+        .copied()
+        .filter(|s| (1..=addons::MAX_SHARDS).contains(s) && !mounted.contains(s))
+        .collect();
+    if missing.is_empty() {
         return Ok(None);
     }
+
     let mut anchor = None;
     for site in &doc.sites {
         let [root, fs_key, sp, role] = site.path.as_slice() else {
@@ -69,17 +90,25 @@ pub fn with_addons_mount(text: &str) -> io::Result<Option<String>> {
             "gameinfo.gi has no active `Game citadel` search path to place the addons mount before",
         ));
     };
+
+    let mut entries: Vec<(&'static str, String)> = Vec::new();
+    for shard in missing {
+        if let Some(search_path) = addons::shard_search_path(shard) {
+            entries.push(("Game", search_path));
+            if shard == 1 {
+                entries.push(("Mod", "citadel".to_owned()));
+                entries.push(("Write", "citadel".to_owned()));
+            }
+        }
+    }
+
     let start = line_start(text, key_start);
     let indent = &text[start..key_start];
-    let mut out = String::with_capacity(text.len() + 48);
+    let mut out = String::with_capacity(text.len() + 48 * entries.len());
     if indent.chars().all(char::is_whitespace) {
         let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
         out.push_str(&text[..start]);
-        for (key, path) in [
-            ("Game", ADDONS_SEARCH_PATH),
-            ("Mod", "citadel"),
-            ("Write", "citadel"),
-        ] {
+        for (key, path) in &entries {
             out.push_str(indent);
             let _ = write!(out, "{key:<20}{path}");
             out.push_str(newline);
@@ -87,9 +116,12 @@ pub fn with_addons_mount(text: &str) -> io::Result<Option<String>> {
         out.push_str(&text[start..]);
     } else {
         out.push_str(&text[..key_start]);
-        out.push_str("Game ");
-        out.push_str(ADDONS_SEARCH_PATH);
-        out.push_str(" Mod citadel Write citadel ");
+        for (key, path) in &entries {
+            out.push_str(key);
+            out.push(' ');
+            out.push_str(path);
+            out.push(' ');
+        }
         out.push_str(&text[key_start..]);
     }
     Ok(Some(out))
@@ -104,6 +136,24 @@ pub fn with_addons_mount(text: &str) -> io::Result<Option<String>> {
 /// (which leaves the mount out on purpose) or the file cannot be parsed;
 /// [`io::Error`] when reading or rewriting `gameinfo.gi` fails.
 pub fn fix_addons_mount(paths: &GamePaths) -> io::Result<bool> {
+    sync_mounts_for(paths, &[1])
+}
+
+/// Mount `citadel/addons` plus every existing overflow shard (`addons2..=10`)
+/// in `gameinfo.gi`. `Ok(false)` when all existing shards are already mounted.
+///
+/// # Errors
+///
+/// As [`fix_addons_mount`].
+pub fn sync_shard_mounts(paths: &GamePaths) -> io::Result<bool> {
+    let shards: Vec<u32> = addons::existing_shards(&paths.addons)
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect();
+    sync_mounts_for(paths, &shards)
+}
+
+fn sync_mounts_for(paths: &GamePaths, shards: &[u32]) -> io::Result<bool> {
     let _guard = crate::perf::lock_gameinfo();
     if vanilla::is_active(paths) {
         return Err(invalid(
@@ -114,7 +164,7 @@ pub fn fix_addons_mount(paths: &GamePaths) -> io::Result<bool> {
     // symlink so the link itself is not replaced by a regular file.
     let path = crate::fs_util::resolve_file(&paths.gameinfo)?;
     let text = fs::read_to_string(&path)?;
-    let Some(fixed) = with_addons_mount(&text)? else {
+    let Some(fixed) = with_shard_mounts(&text, shards)? else {
         return Ok(false);
     };
     if let Some(error) = crate::perf::edit_error(&path) {

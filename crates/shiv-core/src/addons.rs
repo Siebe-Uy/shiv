@@ -7,6 +7,50 @@ use std::{fs, io};
 pub(crate) const DISABLED_EXT: &str = ".disabled";
 /// The engine loads at most 99 paks per search path.
 pub const PAK_CAPACITY: u32 = 99;
+/// Maximum number of addons shards (`addons`, `addons2` ..= `addons10`).
+pub const MAX_SHARDS: u32 = 10;
+
+/// Directory name for 1-based shard `shard` (`1 => "addons"`, `2..=10 => "addons2"..="addons10"`).
+#[must_use]
+pub fn shard_name(shard: u32) -> Option<String> {
+    match shard {
+        1 => Some("addons".to_owned()),
+        2..=MAX_SHARDS => Some(format!("addons{shard}")),
+        _ => None,
+    }
+}
+
+/// Search path string in `gameinfo.gi` for 1-based shard `shard`.
+#[must_use]
+pub fn shard_search_path(shard: u32) -> Option<String> {
+    shard_name(shard).map(|name| format!("citadel/{name}"))
+}
+
+/// Filesystem directory for 1-based shard `shard` alongside `addons`.
+#[must_use]
+pub fn shard_dir(addons: &Path, shard: u32) -> Option<PathBuf> {
+    let name = shard_name(shard)?;
+    if shard == 1 {
+        Some(addons.to_path_buf())
+    } else {
+        Some(addons.with_file_name(name))
+    }
+}
+
+/// All existing addons shards in Source 2 load order: shard 1 (`addons`) is
+/// always included first, followed by any existing `addons2`..=`addons10` folders.
+#[must_use]
+pub fn existing_shards(addons: &Path) -> Vec<(u32, PathBuf)> {
+    let mut out = vec![(1, addons.to_path_buf())];
+    for shard in 2..=MAX_SHARDS {
+        if let Some(dir) = shard_dir(addons, shard)
+            && dir.is_dir()
+        {
+            out.push((shard, dir));
+        }
+    }
+    out
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AddonsError {

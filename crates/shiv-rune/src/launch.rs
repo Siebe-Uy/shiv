@@ -12,7 +12,7 @@ use shiv_app::runtime::{spawn_worker, wait_pid_exit};
 use shiv_core::game::{can_detect, running_at, running_pid_at};
 use shiv_core::health::{self, Finding, FindingKind};
 use shiv_core::launch::launch_cancellable;
-use shiv_core::mount::fix_addons_mount;
+use shiv_core::mount::sync_shard_mounts;
 use shiv_core::vanilla;
 use shiv_repair::{OverlayState, RepairStatus, apply_with, game_build, overlay_state, scan};
 
@@ -292,7 +292,7 @@ pub(crate) fn fix_mount<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         "shiv-rune-fix-mount",
         || -> Result<bool, String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
-            fix_addons_mount(&paths).map_err(|e| e.to_string())
+            sync_shard_mounts(&paths).map_err(|e| e.to_string())
         },
         move |res| {
             handle.update(move |app, _| {

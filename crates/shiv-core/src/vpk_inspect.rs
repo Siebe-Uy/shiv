@@ -168,10 +168,15 @@ pub struct ConflictReport {
     pub pairs: Vec<ConflictPairSummary>,
 }
 
-/// Scan all enabled VPKs under `addons` for cross-mod file overlaps.
+/// Scan all enabled VPKs under `addons` (and any overflow shards `addons2..=addons10`)
+/// for cross-mod file overlaps.
 #[must_use]
 pub fn scan_conflicts(addons: &Path) -> ConflictReport {
-    scan_conflicts_in(&[addons.to_path_buf()])
+    let dirs: Vec<PathBuf> = addons::existing_shards(addons)
+        .into_iter()
+        .map(|(_, dir)| dir)
+        .collect();
+    scan_conflicts_in(&dirs)
 }
 
 struct EnabledVpkSource {

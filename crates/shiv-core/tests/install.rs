@@ -385,8 +385,12 @@ fn assert_only_the_lock(addons: &Path) {
 #[test]
 fn addons_full_leaves_addons_unchanged() {
     let e = env();
-    for n in 1..=99 {
-        fs::write(e.paths.addons.join(format!("pak{n:02}_dir.vpk")), b"x").unwrap();
+    for shard in 1..=shiv_core::addons::MAX_SHARDS {
+        let dir = shiv_core::addons::shard_dir(&e.paths.addons, shard).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        for n in 1..=99 {
+            fs::write(dir.join(format!("pak{n:02}_dir.vpk")), b"x").unwrap();
+        }
     }
     let a = zip_in(&e, &[("skin.vpk", b"x")]);
     let before = snapshot(&e.paths.addons);
