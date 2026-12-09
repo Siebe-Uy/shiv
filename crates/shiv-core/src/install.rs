@@ -53,6 +53,24 @@ impl InstallGuard {
         Ok(Self { file, guard })
     }
 
+    /// Acquire the in-process install mutex after verifying no external process
+    /// holds `<addons>/.shiv/lock`, without keeping an open file handle inside
+    /// `addons` (required before renaming `addons` itself on Windows NTFS).
+    ///
+    /// # Errors
+    ///
+    /// [`InstallError::AlreadyInstalling`] or [`InstallError::Io`].
+    pub(crate) fn probe_and_lock_in_process(
+        addons: &Path,
+    ) -> Result<std::sync::MutexGuard<'static, ()>, InstallError> {
+        let guard = INSTALL_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let probed = FileLock::acquire(addons)?;
+        drop(probed);
+        Ok(guard)
+    }
+
     /// Mint the proof those functions require. It dies with this guard.
     #[must_use]
     pub fn permit(&self) -> InstallPermit<'_> {
@@ -566,6 +584,20 @@ pub fn install_with_limits_cancel(
     )
 }
 
+fn find_existing_sidecar(
+    addons_dir: &Path,
+    mod_id: &str,
+) -> Result<Option<(PathBuf, Sidecar)>, InstallError> {
+    for (_shard, dir) in crate::addons::existing_shards(addons_dir) {
+        match sidecar::read(&dir, mod_id) {
+            Ok(Some(sc)) => return Ok(Some((dir, sc))),
+            Ok(None) | Err(SidecarError::Parse { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(None)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "internal worker helper carrying optional local source name"
@@ -591,11 +623,7 @@ fn install_with_limits_cancel_source(
     let format = detect_format(archive)?;
 
     // Validate mod id before writing; ignore a corrupt old sidecar so reinstall stays unblocked.
-    let old = match sidecar::read(addons_dir, &meta.mod_id) {
-        Ok(s) => s,
-        Err(SidecarError::Parse { .. }) => None,
-        Err(e) => return Err(e.into()),
-    };
+    let old = find_existing_sidecar(addons_dir, &meta.mod_id)?;
 
     let staging = Staging::create(addons_dir)?;
     extract(format, archive, staging.path(), limits, cancel)?;
@@ -676,11 +704,7 @@ pub fn install_archives_with_limits_cancel(
     clean_stale_staging(addons_dir);
 
     // Validate mod id before writing; ignore a corrupt old sidecar so reinstall stays unblocked.
-    let old = match sidecar::read(addons_dir, &meta.mod_id) {
-        Ok(s) => s,
-        Err(SidecarError::Parse { .. }) => None,
-        Err(e) => return Err(e.into()),
-    };
+    let old = find_existing_sidecar(addons_dir, &meta.mod_id)?;
 
     let staging = Staging::create(addons_dir)?;
     let mut budget = Budget {
@@ -834,11 +858,7 @@ fn install_files_to(
     }
     let addons_dir = paths.addons.as_path();
     clean_stale_staging(addons_dir);
-    let old = match sidecar::read(addons_dir, &meta.mod_id) {
-        Ok(s) => s,
-        Err(SidecarError::Parse { .. }) => None,
-        Err(e) => return Err(e.into()),
-    };
+    let old = find_existing_sidecar(addons_dir, &meta.mod_id)?;
 
     let staging = Staging::create(addons_dir)?;
     for file in files {
@@ -1118,7 +1138,7 @@ struct RecordSpec {
     meta: ModMeta,
     notes: Option<String>,
     source: Option<String>,
-    old: Option<Sidecar>,
+    old: Option<(PathBuf, Sidecar)>,
     mode: InstallMode,
 }
 
@@ -1130,7 +1150,7 @@ fn place_and_record(
     staged: &[StagedVpk],
     meta: ModMeta,
     source: Option<String>,
-    old: Option<Sidecar>,
+    old: Option<(PathBuf, Sidecar)>,
 ) -> Result<Sidecar, InstallError> {
     place_and_record_with_mode(
         addons_dir,
@@ -1149,7 +1169,7 @@ fn place_and_record_with_notes(
     meta: ModMeta,
     notes: Option<String>,
     source: Option<String>,
-    old: Option<Sidecar>,
+    old: Option<(PathBuf, Sidecar)>,
 ) -> Result<Sidecar, InstallError> {
     place_and_record_with_mode(
         addons_dir,
@@ -1168,15 +1188,37 @@ fn place_and_record_with_mode(
     meta: ModMeta,
     notes: Option<String>,
     source: Option<String>,
-    old: Option<Sidecar>,
+    old: Option<(PathBuf, Sidecar)>,
     mode: InstallMode,
 ) -> Result<Sidecar, InstallError> {
     if staged.is_empty() {
         return Err(InstallError::NoVpk);
     }
-    let numbers = allocate_paks(addons_dir, staged.len())?;
+    let (target_dir, numbers) = if mode == InstallMode::Append
+        && let Some((ref old_dir, _)) = old
+    {
+        (old_dir.clone(), allocate_paks(old_dir, staged.len())?)
+    } else {
+        match allocate_paks(addons_dir, staged.len()) {
+            Ok(numbers) => (addons_dir.to_path_buf(), numbers),
+            Err(InstallError::AddonsFull) => {
+                let (shard, dir, numbers) =
+                    crate::pak_slot::allocate_shard_slots(addons_dir, staged.len()).map_err(
+                        |err| match err {
+                            AddonsError::Full { .. } => InstallError::AddonsFull,
+                            other => InstallError::from(other),
+                        },
+                    )?;
+                if shard > 1 {
+                    fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+                }
+                (dir, numbers)
+            }
+            Err(err) => return Err(err),
+        }
+    };
     place_numbered_with_spec(
-        addons_dir,
+        &target_dir,
         staged,
         &numbers,
         RecordSpec {
@@ -1207,7 +1249,7 @@ fn place_numbered(
             meta,
             notes: None,
             source,
-            old,
+            old: old.map(|sc| (addons_dir.to_path_buf(), sc)),
             mode: InstallMode::Replace,
         },
     )
@@ -1267,21 +1309,29 @@ fn place_numbered_with_spec(
             return Err(e.into());
         }
     };
-    let new_sidecar =
-        build_placed_sidecar(meta, notes, source, old.as_ref(), mode, new_names, stamps);
+    let old_sc = old.as_ref().map(|(_, s)| s);
+    let new_sidecar = build_placed_sidecar(meta, notes, source, old_sc, mode, new_names, stamps);
     if let Err(e) = sidecar::write(addons_dir, &new_sidecar) {
         rollback(&moved);
         return Err(e.into());
     }
 
     if mode == InstallMode::Replace
-        && let Some(old) = old
-        && !replaced_files_kept(addons_dir, &old, &new_sidecar.vpks)
+        && let Some((old_dir, old)) = old
     {
-        for name in &old.vpks {
-            if !new_sidecar.vpks.contains(name) {
-                let _ = remove_pak_files(addons_dir, name);
+        if old_dir == addons_dir {
+            if !replaced_files_kept(addons_dir, &old, &new_sidecar.vpks) {
+                for name in &old.vpks {
+                    if !new_sidecar.vpks.contains(name) {
+                        let _ = remove_pak_files(addons_dir, name);
+                    }
+                }
             }
+        } else {
+            for name in &old.vpks {
+                let _ = remove_pak_files(&old_dir, name);
+            }
+            let _ = sidecar::remove(&old_dir, &new_sidecar.mod_id);
         }
     }
     ensure_addons_mounted(addons_dir);
@@ -1348,7 +1398,7 @@ fn ensure_addons_mounted(addons: &Path) {
     let Some(paths) = game_paths_of_addons(addons) else {
         return;
     };
-    let _ = crate::mount::fix_addons_mount(&paths);
+    let _ = crate::mount::sync_shard_mounts(&paths);
 }
 
 fn game_paths_of_addons(addons: &Path) -> Option<GamePaths> {
@@ -1363,7 +1413,8 @@ fn game_paths_of_addons(addons: &Path) -> Option<GamePaths> {
     {
         return None;
     }
-    Some(GamePaths::from_root(game.parent()?.to_path_buf()))
+    let root = game.parent()?.to_path_buf();
+    Some(GamePaths::from_root(root))
 }
 
 fn replaced_files_kept(addons_dir: &Path, old: &Sidecar, kept: &[String]) -> bool {

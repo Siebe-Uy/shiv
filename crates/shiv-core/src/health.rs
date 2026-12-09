@@ -6,7 +6,7 @@
 //! (`KeyValues` sites under `GameInfo/FileSystem/SearchPaths`, conditions resolved
 //! for the Windows game client) without its editing logic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -99,7 +99,9 @@ impl Finding {
 #[must_use]
 pub fn check(paths: &GamePaths) -> Vec<Finding> {
     let mut findings = Vec::new();
-    check_addons(&paths.addons, &mut findings);
+    for (_shard, dir) in addons::existing_shards(&paths.addons) {
+        check_addons(&dir, &mut findings);
+    }
     check_gameinfo(paths, &mut findings);
     findings
 }
@@ -383,13 +385,28 @@ fn check_gameinfo(paths: &GamePaths, findings: &mut Vec<Finding>) {
         ));
     }
     let text = String::from_utf8_lossy(&bytes);
-    match mounts_addons(&text) {
-        Ok(true) => {}
-        Ok(false) => findings.push(Finding::new(
-            FindingKind::MissingSearchPath,
-            gameinfo,
-            format!("SearchPaths has no active `Game {ADDONS_SEARCH_PATH}` entry"),
-        )),
+    match parse_gameinfo_doc(&text).and_then(|doc| mounted_shards_in(&doc)) {
+        Ok(mounted) => {
+            if !mounted.contains(&1) {
+                findings.push(Finding::new(
+                    FindingKind::MissingSearchPath,
+                    gameinfo,
+                    format!("SearchPaths has no active `Game {ADDONS_SEARCH_PATH}` entry"),
+                ));
+            }
+            for (shard, _) in addons::existing_shards(&paths.addons) {
+                if shard > 1
+                    && !mounted.contains(&shard)
+                    && let Some(search_path) = addons::shard_search_path(shard)
+                {
+                    findings.push(Finding::new(
+                        FindingKind::MissingSearchPath,
+                        gameinfo,
+                        format!("SearchPaths has no active `Game {search_path}` entry"),
+                    ));
+                }
+            }
+        }
         Err(e) => findings.push(Finding::new(
             FindingKind::MissingSearchPath,
             gameinfo,
@@ -427,9 +444,36 @@ fn gameinfo_state_detail(kind: FindingKind) -> &'static str {
     }
 }
 
-/// True when `doc` already holds a `Game` (or `Game+...`) `citadel/addons`
-/// search path that applies to the Windows client.
-pub(crate) fn mounts_addons_in(doc: &SourceDocument) -> Result<bool, kv_parser::KvError> {
+fn parse_gameinfo_doc(text: &str) -> Result<SourceDocument, kv_parser::KvError> {
+    // Source 2 reads backslashes literally in gameinfo.gi.
+    SourceDocument::parse(
+        text,
+        ParseOptions {
+            allow_escape_sequences: false,
+            ..ParseOptions::default()
+        },
+    )
+}
+
+fn shard_of_search_path(value: &str) -> Option<u32> {
+    let trimmed = value.trim_end_matches('/');
+    if trimmed.eq_ignore_ascii_case(ADDONS_SEARCH_PATH) {
+        return Some(1);
+    }
+    let (root, rest) = trimmed.split_once('/')?;
+    if !root.eq_ignore_ascii_case("citadel") {
+        return None;
+    }
+    rest.strip_prefix("addons")
+        .or_else(|| rest.strip_prefix("ADDONS"))
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| (2..=addons::MAX_SHARDS).contains(n))
+}
+
+/// Active addons shards (`1` for `citadel/addons`, `2..=10` for `citadel/addonsN`)
+/// mounted for the Windows client in `doc`.
+pub(crate) fn mounted_shards_in(doc: &SourceDocument) -> Result<BTreeSet<u32>, kv_parser::KvError> {
+    let mut shards = BTreeSet::new();
     for site in &doc.sites {
         let [root, fs_key, sp, role] = site.path.as_slice() else {
             continue;
@@ -442,28 +486,25 @@ pub(crate) fn mounts_addons_in(doc: &SourceDocument) -> Result<bool, kv_parser::
             && fs_key.eq_ignore_ascii_case("FileSystem")
             && sp.eq_ignore_ascii_case("SearchPaths")
             && is_game
-            && value
-                .trim_end_matches('/')
-                .eq_ignore_ascii_case(ADDONS_SEARCH_PATH)
+            && let Some(shard) = shard_of_search_path(value)
             && site.applies(client_symbol)?
         {
-            return Ok(true);
+            shards.insert(shard);
         }
     }
-    Ok(false)
+    Ok(shards)
+}
+
+/// True when `doc` already holds a `Game` (or `Game+...`) `citadel/addons`
+/// search path that applies to the Windows client.
+pub(crate) fn mounts_addons_in(doc: &SourceDocument) -> Result<bool, kv_parser::KvError> {
+    Ok(mounted_shards_in(doc)?.contains(&1))
 }
 
 /// True when `GameInfo/FileSystem/SearchPaths` holds a `Game` (or `Game+...`)
 /// entry for `citadel/addons` that applies to the Windows client.
 pub(crate) fn mounts_addons(text: &str) -> Result<bool, kv_parser::KvError> {
-    // Source 2 reads backslashes literally in gameinfo.gi.
-    let doc = SourceDocument::parse(
-        text,
-        ParseOptions {
-            allow_escape_sequences: false,
-            ..ParseOptions::default()
-        },
-    )?;
+    let doc = parse_gameinfo_doc(text)?;
     mounts_addons_in(&doc)
 }
 

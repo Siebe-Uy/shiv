@@ -3035,3 +3035,112 @@ pub(crate) fn updater_managed_flatpak() -> &'static str {
 pub(crate) fn updater_managed_distro() -> &'static str {
     tr(k!("updater.managed_distro"))
 }
+
+pub(crate) fn installed_conflicts_button(count: usize) -> String {
+    fmt(k!("installed.conflicts.button"), &[("count", &count)])
+}
+
+pub(crate) fn installed_conflicts_scan() -> &'static str {
+    tr(k!("installed.conflicts.scan"))
+}
+
+pub(crate) fn installed_conflicts_modal_title() -> &'static str {
+    tr(k!("installed.conflicts.modal_title"))
+}
+
+pub(crate) fn installed_conflicts_none(count: usize) -> String {
+    fmt(k!("installed.conflicts.none"), &[("count", &count)])
+}
+
+pub(crate) fn installed_conflicts_summary(winner: &str, loser: &str) -> String {
+    fmt(
+        k!("installed.conflicts.summary"),
+        &[("winner", &winner), ("loser", &loser)],
+    )
+}
+
+pub(crate) fn installed_conflicts_files(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.conflicts.files"), count as u64, &[])
+}
+
+pub(crate) fn installed_conflicts_move_above() -> &'static str {
+    tr(k!("installed.conflicts.move_above"))
+}
+
+pub(crate) fn installed_conflicts_disable_loser() -> &'static str {
+    tr(k!("installed.conflicts.disable_loser"))
+}
+
+pub(crate) fn installed_conflicts_row_badge(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.conflicts.row_badge"), count as u64, &[])
+}
+
+pub(crate) fn settings_uri_kicker() -> &'static str {
+    tr(k!("settings.uri.kicker"))
+}
+
+pub(crate) fn settings_uri_registered() -> &'static str {
+    tr(k!("settings.uri.registered"))
+}
+
+pub(crate) fn settings_uri_unregistered() -> &'static str {
+    tr(k!("settings.uri.unregistered"))
+}
+
+pub(crate) fn settings_uri_register_btn() -> &'static str {
+    tr(k!("settings.uri.register_btn"))
+}
+
+pub(crate) fn settings_uri_unregister_btn() -> &'static str {
+    tr(k!("settings.uri.unregister_btn"))
+}
+
+pub(crate) fn settings_close_on_launch() -> &'static str {
+    tr(k!("settings.close_on_launch"))
+}
+
+pub(crate) fn profiles_import_tab_detect() -> &'static str {
+    tr(k!("profiles.import.tab.detect"))
+}
+
+pub(crate) fn profiles_import_bundle_extras(profiles: usize, crosshairs: usize) -> String {
+    fmt(
+        k!("profiles.import.bundle.extras"),
+        &[("profiles", &profiles), ("crosshairs", &crosshairs)],
+    )
+}
+
+pub(crate) fn profiles_import_bundle_apply_crosshair() -> &'static str {
+    tr(k!("profiles.import.bundle.apply_crosshair"))
+}
+
+pub(crate) fn profiles_detect_rescan() -> &'static str {
+    tr(k!("profiles.detect.rescan"))
+}
+
+pub(crate) fn profiles_detect_scanning() -> &'static str {
+    tr(k!("profiles.detect.scanning"))
+}
+
+pub(crate) fn profiles_detect_empty() -> &'static str {
+    tr(k!("profiles.detect.empty"))
+}
+
+pub(crate) fn profiles_detect_summary(bundles: usize, profiles: usize, vpks: usize) -> String {
+    fmt(
+        k!("profiles.detect.summary"),
+        &[
+            ("bundles", &bundles),
+            ("profiles", &profiles),
+            ("vpks", &vpks),
+        ],
+    )
+}
+
+pub(crate) fn profiles_detect_import_bundle() -> &'static str {
+    tr(k!("profiles.detect.import_bundle"))
+}
+
+pub(crate) fn profiles_detect_load_profile(name: &str) -> String {
+    fmt(k!("profiles.detect.load_profile"), &[("name", &name)])
+}

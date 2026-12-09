@@ -124,6 +124,8 @@ const fn settings_hooks() -> settings::Hooks<State> {
         toggle_tracker_site: State::toggle_tracker_site,
         open_registries_in_browse: State::open_registries_in_browse,
         auto_fix_mods: State::set_auto_fix_mods,
+        close_on_launch: State::set_close_on_launch,
+        toggle_uri_handler: State::toggle_uri_handler,
     }
 }
 
@@ -140,7 +142,9 @@ const fn sources_hooks() -> settings::SourcesHooks<State> {
 }
 
 fn active_overlay(s: &State, p: &Palette, kit: &Kit) -> Option<El> {
-    if let Some(ov) = installed::overlay_view(&s.installed, p, kit, installed_hooks()) {
+    if let Some(ov) =
+        installed::overlay_view(&s.installed, s.launch.running, p, kit, installed_hooks())
+    {
         return Some(ov);
     }
     if let Some(modal) =

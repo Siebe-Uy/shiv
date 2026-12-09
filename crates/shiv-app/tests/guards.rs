@@ -28,8 +28,10 @@ const LIB_FILE: &str = "src/lib.rs";
 
 const MODULES_UNDER_GUARD: &[&str] = &[
     "builder_bridge",
+    "catalog_cache",
     "complock_calc",
     "game_locator",
+    "ipc",
     "omarchy",
     "pack_store",
     "runtime",

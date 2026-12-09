@@ -6,13 +6,23 @@
 //! downloads, and every refusal carries the message the dialog shows.
 
 /// The 1-click schemes GameBanana's buttons fire at the other managers:
-/// Deadlock Mod Manager's three, and Grimoire's.
-const MANAGER_SCHEMES: [&str; 4] = [
+/// Deadlock Mod Manager's three, Grimoire's, and generic `gb1click:`.
+const MANAGER_SCHEMES: [&str; 5] = [
     "deadlock-mod-manager:",
     "deadlock-modmanager:",
     "dlmm:",
     "grimoire:",
+    "gb1click:",
 ];
+
+/// True when `raw` begins with a recognized 1-click mod manager URI scheme.
+#[must_use]
+pub fn is_manager_uri(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    MANAGER_SCHEMES
+        .iter()
+        .any(|scheme| after_scheme(trimmed, scheme).is_some())
+}
 
 const NOT_A_MOD_PAGE: &str =
     "That is a GameBanana page, but not a mod or sound page. Paste the mod's page link.";
@@ -30,6 +40,8 @@ pub enum LinkTarget {
     Download { url: String },
     /// Open the catalog page of this GameBanana submission.
     GameBananaPage { audio: bool, remote_id: String },
+    /// Import a GameBanana mod collection in the Profiles importer.
+    GameBananaCollection { id: String },
     /// Ask deadlocker.net which GameBanana submission its page names.
     DeadlockerPage { slug: String },
     /// A DMM or Grimoire 1-click link: GameBanana's `archive,mod|sound,id`
@@ -51,6 +63,12 @@ pub enum ClipboardTarget {
     GameBananaPage {
         audio: bool,
         remote_id: String,
+    },
+    GameBananaCollection {
+        id: String,
+    },
+    GrimoireShareCode {
+        code: String,
     },
     DeadlockerPage {
         slug: String,
@@ -207,9 +225,17 @@ pub fn classify_clipboard(text: &str) -> Option<ClipboardTarget> {
     {
         return None;
     }
+    if let Some(rest) = after_scheme(t, "mp1:")
+        && !rest.is_empty()
+    {
+        return Some(ClipboardTarget::GrimoireShareCode { code: t.to_owned() });
+    }
     match classify(t).ok()?? {
         LinkTarget::GameBananaPage { audio, remote_id } => {
             Some(ClipboardTarget::GameBananaPage { audio, remote_id })
+        }
+        LinkTarget::GameBananaCollection { id } => {
+            Some(ClipboardTarget::GameBananaCollection { id })
         }
         LinkTarget::DeadlockerPage { slug } => Some(ClipboardTarget::DeadlockerPage { slug }),
         LinkTarget::ManagerInstall {
@@ -271,6 +297,9 @@ pub fn gamebanana_submission(answer: &str) -> Result<(bool, String), String> {
 fn web_target(url: &str, rest: &str) -> Result<LinkTarget, String> {
     let (host, path) = host_and_path(rest);
     if host_is(host, "gamebanana.com") {
+        if let Some(id) = collection_of(path) {
+            return Ok(LinkTarget::GameBananaCollection { id });
+        }
         return match submission_of(path) {
             Some((audio, remote_id)) => Ok(LinkTarget::GameBananaPage { audio, remote_id }),
             // A GameBanana file link (`/dl/<id>`) is a download like any other.
@@ -303,11 +332,15 @@ fn manager_target(payload: &str) -> Result<LinkTarget, String> {
     if parts.len() > 3 {
         return Err(NOT_AN_INSTALL_LINK.into());
     }
-    let archive = parts
+    let raw_archive = parts
         .first()
         .map(|p| p.trim())
         .filter(|p| !p.is_empty())
         .ok_or_else(|| NOT_AN_INSTALL_LINK.to_owned())?;
+    let archive = raw_archive
+        .strip_prefix("//")
+        .filter(|rest| after_scheme(rest, "https://").is_some())
+        .unwrap_or(raw_archive);
     let (host, _) = host_and_path(
         after_scheme(archive, "https://").ok_or_else(|| NOT_A_GAMEBANANA_DOWNLOAD.to_owned())?,
     );
@@ -382,6 +415,18 @@ fn submission_of(path: &str) -> Option<(bool, String)> {
     valid_id(id).then(|| (audio, id.to_owned()))
 }
 
+/// Extract a numeric collection id from a `gamebanana.com/collections/<id>` path.
+#[must_use]
+pub fn collection_of(path: &str) -> Option<String> {
+    let mut parts = path.trim_matches('/').split('/');
+    let kind = parts.next()?;
+    let id = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    (kind == "collections" && valid_id(id)).then(|| id.to_owned())
+}
+
 /// A GameBanana submission id: digits, at most ten.
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 10 && id.bytes().all(|b| b.is_ascii_digit())
@@ -407,6 +452,25 @@ mod tests {
         LinkTarget::Download {
             url: url.to_owned(),
         }
+    }
+
+    #[test]
+    fn gb1click_and_is_manager_uri_work() {
+        assert!(is_manager_uri(
+            "gb1click:https://gamebanana.com/dl/9,Mod,650634"
+        ));
+        assert!(is_manager_uri(
+            "  DEADLOCK-MOD-MANAGER:https://gamebanana.com/dl/9,Mod,650634  "
+        ));
+        assert!(!is_manager_uri("https://gamebanana.com/mods/650634"));
+        assert_eq!(
+            classify("gb1click:https://gamebanana.com/dl/9,Mod,650634"),
+            Ok(Some(LinkTarget::ManagerInstall {
+                archive_url: "https://gamebanana.com/dl/9".into(),
+                audio: false,
+                mod_id: Some("650634".into()),
+            }))
+        );
     }
 
     #[test]
@@ -772,5 +836,28 @@ mod tests {
                 "expected ignored clipboard text: {ignored:?}"
             );
         }
+
+        assert_eq!(
+            classify("https://gamebanana.com/collections/4242"),
+            Ok(Some(LinkTarget::GameBananaCollection { id: "4242".into() }))
+        );
+        assert_eq!(
+            classify_clipboard("https://gamebanana.com/collections/4242"),
+            Some(ClipboardTarget::GameBananaCollection { id: "4242".into() })
+        );
+        assert_eq!(
+            classify_clipboard("mp1:abc123XYZ"),
+            Some(ClipboardTarget::GrimoireShareCode {
+                code: "mp1:abc123XYZ".into()
+            })
+        );
+        assert_eq!(
+            classify("gb1click://https://files.gamebanana.com/mods/mod.zip,Mod,42"),
+            Ok(Some(LinkTarget::ManagerInstall {
+                archive_url: "https://files.gamebanana.com/mods/mod.zip".into(),
+                audio: false,
+                mod_id: Some("42".into()),
+            }))
+        );
     }
 }

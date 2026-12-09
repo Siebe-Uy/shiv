@@ -90,3 +90,24 @@ pub(crate) fn free_slots(addons: &Path, count: usize) -> Result<Vec<u32>, Addons
     free.sort_unstable();
     Ok(free)
 }
+
+/// Allocate `count` free pak slots across shards `1..=addons::MAX_SHARDS`,
+/// trying `addons` first and overflowing into `addons2`..=`addons10`.
+pub(crate) fn allocate_shard_slots(
+    addons: &Path,
+    count: usize,
+) -> Result<(u32, std::path::PathBuf, Vec<u32>), AddonsError> {
+    for shard in 1..=addons::MAX_SHARDS {
+        let Some(dir) = addons::shard_dir(addons, shard) else {
+            continue;
+        };
+        match free_slots(&dir, count) {
+            Ok(slots) => return Ok((shard, dir, slots)),
+            Err(AddonsError::Full { .. }) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Err(AddonsError::Full {
+        dir: addons.to_path_buf(),
+    })
+}

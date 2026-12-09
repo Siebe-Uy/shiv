@@ -20,6 +20,7 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
     let game_panel = game_folder_section(ctx, hooks);
     let steam_panel = steam_trackers_section(ctx, hooks);
     let updates_panel = updates_section(ctx, hooks);
+    let uri_panel = cfg!(any(target_os = "linux", windows)).then(|| uri_handler_card(ctx, hooks));
     let sources_panel = registries_shortcut_row(ctx, hooks);
     let runtime_panel = runtime_card(ctx);
 
@@ -37,25 +38,33 @@ pub(super) fn system_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>, wid
                     .child(game_panel)
                     .child(steam_panel),
             )
-            .child(
-                col()
+            .child({
+                let right = col()
                     .grow(1.0)
                     .min_w(0.0)
                     .shrink()
                     .gap(14.0)
-                    .child(updates_panel)
-                    .child(sources_panel)
-                    .child(runtime_panel),
-            )
+                    .child(updates_panel);
+                let right = if let Some(u) = uri_panel {
+                    right.child(u)
+                } else {
+                    right
+                };
+                right.child(sources_panel).child(runtime_panel)
+            })
     } else {
-        col()
+        let narrow = col()
             .w_full()
             .gap(14.0)
             .child(game_panel)
             .child(steam_panel)
-            .child(updates_panel)
-            .child(sources_panel)
-            .child(runtime_panel)
+            .child(updates_panel);
+        let narrow = if let Some(u) = uri_panel {
+            narrow.child(u)
+        } else {
+            narrow
+        };
+        narrow.child(sources_panel).child(runtime_panel)
     };
 
     col()
@@ -382,16 +391,36 @@ fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
         );
     }
 
+    card.child(launch_switches(
+        kit,
+        app.auto_fix_mods,
+        app.close_on_launch,
+        hooks,
+    ))
+}
+
+fn launch_switches<S: 'static>(kit: &Kit, af_val: bool, col_val: bool, hooks: Hooks<S>) -> El {
     let af_cb = hooks.auto_fix_mods;
-    let af_val = app.auto_fix_mods;
-    card.child(
-        el().key("settings-auto-fix-mods").child(
-            Switch::new(af_val)
-                .label(i18n::repair_auto_fix_toggle())
-                .on_toggle(move |s: &mut S| af_cb(s, !af_val))
-                .build(kit),
-        ),
-    )
+    let col_cb = hooks.close_on_launch;
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            el().key("settings-auto-fix-mods").child(
+                Switch::new(af_val)
+                    .label(i18n::repair_auto_fix_toggle())
+                    .on_toggle(move |s: &mut S| af_cb(s, !af_val))
+                    .build(kit),
+            ),
+        )
+        .child(
+            el().key("settings-close-on-launch").child(
+                Switch::new(col_val)
+                    .label(i18n::settings_close_on_launch())
+                    .on_toggle(move |s: &mut S| col_cb(s, !col_val))
+                    .build(kit),
+            ),
+        )
 }
 
 fn steam_trackers_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
@@ -536,6 +565,79 @@ fn steam_account_row<S: 'static>(
                 .build(kit),
         ),
     )
+}
+
+fn uri_handler_card<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+    let (p, kit, ui) = (ctx.p, ctx.kit, ctx.ui);
+    let toggle_cb = hooks.toggle_uri_handler;
+    let status_text = if ui.uri_registered {
+        i18n::settings_uri_registered()
+    } else {
+        i18n::settings_uri_unregistered()
+    };
+    let btn_label = if ui.uri_registered {
+        i18n::settings_uri_unregister_btn()
+    } else {
+        i18n::settings_uri_register_btn()
+    };
+    let mut btn = Button::new(btn_label)
+        .variant(if ui.uri_registered {
+            ButtonVariant::Ghost
+        } else {
+            ButtonVariant::Outline
+        })
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| toggle_cb(s));
+    if ui.uri_busy {
+        btn = btn.state(KitState::Disabled);
+    }
+
+    let mut card = col()
+        .w_full()
+        .gap(8.0)
+        .padding(14.0)
+        .radius(radius::SM)
+        .fill(p.sunken)
+        .border(1.0, p.border)
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(i18n::settings_uri_kicker())
+                                .font(KICKER)
+                                .color(p.text_subtle),
+                        )
+                        .child(
+                            text(status_text)
+                                .font(type_::LABEL)
+                                .color(if ui.uri_registered {
+                                    p.ok
+                                } else {
+                                    p.text_muted
+                                })
+                                .w_full()
+                                .wrap(),
+                        ),
+                )
+                .child(el().key("settings-uri-toggle").child(btn.build(kit))),
+        );
+    if let Some(err) = &ui.uri_error {
+        card = card.child(
+            text(err.clone())
+                .font(type_::LABEL)
+                .color(p.danger)
+                .w_full()
+                .wrap(),
+        );
+    }
+    card
 }
 
 fn runtime_card(ctx: &ViewCtx<'_>) -> El {

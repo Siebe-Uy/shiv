@@ -20,6 +20,7 @@ use shiv_core::install::{
 use shiv_core::registry::Registry;
 use shiv_core::reset::{Backup, latest_backup, restore_previous};
 use shiv_core::sidecar::{self, InstalledMod, Move};
+use shiv_core::vpk_inspect::{self, ConflictReport};
 use shiv_repair::{OverlayState, overlay_state};
 
 use super::{Hooks, RestoreModal, RowItem, UpdateFileModal, build_row_item};
@@ -49,25 +50,26 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
 
     spawn_worker(
         "shiv-rune-installed-load",
-        move || -> Result<(Vec<InstalledMod>, Vec<RowItem>, bool), String> {
+        move || -> Result<(Vec<InstalledMod>, Vec<RowItem>, bool, ConflictReport), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
-            let grouped = sidecar::group(&paths.addons);
+            let grouped = sidecar::group_all_shards(&paths.addons);
             let reg_sources = Registry::load(&paths).map_or_default(|r| r.sources().to_vec());
             let stale = overlay_state(&paths) == OverlayState::Stale;
+            let conflicts = vpk_inspect::scan_conflicts(&paths.addons);
 
             let mut rows = Vec::with_capacity(grouped.len());
             for (idx, m) in grouped.iter().enumerate() {
                 let row_item = build_row_item(m, idx, &paths.addons, &catalog, &reg_sources, &pack);
                 rows.push(row_item);
             }
-            Ok((grouped, rows, stale))
+            Ok((grouped, rows, stale, conflicts))
         },
         move |res| {
             handle.update(move |app, _| {
                 let st = write(app);
                 st.loading = false;
                 match res {
-                    Ok(Ok((raw, rows, stale))) => {
+                    Ok(Ok((raw, rows, stale, conflicts))) => {
                         st.repair_stale = stale;
                         st.pak_inputs.clear();
                         for (idx, r) in rows.iter().enumerate() {
@@ -75,6 +77,7 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
                                 .insert(r.id.clone(), TextEdit::new(format!("{}", idx + 1)));
                         }
                         st.set_rows(rows, raw);
+                        st.set_conflicts(conflicts);
                     }
                     Ok(Err(err)) | Err(err) => st.error = Some(err),
                 }
@@ -377,10 +380,12 @@ pub(super) fn run_edit_save<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             let paths = locate_game().map_err(|e| e.to_string())?;
             let sc = if modal.adopt {
                 let target = raw_mod.ok_or_else(|| i18n::installed_err_mod_missing().to_owned())?;
-                sidecar::adopt(&paths.addons, &target, &new_name, new_notes)
+                let shard_dir = sidecar::shard_dir_of(&paths.addons, &target);
+                sidecar::adopt(&shard_dir, &target, &new_name, new_notes)
                     .map_err(|e| e.to_string())?
             } else {
-                sidecar::edit(&paths.addons, &modal.mod_id, &new_name, new_notes)
+                let shard_dir = sidecar::find_mod_dir(&paths.addons, &modal.mod_id);
+                sidecar::edit(&shard_dir, &modal.mod_id, &new_name, new_notes)
                     .map_err(|e| e.to_string())?
             };
             if let Some(slot) = pak_num
@@ -604,6 +609,41 @@ fn submit_file_install<S: 'static>(
     );
 }
 
+fn resolve_deadlocker_link<S: 'static>(slug: String, handle: rune::AppHandle<S>, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let open_gb = hooks.open_gb_link;
+    spawn_worker(
+        "shiv-rune-deadlocker",
+        move || {
+            let url = DeadlockerClient::default()
+                .mod_link(&slug)
+                .map_err(|e| e.to_string())?;
+            link_target::classify(&url)?
+                .ok_or_else(|| i18n::installed_err_unrecognized_link().to_owned())
+        },
+        move |res| {
+            handle.update(move |app, _| match res {
+                Ok(Ok(LinkTarget::GameBananaPage { audio, remote_id })) => {
+                    write(app).local_modal = None;
+                    open_gb(app, audio, remote_id);
+                }
+                Ok(Ok(_)) => {
+                    if let Some(m) = &mut write(app).local_modal {
+                        m.busy = false;
+                        m.error = Some(i18n::installed_err_unsupported_link().into());
+                    }
+                }
+                Ok(Err(err)) | Err(err) => {
+                    if let Some(m) = &mut write(app).local_modal {
+                        m.busy = false;
+                        m.error = Some(err);
+                    }
+                }
+            });
+        },
+    );
+}
+
 pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let write_act = hooks.write_activity;
@@ -630,40 +670,13 @@ pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             (hooks.open_gb_link)(s, audio, remote_id);
             return;
         }
+        Ok(Some(LinkTarget::GameBananaCollection { .. })) => {
+            modal.error = Some(i18n::installed_err_unsupported_link().into());
+        }
         Ok(Some(LinkTarget::DeadlockerPage { slug })) => {
             modal.busy = true;
             modal.error = None;
-            let open_gb = hooks.open_gb_link;
-            spawn_worker(
-                "shiv-rune-deadlocker",
-                move || {
-                    let url = DeadlockerClient::default()
-                        .mod_link(&slug)
-                        .map_err(|e| e.to_string())?;
-                    link_target::classify(&url)?
-                        .ok_or_else(|| i18n::installed_err_unrecognized_link().to_owned())
-                },
-                move |res| {
-                    handle.update(move |app, _| match res {
-                        Ok(Ok(LinkTarget::GameBananaPage { audio, remote_id })) => {
-                            write(app).local_modal = None;
-                            open_gb(app, audio, remote_id);
-                        }
-                        Ok(Ok(_)) => {
-                            if let Some(m) = &mut write(app).local_modal {
-                                m.busy = false;
-                                m.error = Some(i18n::installed_err_unsupported_link().into());
-                            }
-                        }
-                        Ok(Err(err)) | Err(err) => {
-                            if let Some(m) = &mut write(app).local_modal {
-                                m.busy = false;
-                                m.error = Some(err);
-                            }
-                        }
-                    });
-                },
-            );
+            resolve_deadlocker_link(slug, handle, hooks);
             return;
         }
         Ok(Some(

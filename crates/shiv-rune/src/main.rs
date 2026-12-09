@@ -13,6 +13,7 @@ static ALLOC: procwatch::alloc::Counting = procwatch::alloc::Counting::system();
 
 mod activity;
 mod browse;
+mod cli_runner;
 mod clipboard;
 mod complock;
 mod conflict;
@@ -46,12 +47,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::{App, AppHandle, AppSpec, GpuMemoryPolicy, Key, TextEdit, Tx, Waker};
-use shiv_api::{Client, ModDto, NativeListing, NativeSourceClient, is_https_or_loopback};
+use shiv_api::{
+    Client, GameBananaClient, ModDto, NativeListing, NativeSourceClient, is_https_or_loopback,
+};
 use shiv_app::builder_bridge::{
     BuilderBridge, BuilderInstallAction, BuilderInstallEvent, BuilderKind,
 };
+use shiv_app::catalog_cache;
 use shiv_app::game_locator::{locate_game, set_game_root_override};
-use shiv_app::link_target::ClipboardTarget;
+use shiv_app::ipc::InstanceServer;
+use shiv_app::link_target::{ClipboardTarget, LinkTarget, classify};
 use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::{
     SerialWriter, open_system_link, release_freed_memory, spawn_open_link, spawn_worker,
@@ -139,7 +144,7 @@ struct SourceMeta {
 }
 
 struct CatalogLoadData {
-    bundle: CatalogBundle,
+    bundle: Option<CatalogBundle>,
     source_meta: Option<SourceMeta>,
 }
 
@@ -152,6 +157,8 @@ struct BootPayload {
     activity_entries: Vec<core_activity::ActivityEntry>,
     steam_accounts: Vec<shiv_core::steam_user::SteamAccount>,
     omarchy_theme: Option<OmarchyTheme>,
+    uri_registered: bool,
+    instance_server: Option<Arc<InstanceServer>>,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -178,6 +185,8 @@ pub(crate) struct State {
     updater: UpdaterState,
     clipboard: ClipboardState,
     pending_clipboard: Option<ResolvedClipboard>,
+    pending_uri: Option<String>,
+    instance_server: Option<Arc<InstanceServer>>,
     omarchy_theme: Option<OmarchyTheme>,
     #[cfg(target_os = "linux")]
     omarchy_refreshing: bool,
@@ -191,7 +200,7 @@ pub(crate) struct State {
 }
 
 impl State {
-    fn minimal(api_url: String, probe: ActiveProbe) -> Self {
+    fn minimal(api_url: String, pending_uri: Option<String>, probe: ActiveProbe) -> Self {
         let app_settings = AppSettings::default();
         let prefs = UiPrefs::default();
         let pack_store = Arc::new(PackStore::system(env!("CARGO_PKG_VERSION")));
@@ -218,6 +227,8 @@ impl State {
             updater: UpdaterState::new(),
             clipboard: ClipboardState::default(),
             pending_clipboard: None,
+            pending_uri,
+            instance_server: None,
             omarchy_theme: None,
             #[cfg(target_os = "linux")]
             omarchy_refreshing: false,
@@ -233,7 +244,7 @@ impl State {
 
     #[cfg(test)]
     fn new_for_test() -> Self {
-        let mut s = Self::minimal(DEFAULT_API_URL.to_owned(), ActiveProbe::None);
+        let mut s = Self::minimal(DEFAULT_API_URL.to_owned(), None, ActiveProbe::None);
         scenes::load_browse_dark(&mut s);
         s
     }
@@ -559,6 +570,52 @@ impl State {
             self.app_settings.auto_fix_mods = on;
             self.save_app_settings();
         }
+    }
+
+    fn set_close_on_launch(&mut self, on: bool) {
+        if self.app_settings.close_on_launch != on {
+            self.app_settings.close_on_launch = on;
+            self.save_app_settings();
+        }
+    }
+
+    fn toggle_uri_handler(&mut self) {
+        if self.is_sample || self.settings_ui.uri_busy {
+            return;
+        }
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        let unregister = self.settings_ui.uri_registered;
+        self.settings_ui.uri_busy = true;
+        self.settings_ui.uri_error = None;
+        spawn_worker(
+            "shiv-rune-uri-reg",
+            move || -> Result<bool, String> {
+                if unregister {
+                    shiv_core::uri_handler::unregister().map_err(|e| e.to_string())?;
+                    Ok(false)
+                } else {
+                    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                    shiv_core::uri_handler::register(&exe).map_err(|e| e.to_string())?;
+                    Ok(true)
+                }
+            },
+            move |res| {
+                handle.update(move |s, _| {
+                    s.settings_ui.uri_busy = false;
+                    match res {
+                        Ok(Ok(registered)) => {
+                            s.settings_ui.uri_registered = registered;
+                            s.settings_ui.uri_error = None;
+                        }
+                        Ok(Err(err)) | Err(err) => {
+                            s.settings_ui.uri_error = Some(err);
+                        }
+                    }
+                });
+            },
+        );
     }
 
     fn set_browse_source(&mut self, key: SourceKey) {
@@ -991,9 +1048,11 @@ impl State {
             return;
         }
         self.boot_started = true;
+        let ipc_enabled = matches!(self.probe, ActiveProbe::None);
+        let ipc_handle = handle.clone();
         spawn_worker(
             "shiv-rune-boot",
-            || {
+            move || {
                 let prefs_path = prefs::default_path();
                 let prefs = prefs_path
                     .as_deref()
@@ -1013,6 +1072,15 @@ impl State {
                     .map_or_default(core_activity::load_from);
                 let steam_accounts = discover_accounts();
                 let omarchy_theme = os_theme::load_omarchy_theme();
+                let uri_registered = shiv_core::uri_handler::is_registered();
+                let instance_server = ipc_enabled
+                    .then(|| {
+                        InstanceServer::start(Arc::new(move |uri| {
+                            ipc_handle.update(move |s, _| s.handle_incoming_uri(uri));
+                        }))
+                        .ok()
+                    })
+                    .flatten();
                 BootPayload {
                     prefs,
                     app_settings,
@@ -1022,6 +1090,8 @@ impl State {
                     activity_entries,
                     steam_accounts,
                     omarchy_theme,
+                    uri_registered,
+                    instance_server,
                 }
             },
             move |res| {
@@ -1040,6 +1110,9 @@ impl State {
         self.app_saver = AppSettingsSaver::new(true);
         self.apply_scene_prefs(boot.prefs);
         tx.set_color_scheme(boot.prefs.mode.to_rune());
+
+        self.settings_ui.uri_registered = boot.uri_registered;
+        self.instance_server = boot.instance_server;
 
         self.settings_ui.game_path_input = TextEdit::new(
             boot.app_settings
@@ -1105,6 +1178,93 @@ impl State {
         );
     }
 
+    /// Worker body: pushes cached catalog immediately, then refreshes via conditional API or GameBanana fallback.
+    fn load_catalog_blocking(
+        api_url: &str,
+        catalog_handle: &AppHandle<State>,
+    ) -> Result<CatalogLoadData, String> {
+        let use_disk_cache = api_url == DEFAULT_API_URL;
+        let mut cached_etag = None;
+        let mut cached_mods = None;
+        if use_disk_cache && let Some(cached) = catalog_cache::load() {
+            cached_etag = cached.etag;
+            let live_mods = cached.mods.clone();
+            cached_mods = Some(cached.mods);
+            let cached_bundle = build_catalog_bundle(live_mods, Vec::new());
+            catalog_handle.update(move |s, tx| {
+                s.browse.apply_loaded_bundle(cached_bundle, Vec::new());
+                s.flush_pending_clipboard();
+                if !matches!(s.probe, ActiveProbe::None) {
+                    tx.request_poll();
+                }
+            });
+        }
+        let had_cache = cached_mods.is_some();
+
+        let client = Client::new(api_url);
+        let live_result = client.list_mods_conditional(cached_etag.as_deref());
+        let src = fetch_sources_blocking().ok();
+        let (loaded, source_meta) = match src {
+            Some(s) => (
+                s.loaded,
+                Some(SourceMeta {
+                    detected: s.detected,
+                    saved: s.saved,
+                    raw_listings: s.raw_listings,
+                    counts: s.counts,
+                }),
+            ),
+            None => (Vec::new(), None),
+        };
+
+        let bundle = match live_result {
+            Ok(Some(resp)) => {
+                if use_disk_cache && !resp.mods.is_empty() {
+                    let _ = catalog_cache::save(resp.etag.as_deref(), &resp.mods);
+                }
+                Some(build_catalog_bundle(resp.mods, loaded))
+            }
+            Ok(None) => {
+                if !had_cache {
+                    return Err(
+                        "server returned 304 Not Modified without a local catalog cache".to_owned(),
+                    );
+                }
+                if !loaded.is_empty()
+                    && let Some(mods) = cached_mods
+                {
+                    Some(build_catalog_bundle(mods, loaded))
+                } else {
+                    None
+                }
+            }
+            Err(err) => {
+                if had_cache {
+                    if !loaded.is_empty()
+                        && let Some(mods) = cached_mods
+                    {
+                        Some(build_catalog_bundle(mods, loaded))
+                    } else {
+                        None
+                    }
+                } else if use_disk_cache
+                    && let Ok(gb_mods) = GameBananaClient::default().list_deadlock_mods(5)
+                    && !gb_mods.is_empty()
+                {
+                    let _ = catalog_cache::save(None, &gb_mods);
+                    Some(build_catalog_bundle(gb_mods, loaded))
+                } else {
+                    return Err(err.to_string());
+                }
+            }
+        };
+        release_freed_memory();
+        Ok(CatalogLoadData {
+            bundle,
+            source_meta,
+        })
+    }
+
     fn start_live_load(&mut self) {
         if self.is_sample || self.load_started {
             return;
@@ -1116,33 +1276,12 @@ impl State {
         self.browse.status = LoadStatus::Loading;
         let api_url = self.api_url.clone();
         let catalog_handle = handle.clone();
+        let done_handle = handle.clone();
         let started = spawn_worker(
             "shiv-rune-catalog",
-            move || -> Result<CatalogLoadData, String> {
-                let client = Client::new(&api_url);
-                let mods = client.list_mods().map_err(|e| e.to_string())?;
-                let src = fetch_sources_blocking().ok();
-                let (loaded, source_meta) = match src {
-                    Some(s) => (
-                        s.loaded,
-                        Some(SourceMeta {
-                            detected: s.detected,
-                            saved: s.saved,
-                            raw_listings: s.raw_listings,
-                            counts: s.counts,
-                        }),
-                    ),
-                    None => (Vec::new(), None),
-                };
-                let bundle = build_catalog_bundle(mods, loaded);
-                release_freed_memory();
-                Ok(CatalogLoadData {
-                    bundle,
-                    source_meta,
-                })
-            },
+            move || Self::load_catalog_blocking(&api_url, &catalog_handle),
             move |result| {
-                catalog_handle.update(move |s, tx| match result {
+                done_handle.update(move |s, tx| match result {
                     Ok(Ok(data)) => {
                         let listings = if let Some(meta) = data.source_meta {
                             s.settings_ui.detected_game_path = meta.detected;
@@ -1153,7 +1292,9 @@ impl State {
                         } else {
                             Vec::new()
                         };
-                        s.browse.apply_loaded_bundle(data.bundle, listings);
+                        if let Some(bundle) = data.bundle {
+                            s.browse.apply_loaded_bundle(bundle, listings);
+                        }
                         if s.screen == Screen::Installed || !s.installed.rows.is_empty() {
                             installed::reload(s, false, installed_hooks());
                         }
@@ -1164,6 +1305,7 @@ impl State {
                     }
                     Ok(Err(err)) | Err(err) => {
                         s.browse.status = LoadStatus::Error(err);
+                        s.flush_pending_clipboard();
                     }
                 });
             },
@@ -1267,6 +1409,72 @@ impl State {
         if let Some(pending) = self.pending_clipboard.take() {
             self.open_clipboard_target(pending);
         }
+        if let Some(uri) = self.pending_uri.take() {
+            self.handle_incoming_uri(uri);
+        }
+    }
+
+    fn handle_incoming_uri(&mut self, uri: String) {
+        if !self.is_sample && self.browse.status == LoadStatus::Loading {
+            self.pending_uri = Some(uri);
+            return;
+        }
+        match classify(&uri) {
+            Ok(Some(LinkTarget::ManagerInstall {
+                archive_url,
+                audio,
+                mod_id,
+            })) => {
+                if let Some(ref remote_id) = mod_id
+                    && let Some(id) = self
+                        .browse
+                        .bundle
+                        .mods
+                        .iter()
+                        .find(|m| m.remote_id == *remote_id && m.is_audio == audio)
+                        .map(|m| m.id.clone())
+                {
+                    self.open_browse_mod(&id);
+                    browse::start_install(self, id, browse_hooks());
+                    return;
+                }
+                self.installed.open_local_modal(&archive_url, "");
+                self.set_screen(Screen::Installed);
+            }
+            Ok(Some(LinkTarget::GameBananaPage { audio, remote_id })) => {
+                self.open_clipboard_target(ResolvedClipboard {
+                    target: ClipboardTarget::GameBananaPage { audio, remote_id },
+                    local_suggested_name: None,
+                });
+            }
+            Ok(Some(LinkTarget::GameBananaCollection { id })) => {
+                self.open_clipboard_target(ResolvedClipboard {
+                    target: ClipboardTarget::GameBananaCollection { id },
+                    local_suggested_name: None,
+                });
+            }
+            Ok(Some(LinkTarget::DeadlockerPage { slug })) => {
+                self.open_clipboard_target(ResolvedClipboard {
+                    target: ClipboardTarget::DeadlockerPage { slug },
+                    local_suggested_name: None,
+                });
+            }
+            Ok(Some(LinkTarget::Download { url })) => {
+                self.installed.open_local_modal(&url, "");
+                self.set_screen(Screen::Installed);
+            }
+            Ok(None) | Err(_) => {}
+        }
+    }
+
+    fn open_profiles_share_import(&mut self, input: &str) {
+        self.set_screen(Screen::Profiles);
+        self.profiles.open_import_modal();
+        if let Some(m) = self.profiles.import_modal.as_mut() {
+            m.tab = profiles::ImportTab::ShareCode;
+        }
+        self.profiles.import_share_code_input = TextEdit::new(input);
+        profiles::worker::fetch_share_code(self, profiles_hooks());
     }
 
     fn open_clipboard_target(&mut self, resolved: ResolvedClipboard) {
@@ -1281,7 +1489,7 @@ impl State {
                     .bundle
                     .mods
                     .iter()
-                    .find(|m| m.remote_id == remote_id)
+                    .find(|m| m.remote_id == remote_id && m.is_audio == audio)
                     .map(|m| m.id.clone())
                 {
                     self.open_browse_mod(&id);
@@ -1319,6 +1527,13 @@ impl State {
                 self.installed
                     .open_local_modal(&path, local_suggested_name.as_deref().unwrap_or(""));
                 self.set_screen(Screen::Installed);
+            }
+            ClipboardTarget::GameBananaCollection { id } => {
+                let url = format!("https://gamebanana.com/collections/{id}");
+                self.open_profiles_share_import(&url);
+            }
+            ClipboardTarget::GrimoireShareCode { code } => {
+                self.open_profiles_share_import(&code);
             }
             ClipboardTarget::WebUrl { url } => {
                 let needle = url.trim().trim_end_matches('/');
@@ -1484,6 +1699,7 @@ pub(crate) fn launch_hooks() -> launch::Hooks<State> {
         write: |s| &mut s.launch,
         handle_of: |s| s.handle.clone(),
         auto_fix_enabled: |s| s.app_settings.auto_fix_mods,
+        close_on_launch: |s| s.app_settings.close_on_launch,
         open_repair: |s| s.set_screen(Screen::Repair),
         on_repair_finished: |s| {
             s.repair.invalidate_signature();
@@ -1692,6 +1908,10 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
             st.repair.confirm = None;
             return true;
         }
+        if st.installed.conflicts_modal_open {
+            st.installed.conflicts_modal_open = false;
+            return true;
+        }
     }
     if let Some(picker) = &st.browse.download_picker
         && handle_download_picker_key(picker, ev, tx)
@@ -1721,6 +1941,7 @@ fn main() {
     tune_allocator();
 
     let api_url = std::env::var("SHIV_API_URL").unwrap_or_else(|_| DEFAULT_API_URL.to_owned());
+    let startup_uri = cli_runner::dispatch_before_gui(&api_url);
     let probe_mode = probe::frame_probe_mode(std::env::var_os("SHIV_FRAME_PROBE").as_deref());
     let wait_for_scroll = std::env::var("SHIV_SCROLL_SECS").is_ok_and(|v| v.parse::<u64>().is_ok());
     let recorder = (probe_mode != FrameProbeMode::Off)
@@ -1787,7 +2008,7 @@ fn main() {
         })
         .init(move || {
             let probe = init_probe.borrow_mut().take().unwrap_or(ActiveProbe::None);
-            State::minimal(api_url.clone(), probe)
+            State::minimal(api_url.clone(), startup_uri.clone(), probe)
         });
 
     if recorder.is_some() || perf_recorder.is_some() {
@@ -3217,5 +3438,34 @@ pub(crate) mod tests {
         rt.frame(0.3);
         assert_eq!(rt.state.app_settings.dismissed_update_tag, None);
         assert!(rt.find("toast-update").is_some());
+    }
+
+    #[test]
+    fn settings_close_on_launch_switch_toggles_app_settings() {
+        let _i18n_guard = lock_i18n();
+        let mut s = State::new_for_test();
+        s.set_screen(Screen::Settings);
+        let mut rt = Runtime::new(
+            s,
+            shell::view,
+            (1320.0, 2000.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+
+        assert!(!rt.state.app_settings.close_on_launch);
+        let sw = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("settings-close-on-launch"))
+            .expect("close_on_launch switch");
+        let (x, y) = (sw.rect[0] + 16.0, sw.rect[1] + sw.rect[3] * 0.5);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+        assert!(rt.state.app_settings.close_on_launch);
     }
 }

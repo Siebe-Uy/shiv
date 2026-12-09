@@ -589,6 +589,41 @@ pub fn group(addons: &Path) -> Vec<InstalledMod> {
     out
 }
 
+/// Return the shard directory holding `m` (falling back to `addons`).
+#[must_use]
+pub fn shard_dir_of(addons: &Path, m: &InstalledMod) -> PathBuf {
+    m.vpks
+        .first()
+        .and_then(|v| v.file.parent())
+        .map_or_else(|| addons.to_path_buf(), Path::to_path_buf)
+}
+
+/// Find which shard directory under `addons` holds `mod_id`'s sidecar.
+#[must_use]
+pub fn find_mod_dir(addons: &Path, mod_id: &str) -> PathBuf {
+    for (_shard, dir) in addons::existing_shards(addons) {
+        if matches!(read(&dir, mod_id), Ok(Some(_))) {
+            return dir;
+        }
+    }
+    addons.to_path_buf()
+}
+
+/// Group all installed mods across `addons` and any overflow shards (`addons2`..=`addons10`)
+/// in Source 2 load order (shard 1 first, then shard 2..=10).
+#[must_use]
+pub fn group_all_shards(addons: &Path) -> Vec<InstalledMod> {
+    let shards = addons::existing_shards(addons);
+    if shards.len() == 1 {
+        return group(addons);
+    }
+    let mut out = Vec::new();
+    for (_shard, dir) in shards {
+        out.extend(group(&dir));
+    }
+    out
+}
+
 /// Where [`move_mod`] puts a mod in the load order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Move {
@@ -620,14 +655,20 @@ pub fn move_mod(
     to: Move,
     _permit: InstallPermit<'_>,
 ) -> Result<(), SidecarError> {
-    let mut order: Vec<&InstalledMod> = mods
+    let Some(target_mod) = mods.get(index) else {
+        return Ok(());
+    };
+    let shard_dir = shard_dir_of(addons, target_mod);
+    let shard_mods: Vec<&InstalledMod> = mods
         .iter()
+        .filter(|m| shard_dir_of(addons, m) == shard_dir)
+        .collect();
+    let mut order: Vec<&InstalledMod> = shard_mods
+        .iter()
+        .copied()
         .filter(|m| m.load_position() != u32::MAX)
         .collect();
-    let Some(from) = mods
-        .get(index)
-        .and_then(|m| order.iter().position(|o| std::ptr::eq(*o, m)))
-    else {
+    let Some(from) = order.iter().position(|o| std::ptr::eq(*o, target_mod)) else {
         return Ok(());
     };
     let target = match to {
@@ -651,7 +692,7 @@ pub fn move_mod(
         })
         .collect();
     let plan = addons::plan_reorder(&flat)?;
-    apply_plan(addons, &order, &plan)
+    apply_plan(&shard_dir, &order, &plan)
 }
 
 /// Give `mods[index]`'s VPKs `pak` as their pak numbers. A mod with several
@@ -688,6 +729,7 @@ pub fn set_pak(
     let Some(target) = mods.get(index).filter(|m| m.load_position() != u32::MAX) else {
         return Ok(());
     };
+    let shard_dir = shard_dir_of(addons, target);
     // Range first, so the block arithmetic below cannot overflow: a `pak`
     // within 01..=99 plus any VPK count stays far below `u64::MAX`.
     if pak == 0 || pak > addons::PAK_CAPACITY {
@@ -698,9 +740,13 @@ pub fn set_pak(
     if u64::from(pak) + u64::from(take) - 1 > u64::from(addons::PAK_CAPACITY) {
         return Err(SidecarError::PakPush { pak });
     }
+    let shard_order: Vec<&InstalledMod> = mods
+        .iter()
+        .filter(|m| m.load_position() != u32::MAX && shard_dir_of(addons, m) == shard_dir)
+        .collect();
     let mut ranked: Vec<(&InstalledVpk, bool)> = Vec::new();
-    for m in mods.iter().filter(|m| m.load_position() != u32::MAX) {
-        let own = std::ptr::eq(m, target);
+    for m in &shard_order {
+        let own = std::ptr::eq(*m, target);
         let mut vpks: Vec<&InstalledVpk> = m.vpks.iter().filter(|v| v.pak.is_some()).collect();
         vpks.sort_by_key(|v| v.pak);
         ranked.extend(vpks.into_iter().map(|v| (v, own)));
@@ -732,7 +778,7 @@ pub fn set_pak(
     if assigned.windows(2).any(|w| w[0] == w[1]) {
         return Err(SidecarError::DuplicatePak(pak));
     }
-    let occupied = crate::pak_slot::occupied(addons)?;
+    let occupied = crate::pak_slot::occupied(&shard_dir)?;
     let held: BTreeSet<u32> = ranked.iter().filter_map(|(v, _)| v.pak).collect();
     if let Some(&n) = numbers
         .iter()
@@ -741,12 +787,8 @@ pub fn set_pak(
         return Err(SidecarError::StalePak(n));
     }
     let refs: Vec<&InstalledVpk> = ranked.iter().map(|(v, _)| *v).collect();
-    let order: Vec<&InstalledMod> = mods
-        .iter()
-        .filter(|m| m.load_position() != u32::MAX)
-        .collect();
     let plan = addons::plan_renumber(&refs, &numbers)?;
-    apply_plan(addons, &order, &plan)
+    apply_plan(&shard_dir, &shard_order, &plan)
 }
 
 /// Give single VPKs new pak numbers, leaving every other file where it is:

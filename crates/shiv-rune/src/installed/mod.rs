@@ -20,6 +20,7 @@ use shiv_core::drift::{self, Drift, Published};
 use shiv_core::registry::{AddedSource, split_mod_id};
 use shiv_core::reset::{Backup, latest_backup};
 use shiv_core::sidecar::{self, InstalledMod};
+use shiv_core::vpk_inspect::ConflictReport;
 use shiv_repair::RepairStatus;
 
 use crate::activity::ActivityState;
@@ -117,6 +118,9 @@ pub(crate) struct InstalledState {
     pub(crate) edit_notes_input: TextEdit,
     pub(crate) uninstall_confirm: Option<String>,
     pub(crate) banner: Option<(Tone, String)>,
+    pub(crate) conflicts: Option<ConflictReport>,
+    pub(crate) conflicts_modal_open: bool,
+    pub(crate) conflict_counts: BTreeMap<String, usize>,
     pub(crate) transfers: BTreeMap<String, ActiveTransferBar>,
     pub(crate) local_modal: Option<LocalInstallModal>,
     pub(crate) update_file_modal: Option<UpdateFileModal>,
@@ -148,6 +152,9 @@ impl InstalledState {
             edit_notes_input: TextEdit::new(""),
             uninstall_confirm: None,
             banner: None,
+            conflicts: None,
+            conflicts_modal_open: false,
+            conflict_counts: BTreeMap::new(),
             transfers: BTreeMap::new(),
             local_modal: None,
             update_file_modal: None,
@@ -247,11 +254,24 @@ impl InstalledState {
         });
     }
 
+    pub(crate) fn set_conflicts(&mut self, mut report: ConflictReport) {
+        report.conflicts.clear();
+        report.conflicts.shrink_to_fit();
+        let mut counts = BTreeMap::new();
+        for pair in &report.pairs {
+            *counts.entry(pair.loser_id.clone()).or_insert(0) += pair.file_count;
+        }
+        self.conflict_counts = counts;
+        self.conflicts = Some(report);
+        self.bump_list_version();
+    }
+
     pub(crate) fn has_modal(&self) -> bool {
         self.local_modal.is_some()
             || self.update_file_modal.is_some()
             || self.edit_modal.is_some()
             || self.restore_modal.is_some()
+            || self.conflicts_modal_open
     }
 
     pub(crate) fn updatable_ids(&self) -> Vec<String> {

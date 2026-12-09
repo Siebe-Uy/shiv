@@ -11,12 +11,9 @@
 //! order, the source files are never changed, and which document key became
 //! which mod is remembered so a re-import does not duplicate anything.
 //!
-//! Shiv has profiles and crosshairs, but the interchange view of them does
-//! not map one to one onto Shiv's folder-per-profile layout, so an export
-//! writes the active profile's state as each mod's `enabled` and `order`
-//! (which is what the format asks of a manager without exported profiles),
-//! and an import brings the mods into the active profile, ignoring the
-//! `profiles` and `crosshairs` sections.
+//! Shiv supports exporting active profile metadata and crosshair convars
+//! into `profiles` / `crosshairs` sections alongside mods, and can extract
+//! bundled crosshairs on import when requested.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -385,6 +382,8 @@ pub struct BundlePreview {
     pub profile_name: Option<String>,
     pub mod_count: usize,
     pub enabled_count: usize,
+    pub profile_count: usize,
+    pub crosshair_count: usize,
     pub warnings: Vec<String>,
 }
 
@@ -412,6 +411,8 @@ pub fn inspect(path: &Path) -> Result<BundlePreview, InterchangeError> {
         profile_name,
         mod_count: doc.mods.len(),
         enabled_count,
+        profile_count: doc.profiles.len(),
+        crosshair_count: doc.crosshairs.len(),
         warnings: doc.warnings,
     })
 }
@@ -473,6 +474,32 @@ pub fn export_into(
     export_into_with_profile(addons, root, None, remote_of)
 }
 
+/// Like [`export_with_profile`], also writing `profiles` and `crosshairs`
+/// sections into the bundle manifest when provided.
+///
+/// # Errors
+///
+/// As [`export`].
+pub fn export_with_extras(
+    addons: &Path,
+    dest: &Path,
+    profile_name: Option<&str>,
+    profiles: Vec<InterchangeProfile>,
+    crosshairs: Vec<InterchangeCrosshair>,
+    remote_of: &dyn Fn(&str) -> Option<RemoteRef>,
+) -> Result<ExportReport, InterchangeError> {
+    let root = dest.join(format!("{EXPORT_PREFIX}{}", unix_now()));
+    let root = unique_folder(root);
+    fs::create_dir_all(&root).map_err(|source| InterchangeError::Io {
+        path: root.clone(),
+        source,
+    })?;
+    if root.join(MANIFEST).exists() {
+        return Err(InterchangeError::DestinationExists(root));
+    }
+    export_into_with_extras(addons, &root, profile_name, profiles, crosshairs, remote_of)
+}
+
 /// [`export_into`] recording an optional `profile_name` in the manifest.
 ///
 /// # Errors
@@ -484,10 +511,56 @@ pub fn export_into_with_profile(
     profile_name: Option<&str>,
     remote_of: &dyn Fn(&str) -> Option<RemoteRef>,
 ) -> Result<ExportReport, InterchangeError> {
+    export_into_with_extras(
+        addons,
+        root,
+        profile_name,
+        Vec::new(),
+        Vec::new(),
+        remote_of,
+    )
+}
+
+fn build_export_profiles(
+    profiles: Vec<InterchangeProfile>,
+    entries: &[InterchangeMod],
+) -> Vec<InterchangeProfile> {
+    profiles
+        .into_iter()
+        .map(|mut prof| {
+            if prof.mods.is_empty() && !entries.is_empty() {
+                prof.mods = entries
+                    .iter()
+                    .map(|e| ProfileEntry {
+                        mod_key: e.key.clone(),
+                        enabled: e.enabled,
+                        order: e.order,
+                    })
+                    .collect();
+            }
+            prof
+        })
+        .collect()
+}
+
+/// [`export_into_with_profile`], also writing `profiles` and `crosshairs`
+/// sections when provided.
+///
+/// # Errors
+///
+/// As [`export`].
+pub fn export_into_with_extras(
+    addons: &Path,
+    root: &Path,
+    profile_name: Option<&str>,
+    profiles: Vec<InterchangeProfile>,
+    crosshairs: Vec<InterchangeCrosshair>,
+    remote_of: &dyn Fn(&str) -> Option<RemoteRef>,
+) -> Result<ExportReport, InterchangeError> {
     if root.join(MANIFEST).exists() {
         return Err(InterchangeError::DestinationExists(root.to_path_buf()));
     }
-    let mods = sidecar::group(addons);
+    let mods = sidecar::group_all_shards(addons);
     let io_err = |path: PathBuf| move |source| InterchangeError::Io { path, source };
     let files_dir = root.join("files");
     fs::create_dir_all(&files_dir).map_err(io_err(files_dir.clone()))?;
@@ -545,6 +618,15 @@ pub fn export_into_with_profile(
         report.exported.push(name);
     }
 
+    let mut contents = vec!["mods".to_owned()];
+    let built_profiles = build_export_profiles(profiles, &entries);
+    if !built_profiles.is_empty() {
+        contents.push("profiles".to_owned());
+    }
+    if !crosshairs.is_empty() {
+        contents.push("crosshairs".to_owned());
+    }
+
     let document = Document {
         format: FORMAT.into(),
         version: VERSION,
@@ -557,10 +639,10 @@ pub fn export_into_with_profile(
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
         }),
-        contents: Some(vec!["mods".into()]),
+        contents: Some(contents),
         mods: entries,
-        profiles: Vec::new(),
-        crosshairs: Vec::new(),
+        profiles: built_profiles,
+        crosshairs,
         warnings: report
             .skipped
             .iter()
@@ -1196,6 +1278,24 @@ fn install_from_bundle(
     Ok(sc)
 }
 
+/// Extract the active (or first) valid crosshair config from an interchange
+/// bundle's `crosshairs` list.
+///
+/// # Errors
+///
+/// Same errors as [`read_manifest`].
+pub fn import_crosshair(
+    path: &Path,
+) -> Result<Option<crate::crosshair::CrosshairConfig>, InterchangeError> {
+    let (_, doc) = read_manifest(path)?;
+    let chosen = doc
+        .crosshairs
+        .iter()
+        .find(|c| c.active)
+        .or_else(|| doc.crosshairs.first());
+    Ok(chosen.and_then(|c| crate::crosshair::from_convar_map(&c.convars)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1258,6 +1358,79 @@ mod tests {
         assert!(
             matches!(err, InterchangeError::Io { ref source, .. } if source.kind() == io::ErrorKind::InvalidData),
             "{err:?}"
+        );
+    }
+
+    #[test]
+    fn export_with_extras_and_import_crosshair_round_trip() {
+        let work = tempfile::tempdir().expect("tempdir");
+        let root = work.path().join("game");
+        let addons = root.join("citadel").join("addons");
+        let bundle_dir = work.path().join("bundle");
+        fs::create_dir_all(&addons).expect("addons");
+        fs::create_dir_all(&bundle_dir).expect("bundle");
+        fs::write(addons.join("pak01_dir.vpk"), b"vpk-bytes").expect("vpk");
+        sidecar::write(
+            &addons,
+            &Sidecar {
+                mod_id: "mod-comp-1".into(),
+                name: "Comp HUD".into(),
+                version: Some("1.0".into()),
+                version_label: None,
+                thumbnail_url: None,
+                vpks: vec!["pak01_dir.vpk".into()],
+                nsfw: None,
+                hero: None,
+                category: None,
+                notes: None,
+                source: None,
+                stamps: None,
+                unverified: None,
+                files: None,
+            },
+        )
+        .expect("sidecar");
+
+        let cfg = crate::crosshair::CrosshairConfig {
+            gap: -2.0,
+            width: 5.0,
+            ..crate::crosshair::CrosshairConfig::default()
+        };
+        let profile = InterchangeProfile {
+            key: "default".to_owned(),
+            name: "Comp".to_owned(),
+            active: true,
+            description: None,
+            mods: Vec::new(),
+            crosshair_key: Some("active".to_owned()),
+            autoexec: None,
+        };
+        let ch = InterchangeCrosshair {
+            key: "active".to_owned(),
+            name: "Active".to_owned(),
+            active: true,
+            convars: crate::crosshair::to_convar_map(&cfg),
+        };
+        export_into_with_extras(
+            &addons,
+            &bundle_dir,
+            Some("Comp"),
+            vec![profile],
+            vec![ch],
+            &|_| None,
+        )
+        .expect("export with extras");
+
+        let preview = inspect(&bundle_dir).expect("inspect");
+        assert_eq!(preview.profile_count, 1);
+        assert_eq!(preview.crosshair_count, 1);
+        let (_dir, doc) = read_manifest(&bundle_dir).expect("read manifest");
+        assert_eq!(doc.mods.len(), 1);
+        assert_eq!(doc.profiles[0].mods.len(), 1);
+        assert_eq!(doc.profiles[0].mods[0].mod_key, doc.mods[0].key);
+        assert_eq!(
+            import_crosshair(&bundle_dir).expect("import crosshair"),
+            Some(cfg)
         );
     }
 }

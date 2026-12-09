@@ -5,14 +5,15 @@ use rune::tok::{radius, type_};
 use rune::{Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar, SegmentedControl,
-    State as KitState,
+    State as KitState, Switch,
 };
 use shiv_app::format::fmt_bytes;
 
 use super::worker::{
     copy_share_code, delete_profile, duplicate_profile, enable_profiles, export_profile_bundle,
-    fetch_share_code, generate_share_code, open_profile_folder, pick_interchange_bundle, refresh,
-    run_bundle_import, run_share_import, submit_edit_modal, switch_profile,
+    fetch_share_code, generate_share_code, load_detected_bundle, load_modprofile_file,
+    open_profile_folder, pick_interchange_bundle, refresh, run_bundle_import, run_share_import,
+    scan_detected_managers, submit_edit_modal, switch_profile,
 };
 use super::{
     BundleDest, Hooks, ImportModal, ImportTab, ProfileRow, ProfilesState, ShareCodeModal,
@@ -831,6 +832,75 @@ fn edit_modal_view<S: 'static>(
     ))
 }
 
+fn bundle_preview_card<S: 'static>(
+    mut body: El,
+    modal: &ImportModal,
+    summary: &shiv_core::interchange::BundlePreview,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let src = summary.profile_name.as_deref().unwrap_or("-");
+    let mut info = col()
+        .w_full()
+        .padding(10.0)
+        .gap(4.0)
+        .radius(radius::SM)
+        .fill(p.sunken)
+        .border(1.0, p.border)
+        .child(
+            text(i18n::profiles_import_source_summary(
+                if summary.manager.is_empty() {
+                    "-"
+                } else {
+                    &summary.manager
+                },
+                src,
+                summary.enabled_count,
+                summary.mod_count,
+            ))
+            .font(type_::LABEL)
+            .color(p.text)
+            .wrap(),
+        );
+    if summary.profile_count > 0 || summary.crosshair_count > 0 {
+        info = info.child(
+            text(i18n::profiles_import_bundle_extras(
+                summary.profile_count,
+                summary.crosshair_count,
+            ))
+            .font(type_::LABEL)
+            .color(p.text_muted),
+        );
+    }
+    if let Some(path) = &modal.bundle_path {
+        info = info.child(
+            text(path.display().to_string())
+                .font(MICRO_MONO)
+                .color(p.text_subtle)
+                .truncate(),
+        );
+    }
+    body = body.child(info);
+    if summary.crosshair_count > 0 {
+        let apply_val = modal.apply_crosshair;
+        body = body.child(
+            el().key("prof-import-apply-crosshair").child(
+                Switch::new(apply_val)
+                    .label(i18n::profiles_import_bundle_apply_crosshair())
+                    .on_toggle(move |s: &mut S| {
+                        if let Some(m) = write(s).import_modal.as_mut() {
+                            m.apply_crosshair = !apply_val;
+                        }
+                    })
+                    .build(kit),
+            ),
+        );
+    }
+    body
+}
+
 fn import_bundle_body<S: 'static>(
     state: &ProfilesState,
     modal: &ImportModal,
@@ -857,38 +927,7 @@ fn import_bundle_body<S: 'static>(
     );
 
     if let Some(summary) = &modal.bundle_preview {
-        let src = summary.profile_name.as_deref().unwrap_or("-");
-        let mut info = col()
-            .w_full()
-            .padding(10.0)
-            .gap(4.0)
-            .radius(radius::SM)
-            .fill(p.sunken)
-            .border(1.0, p.border)
-            .child(
-                text(i18n::profiles_import_source_summary(
-                    if summary.manager.is_empty() {
-                        "-"
-                    } else {
-                        &summary.manager
-                    },
-                    src,
-                    summary.enabled_count,
-                    summary.mod_count,
-                ))
-                .font(type_::LABEL)
-                .color(p.text)
-                .wrap(),
-            );
-        if let Some(path) = &modal.bundle_path {
-            info = info.child(
-                text(path.display().to_string())
-                    .font(MICRO_MONO)
-                    .color(p.text_subtle)
-                    .truncate(),
-            );
-        }
-        body = body.child(info);
+        body = bundle_preview_card(body, modal, summary, p, kit, hooks);
     }
 
     let dest_labels = [
@@ -1045,6 +1084,102 @@ fn share_progress_frac(done: usize, total: usize) -> Option<f32> {
     (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0))
 }
 
+fn import_detect_body<S: 'static>(
+    modal: &ImportModal,
+    locked: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let mut scan_btn = Button::new(if modal.busy {
+        i18n::profiles_detect_scanning()
+    } else {
+        i18n::profiles_detect_rescan()
+    })
+    .variant(ButtonVariant::Outline)
+    .control_size(ControlSize::Regular)
+    .on_press(move |s: &mut S| scan_detected_managers(s, hooks));
+    if locked {
+        scan_btn = scan_btn.state(KitState::Disabled);
+    }
+
+    let mut body = col()
+        .w_full()
+        .gap(10.0)
+        .child(row().child(el().key("prof-detect-scan").child(scan_btn.build(kit))));
+
+    if modal.detect_ran && modal.detected_managers.is_empty() {
+        return body.child(
+            text(i18n::profiles_detect_empty())
+                .font(type_::LABEL)
+                .color(p.text_muted)
+                .wrap(),
+        );
+    }
+
+    for (idx, mgr) in modal.detected_managers.iter().enumerate() {
+        let mut card = col()
+            .w_full()
+            .padding(10.0)
+            .gap(6.0)
+            .radius(radius::SM)
+            .fill(p.sunken)
+            .border(1.0, p.border)
+            .child(text(mgr.name).font(type_::LABEL).color(p.text))
+            .child(
+                text(mgr.root.display().to_string())
+                    .font(MICRO_MONO)
+                    .color(p.text_subtle)
+                    .truncate(),
+            )
+            .child(
+                text(i18n::profiles_detect_summary(
+                    mgr.bundle_paths.len(),
+                    mgr.modprofile_paths.len(),
+                    mgr.mod_count,
+                ))
+                .font(type_::LABEL)
+                .color(p.text_muted),
+            );
+        let mut actions = row().w_full().gap(6.0).wrap();
+        for (b_idx, bundle) in mgr.bundle_paths.iter().take(3).enumerate() {
+            let bundle_clone = bundle.clone();
+            let mut bbtn = Button::new(i18n::profiles_detect_import_bundle())
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut S| load_detected_bundle(s, bundle_clone.clone(), hooks));
+            if locked {
+                bbtn = bbtn.state(KitState::Disabled);
+            }
+            actions = actions.child(
+                el().key(format!("prof-detect-bundle-{idx}-{b_idx}"))
+                    .child(bbtn.build(kit)),
+            );
+        }
+        for (mp_idx, mp) in mgr.modprofile_paths.iter().take(3).enumerate() {
+            let mp_clone = mp.clone();
+            let mp_name = mp.file_stem().map_or_else(
+                || "profile".to_owned(),
+                |s| s.to_string_lossy().into_owned(),
+            );
+            let mut mbtn = Button::new(i18n::profiles_detect_load_profile(&mp_name))
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut S| load_modprofile_file(s, mp_clone.clone(), hooks));
+            if locked {
+                mbtn = mbtn.state(KitState::Disabled);
+            }
+            actions = actions.child(
+                el().key(format!("prof-detect-mp-{idx}-{mp_idx}"))
+                    .child(mbtn.build(kit)),
+            );
+        }
+        card = card.child(actions);
+        body = body.child(card);
+    }
+    body
+}
+
 fn import_modal_view<S: 'static>(
     state: &ProfilesState,
     game_running: bool,
@@ -1059,20 +1194,32 @@ fn import_modal_view<S: 'static>(
     let tabs = [
         i18n::profiles_import_tab_bundle(),
         i18n::profiles_import_tab_share(),
+        i18n::profiles_import_tab_detect(),
     ];
-    let tab_idx = usize::from(modal.tab == ImportTab::ShareCode);
+    let tab_idx = match modal.tab {
+        ImportTab::Bundle => 0,
+        ImportTab::ShareCode => 1,
+        ImportTab::Detect => 2,
+    };
     let switcher = SegmentedControl::new(&tabs, Some(tab_idx))
         .fit()
         .on_pick(move |s: &mut S, i, _tx| {
+            let mut scan = false;
             if let Some(m) = write(s).import_modal.as_mut()
                 && !m.busy
             {
-                m.tab = if i == 0 {
-                    ImportTab::Bundle
-                } else {
-                    ImportTab::ShareCode
+                m.tab = match i {
+                    0 => ImportTab::Bundle,
+                    1 => ImportTab::ShareCode,
+                    _ => {
+                        scan = !m.detect_ran;
+                        ImportTab::Detect
+                    }
                 };
                 m.error = None;
+            }
+            if scan {
+                scan_detected_managers(s, hooks);
             }
         })
         .build(kit);
@@ -1080,6 +1227,7 @@ fn import_modal_view<S: 'static>(
     let body = match modal.tab {
         ImportTab::Bundle => import_bundle_body(state, modal, locked, p, kit, hooks),
         ImportTab::ShareCode => import_share_body(state, modal, locked, p, kit, hooks),
+        ImportTab::Detect => import_detect_body(modal, locked, p, kit, hooks),
     };
 
     let mut card = col()
@@ -1126,6 +1274,7 @@ fn import_modal_view<S: 'static>(
                 footer_btns.push(el().key("prof-share-import-submit").child(btn.build(kit)));
             }
         }
+        ImportTab::Detect => {}
     }
     card = card.child(ui_kit::modal_footer(footer_btns));
 

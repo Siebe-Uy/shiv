@@ -7,15 +7,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use shiv_api::{Client, ModDto, SharedProfileMod};
+use shiv_api::{Client, GameBananaClient, ModDto, SharedProfileMod};
 use shiv_app::game_locator::locate_game;
+use shiv_app::link_target::{self, LinkTarget};
 use shiv_app::runtime::{open_system_folder, spawn_worker};
+use shiv_core::crosshair;
 use shiv_core::game::{self, GamePaths};
 use shiv_core::install::{InstallGuard, ModMeta, install_with_cancel};
-use shiv_core::interchange::{self, BundlePreview, ImportReport, RemoteRef};
+use shiv_core::interchange::{
+    self, BundlePreview, ImportReport, InterchangeCrosshair, InterchangeProfile, RemoteRef,
+};
+use shiv_core::migrate::{self, DetectedManager, Mp1Profile};
 use shiv_core::profiles::{self, ProfileSummary};
 
-use super::{BundleDest, Hooks, ProfileRow, ResolvedShareMod, SharePreview};
+use super::{BundleDest, Hooks, ImportTab, ProfileRow, ResolvedShareMod, SharePreview};
 use crate::clipboard;
 use crate::i18n;
 use crate::ui_kit::Tone;
@@ -339,10 +344,36 @@ pub(crate) fn export_profile_bundle<S: 'static>(
                     )
                 })
                 .collect();
-            let report = interchange::export_into_with_profile(
+            let mut crosshairs = Vec::new();
+            let crosshair_key = if let Ok(steam) = crosshair::locate_steam()
+                && let Ok(user_dir) = crosshair::user_dir(&steam)
+                && let Ok(Some(cfg)) = crosshair::load(&paths, &user_dir)
+            {
+                crosshairs.push(InterchangeCrosshair {
+                    key: "active".to_owned(),
+                    name: "Active".to_owned(),
+                    active: true,
+                    convars: crosshair::to_convar_map(&cfg),
+                });
+                Some("active".to_owned())
+            } else {
+                None
+            };
+            let prof_entry = InterchangeProfile {
+                key: id.clone(),
+                name: profile_name.clone(),
+                active: true,
+                description: None,
+                mods: Vec::new(),
+                crosshair_key,
+                autoexec: None,
+            };
+            let report = interchange::export_into_with_extras(
                 &source_dir,
                 &dest,
                 Some(&profile_name),
+                vec![prof_entry],
+                crosshairs,
                 &|mod_id| remote_map.get(mod_id).cloned(),
             )
             .map_err(|e| e.to_string())?;
@@ -438,6 +469,67 @@ pub(crate) fn pick_interchange_bundle<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     );
 }
 
+/// Worker body: imports an Interchange bundle and optionally applies its crosshair.
+fn import_bundle_blocking(
+    bundle_path: &Path,
+    target: BundleDest,
+    name: &str,
+    desc: &str,
+    apply_crosshair: bool,
+) -> Result<(ImportReport, Option<String>), String> {
+    let paths = locate_game().map_err(|e| e.to_string())?;
+    if game::running_at(&paths.root) {
+        return Err(i18n::profiles_game_running_locked().into());
+    }
+    let report = match target {
+        BundleDest::NewProfile => {
+            let clean = profiles::check_new_name(&paths, name).map_err(|e| e.to_string())?;
+            let staged = profiles::staging_dir(&paths).map_err(|e| e.to_string())?;
+            let run = (|| -> Result<ImportReport, String> {
+                let report = interchange::import_into(
+                    bundle_path,
+                    &staged,
+                    &paths,
+                    || game::running_at(&paths.root),
+                    &|_| None,
+                )
+                .map_err(|e| e.to_string())?;
+                let desc_opt = (!desc.is_empty()).then_some(desc);
+                profiles::commit_staged_with_description(&paths, &staged, &clean, desc_opt)
+                    .map_err(|e| e.to_string())?;
+                Ok(report)
+            })();
+            if run.is_err() {
+                let _ = fs::remove_dir_all(&staged);
+            }
+            run?
+        }
+        BundleDest::ActiveProfile => interchange::import(
+            bundle_path,
+            &paths,
+            || game::running_at(&paths.root),
+            &|_| None,
+        )
+        .map_err(|e| e.to_string())?,
+    };
+    let mut warning = None;
+    if apply_crosshair {
+        match interchange::import_crosshair(bundle_path) {
+            Ok(Some(cfg)) => {
+                let res = crosshair::locate_steam()
+                    .and_then(|steam| crosshair::user_dir(&steam))
+                    .and_then(|user_dir| crosshair::apply(&paths, &user_dir, &cfg));
+                if let Err(err) = res {
+                    warning = Some(format!("Crosshair not applied: {err}"));
+                }
+            }
+            Ok(None) => {}
+            Err(err) => warning = Some(format!("Crosshair not read: {err}")),
+        }
+    }
+    Ok((report, warning))
+}
+
 pub(crate) fn run_bundle_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let Some(handle) = (hooks.handle_of)(s) else {
@@ -456,6 +548,7 @@ pub(crate) fn run_bundle_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let target = modal.bundle_dest;
+    let apply_crosshair = modal.apply_crosshair;
     if target == BundleDest::NewProfile && name.is_empty() {
         modal.error = Some(i18n::profiles_err_name_required().into());
         return;
@@ -466,58 +559,27 @@ pub(crate) fn run_bundle_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 
     spawn_worker(
         "shiv-rune-import-bundle",
-        move || -> Result<ImportReport, String> {
-            let paths = locate_game().map_err(|e| e.to_string())?;
-            if game::running_at(&paths.root) {
-                return Err(i18n::profiles_game_running_locked().into());
-            }
-            match target {
-                BundleDest::NewProfile => {
-                    let clean =
-                        profiles::check_new_name(&paths, &name).map_err(|e| e.to_string())?;
-                    let staged = profiles::staging_dir(&paths).map_err(|e| e.to_string())?;
-                    let run = (|| -> Result<ImportReport, String> {
-                        let report = interchange::import_into(
-                            &bundle_path,
-                            &staged,
-                            &paths,
-                            || game::running_at(&paths.root),
-                            &|_| None,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        let desc_opt = (!desc.is_empty()).then_some(desc.as_str());
-                        profiles::commit_staged_with_description(&paths, &staged, &clean, desc_opt)
-                            .map_err(|e| e.to_string())?;
-                        Ok(report)
-                    })();
-                    if run.is_err() {
-                        let _ = fs::remove_dir_all(&staged);
-                    }
-                    run
-                }
-                BundleDest::ActiveProfile => interchange::import(
-                    &bundle_path,
-                    &paths,
-                    || game::running_at(&paths.root),
-                    &|_| None,
-                )
-                .map_err(|e| e.to_string()),
-            }
-        },
+        move || import_bundle_blocking(&bundle_path, target, &name, &desc, apply_crosshair),
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
                 match res {
-                    Ok(Ok(report)) => {
+                    Ok(Ok((report, warning))) => {
                         p.import_modal = None;
-                        p.banner = Some((
-                            Tone::Ok,
-                            i18n::profiles_import_bundle_done(
-                                report.installed.len(),
-                                report.adopted.len(),
-                                report.skipped.len(),
-                            ),
-                        ));
+                        let mut msg = i18n::profiles_import_bundle_done(
+                            report.installed.len(),
+                            report.adopted.len(),
+                            report.skipped.len(),
+                        );
+                        let tone = if let Some(w) = warning {
+                            msg.push_str("  (");
+                            msg.push_str(&w);
+                            msg.push(')');
+                            Tone::Warn
+                        } else {
+                            Tone::Ok
+                        };
+                        p.banner = Some((tone, msg));
                         refresh(app, true, hooks);
                         if target == BundleDest::ActiveProfile {
                             on_switched(app);
@@ -564,13 +626,9 @@ fn resolve_shared_mods(
             .submission_type
             .as_deref()
             .map(|t| t.eq_ignore_ascii_case("sound"));
-        let dto = catalog
-            .iter()
-            .find(|c| {
-                c.remote_id == shared.remote_id
-                    && want_audio.is_none_or(|audio| c.is_audio == audio)
-            })
-            .or_else(|| catalog.iter().find(|c| c.remote_id == shared.remote_id));
+        let dto = catalog.iter().find(|c| {
+            c.remote_id == shared.remote_id && want_audio.is_none_or(|audio| c.is_audio == audio)
+        });
         if let Some(dto) = dto {
             matched.push(ResolvedShareMod {
                 dto: dto.clone(),
@@ -609,23 +667,193 @@ pub(crate) fn fetch_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let code_for_ui = code.clone();
     spawn_worker(
         "shiv-rune-fetch-share",
-        move || -> Result<SharePreview, String> {
-            let shared = Client::new(&api_url)
-                .get_profile(&code)
-                .map_err(|e| e.to_string())?;
-            let (matched, missing) =
-                resolve_shared_mods(&shared.payload.mods, &shared.payload.load_order, &catalog);
-            Ok(SharePreview {
-                schema_version: shared.version,
-                total_mods: shared.payload.mods.len(),
-                matched,
-                missing_remote_ids: missing,
-            })
+        move || -> Result<(Option<String>, SharePreview), String> {
+            resolve_share_input_blocking(&api_url, &code, &catalog)
         },
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                let suggest = p.next_copy_name(&format!("Shared {code_for_ui}"));
+                let empty_name = p.import_name_input.text.trim().is_empty();
+                let mut set_name = None;
+                let fallback_label = if code_for_ui.len() > 24 {
+                    "Imported Profile".to_owned()
+                } else {
+                    format!("Shared {code_for_ui}")
+                };
+                let suggest_fallback = p.next_copy_name(&fallback_label);
+                let suggest_custom = res
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.as_ref().ok())
+                    .and_then(|(name, _)| name.as_deref())
+                    .map(|n| p.next_copy_name(n));
+                let Some(modal) = p.import_modal.as_mut() else {
+                    return;
+                };
+                modal.busy = false;
+                match res {
+                    Ok(Ok((_, preview))) => {
+                        if empty_name {
+                            set_name = Some(suggest_custom.unwrap_or(suggest_fallback));
+                        }
+                        modal.share_preview = Some(preview);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        modal.error = Some(err);
+                    }
+                }
+                if let Some(n) = set_name {
+                    p.import_name_input = rune::TextEdit::new(&n);
+                }
+            });
+        },
+    );
+}
+
+/// Worker body: resolves a DMM share code, `mp1:` code, or GameBanana collection URL.
+fn resolve_share_input_blocking(
+    api_url: &str,
+    code: &str,
+    catalog: &[ModDto],
+) -> Result<(Option<String>, SharePreview), String> {
+    if code
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case("mp1:"))
+    {
+        let prof = migrate::decode_mp1_code(code).map_err(|e| e.to_string())?;
+        return Ok((prof.name.clone(), preview_from_mp1(&prof, "mp1", catalog)));
+    }
+    if let Ok(Some(LinkTarget::GameBananaCollection { id })) = link_target::classify(code) {
+        let col = GameBananaClient::default()
+            .collection(&id)
+            .map_err(|e| e.to_string())?;
+        let mut seen = std::collections::BTreeSet::new();
+        let shared_mods: Vec<SharedProfileMod> = col
+            .items
+            .iter()
+            .filter(|item| {
+                (item.model_name.eq_ignore_ascii_case("mod")
+                    || item.model_name.eq_ignore_ascii_case("sound"))
+                    && seen.insert((item.model_name.to_ascii_lowercase(), item.id.clone()))
+            })
+            .map(|item| SharedProfileMod {
+                remote_id: item.id.clone(),
+                submission_type: Some(item.model_name.clone()),
+                selected_download: None,
+                selected_downloads: None,
+                file_tree: None,
+            })
+            .collect();
+        let (matched, missing) = resolve_shared_mods(&shared_mods, &[], catalog);
+        return Ok((
+            Some(col.name),
+            SharePreview {
+                schema_version: format!("GameBanana #{}", col.id),
+                total_mods: shared_mods.len(),
+                matched,
+                missing_remote_ids: missing,
+            },
+        ));
+    }
+    let shared = Client::new(api_url)
+        .get_profile(code)
+        .map_err(|e| e.to_string())?;
+    let (matched, missing) =
+        resolve_shared_mods(&shared.payload.mods, &shared.payload.load_order, catalog);
+    Ok((
+        None,
+        SharePreview {
+            schema_version: shared.version,
+            total_mods: shared.payload.mods.len(),
+            matched,
+            missing_remote_ids: missing,
+        },
+    ))
+}
+
+fn preview_from_mp1(prof: &Mp1Profile, label: &str, catalog: &[ModDto]) -> SharePreview {
+    let shared_mods: Vec<SharedProfileMod> = prof
+        .mods
+        .iter()
+        .filter(|m| m.enabled)
+        .map(|m| SharedProfileMod {
+            remote_id: m.remote_id.clone(),
+            submission_type: Some(if m.is_audio { "sound" } else { "mod" }.to_owned()),
+            selected_download: None,
+            selected_downloads: None,
+            file_tree: None,
+        })
+        .collect();
+    let (matched, missing) = resolve_shared_mods(&shared_mods, &[], catalog);
+    SharePreview {
+        schema_version: label.to_owned(),
+        total_mods: shared_mods.len(),
+        matched,
+        missing_remote_ids: missing,
+    }
+}
+
+pub(crate) fn scan_detected_managers<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let Some(modal) = write(s).import_modal.as_mut() else {
+        return;
+    };
+    if modal.busy {
+        return;
+    }
+    modal.busy = true;
+    modal.error = None;
+
+    spawn_worker(
+        "shiv-rune-detect-managers",
+        || -> Vec<DetectedManager> { migrate::detect_managers() },
+        move |res| {
+            handle.update(move |app, _| {
+                if let Some(modal) = write(app).import_modal.as_mut() {
+                    modal.busy = false;
+                    modal.detect_ran = true;
+                    match res {
+                        Ok(found) => modal.detected_managers = found,
+                        Err(err) => modal.error = Some(err),
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn load_detected_bundle<S: 'static>(s: &mut S, path: PathBuf, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let Some(modal) = write(s).import_modal.as_mut() else {
+        return;
+    };
+    if modal.busy {
+        return;
+    }
+    modal.busy = true;
+    modal.error = None;
+
+    spawn_worker(
+        "shiv-rune-inspect-detected-bundle",
+        move || -> Result<(PathBuf, BundlePreview), String> {
+            let summary = interchange::inspect(&path).map_err(|e| e.to_string())?;
+            Ok((path, summary))
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                let suggested = res
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.as_ref().ok())
+                    .and_then(|(_, sum)| sum.profile_name.clone())
+                    .map(|n| p.next_copy_name(&n));
                 let empty_name = p.import_name_input.text.trim().is_empty();
                 let mut set_name = None;
                 let Some(modal) = p.import_modal.as_mut() else {
@@ -633,15 +861,72 @@ pub(crate) fn fetch_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 };
                 modal.busy = false;
                 match res {
-                    Ok(Ok(preview)) => {
-                        if empty_name {
-                            set_name = Some(suggest);
+                    Ok(Ok((folder, summary))) => {
+                        modal.tab = ImportTab::Bundle;
+                        modal.bundle_path = Some(folder);
+                        modal.bundle_preview = Some(summary);
+                        if empty_name && let Some(n) = suggested {
+                            set_name = Some(n);
                         }
+                    }
+                    Ok(Err(err)) | Err(err) => modal.error = Some(err),
+                }
+                if let Some(n) = set_name {
+                    p.import_name_input = rune::TextEdit::new(&n);
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn load_modprofile_file<S: 'static>(s: &mut S, path: PathBuf, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let catalog = (hooks.catalog_snapshot)(s);
+    let Some(modal) = write(s).import_modal.as_mut() else {
+        return;
+    };
+    if modal.busy {
+        return;
+    }
+    modal.busy = true;
+    modal.error = None;
+
+    spawn_worker(
+        "shiv-rune-load-modprofile",
+        move || -> Result<(Option<String>, SharePreview), String> {
+            let prof = migrate::read_modprofile_file(&path).map_err(|e| e.to_string())?;
+            Ok((
+                prof.name.clone(),
+                preview_from_mp1(&prof, "modprofile", &catalog),
+            ))
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                let suggested = res
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.as_ref().ok())
+                    .and_then(|(n, _)| n.as_deref())
+                    .map(|n| p.next_copy_name(n));
+                let empty_name = p.import_name_input.text.trim().is_empty();
+                let mut set_name = None;
+                let Some(modal) = p.import_modal.as_mut() else {
+                    return;
+                };
+                modal.busy = false;
+                match res {
+                    Ok(Ok((_, preview))) => {
+                        modal.tab = ImportTab::ShareCode;
                         modal.share_preview = Some(preview);
+                        if empty_name && let Some(n) = suggested {
+                            set_name = Some(n);
+                        }
                     }
-                    Ok(Err(err)) | Err(err) => {
-                        modal.error = Some(err);
-                    }
+                    Ok(Err(err)) | Err(err) => modal.error = Some(err),
                 }
                 if let Some(n) = set_name {
                     p.import_name_input = rune::TextEdit::new(&n);

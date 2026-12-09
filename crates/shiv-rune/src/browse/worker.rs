@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use shiv_api::{
-    Client, DownloadFile, ModDto, NativeListing, from_json_bytes, is_safe_basename, origin_allowed,
+    Client, DownloadFile, GameBananaClient, ModDto, NativeListing, from_json_bytes,
+    is_safe_basename, origin_allowed,
 };
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
@@ -36,7 +37,7 @@ pub(crate) fn refresh_installed_ids<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             };
             let mut ids = BTreeSet::new();
             let mut files_by_id = BTreeMap::new();
-            for m in sidecar::group(&paths.addons) {
+            for m in sidecar::group_all_shards(&paths.addons) {
                 if let Some(sc) = m.sidecar {
                     if let Some(files) = sc.files {
                         let set: BTreeSet<String> = files
@@ -80,6 +81,31 @@ pub(crate) fn start_add_files<S: 'static>(s: &mut S, mod_id: String, hooks: Hook
     start_install_with_mode(s, mod_id, PickerInstallMode::Add, hooks);
 }
 
+/// Worker body: fetches mod downloads from Deadlock Mods API with GameBanana fallback.
+fn fetch_downloads_with_fallback(
+    api_base: &str,
+    remote_id: &str,
+    is_audio: bool,
+) -> Result<Vec<DownloadFile>, String> {
+    let client = Client::new(api_base);
+    let allow_gb = api_base == crate::DEFAULT_API_URL;
+    match client.downloads(remote_id) {
+        Ok(files) if !files.is_empty() || !allow_gb => Ok(files),
+        Ok(_) => GameBananaClient::default()
+            .download_files(remote_id, is_audio)
+            .or(Ok(Vec::new())),
+        Err(err) => {
+            if allow_gb {
+                GameBananaClient::default()
+                    .download_files(remote_id, is_audio)
+                    .map_err(|_| err.to_string())
+            } else {
+                Err(err.to_string())
+            }
+        }
+    }
+}
+
 fn start_install_with_mode<S: 'static>(
     s: &mut S,
     mod_id: String,
@@ -119,13 +145,11 @@ fn start_install_with_mode<S: 'static>(
     let _ = write_act;
 
     let remote_id = mod_dto.remote_id.clone();
+    let is_audio = mod_dto.is_audio;
     let empty_name = mod_dto.name.clone();
     spawn_worker(
         "shiv-rune-mod-downloads",
-        move || {
-            let client = Client::new(&api_base);
-            client.downloads(&remote_id).map_err(|e| e.to_string())
-        },
+        move || fetch_downloads_with_fallback(&api_base, &remote_id, is_audio),
         move |res| {
             handle.update(move |app, tx| {
                 write(app).active_installs.remove(&mod_id);
@@ -564,7 +588,7 @@ fn run_download_install_blocking<S: 'static>(
     }
 
     let conflicts = if mod_dto.hero.is_some() {
-        let g = sidecar::group(&paths.addons);
+        let g = sidecar::group_all_shards(&paths.addons);
         sidecar::conflicts_with(&g, &sc.mod_id, |_| None)
     } else {
         Vec::new()

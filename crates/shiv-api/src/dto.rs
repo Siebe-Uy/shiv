@@ -15,7 +15,7 @@ use crate::http::deserialize_null_default;
 /// missing any of them is invalid. A null in a non-Option field also makes the
 /// row invalid (`list_mods` skips such rows). Dates are kept as the ISO-8601 strings the API
 /// sends: they sort correctly as text and avoid a date dependency.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModDto {
     /// Remote (`GameBanana`) id; this is what `/v2/mods/{id}/downloads` takes.
@@ -61,14 +61,14 @@ pub struct ModDto {
 
 /// Extra per-mod data. Every part is optional and lenient: a bad entry here
 /// must never invalidate the mod row.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModMetadata {
     #[serde(default)]
     pub donation_links: Option<Vec<DonationLink>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct DonationLink {
     #[serde(default)]
     pub url: Option<String>,
@@ -314,8 +314,22 @@ pub(crate) struct ShareProfileResponse {
     pub error: Option<String>,
 }
 
+/// Serialize a catalog slice directly to `writer` as JSON.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Parse`] when serialization or writing fails.
+pub fn write_catalog_writer(writer: impl io::Write, mods: &[ModDto]) -> Result<(), ApiError> {
+    serde_json::to_writer(writer, mods).map_err(|e| ApiError::Parse(e.to_string()))
+}
+
 /// Stream-parse a JSON catalog array (`GET /v2/mods`) from `reader`, skipping invalid elements.
-pub(crate) fn parse_catalog_reader(
+///
+/// # Errors
+///
+/// Returns [`ApiError::Parse`] on malformed JSON syntax or [`ApiError::Network`]
+/// when reading `reader` fails.
+pub fn parse_catalog_reader(
     reader: impl io::Read,
     capacity_hint: usize,
 ) -> Result<Vec<ModDto>, ApiError> {

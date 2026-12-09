@@ -12,7 +12,7 @@ use shiv_app::runtime::{spawn_worker, wait_pid_exit};
 use shiv_core::game::{can_detect, running_at, running_pid_at};
 use shiv_core::health::{self, Finding, FindingKind};
 use shiv_core::launch::launch_cancellable;
-use shiv_core::mount::fix_addons_mount;
+use shiv_core::mount::sync_shard_mounts;
 use shiv_core::vanilla;
 use shiv_repair::{OverlayState, RepairStatus, apply_with, game_build, overlay_state, scan};
 
@@ -102,6 +102,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) write: fn(&mut S) -> &mut LaunchState,
     pub(crate) handle_of: fn(&S) -> Option<AppHandle<S>>,
     pub(crate) auto_fix_enabled: fn(&S) -> bool,
+    pub(crate) close_on_launch: fn(&S) -> bool,
     pub(crate) open_repair: fn(&mut S),
     pub(crate) on_repair_finished: fn(&mut S),
     pub(crate) on_game_toggled: fn(&mut S),
@@ -292,7 +293,7 @@ pub(crate) fn fix_mount<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         "shiv-rune-fix-mount",
         || -> Result<bool, String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
-            fix_addons_mount(&paths).map_err(|e| e.to_string())
+            sync_shard_mounts(&paths).map_err(|e| e.to_string())
         },
         move |res| {
             handle.update(move |app, _| {
@@ -328,6 +329,8 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
     st.cancel_signal = Arc::new((Mutex::new(false), Condvar::new()));
     let cancel = Arc::clone(&st.cancel_flag);
     let detect_supported = st.can_launch_vanilla;
+    let should_close = !vanilla_mode && (hooks.close_on_launch)(s);
+    let ui_handle = handle.clone();
 
     spawn_worker(
         "shiv-rune-launch",
@@ -353,6 +356,10 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
                 l.busy = false;
                 match res {
                     Ok(Ok(())) => {
+                        if should_close {
+                            ui_handle.quit();
+                            return;
+                        }
                         if detect_supported {
                             l.status_text = Some(i18n::launch_status_waiting_window().into());
                             start_watcher(app, hooks);

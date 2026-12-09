@@ -20,6 +20,7 @@ pub mod install;
 pub mod interchange;
 pub mod launch;
 pub mod link;
+pub mod migrate;
 pub mod mount;
 mod pak_slot;
 pub mod perf;
@@ -31,6 +32,7 @@ pub mod settings;
 pub mod sidecar;
 pub mod steam_user;
 pub mod timestamp;
+pub mod uri_handler;
 pub mod vanilla;
 pub mod vpk_inspect;
 
@@ -40,6 +42,13 @@ pub mod vpk_inspect;
 #[must_use]
 pub fn settings_dir() -> Option<std::path::PathBuf> {
     platform::config_dir().map(|d| d.join("shiv"))
+}
+
+/// Shiv's cache folder: `shiv` under the user's cache folder
+/// (`$XDG_CACHE_HOME` or `~/.cache`, `%LOCALAPPDATA%`, `~/Library/Caches`).
+#[must_use]
+pub fn cache_dir() -> Option<std::path::PathBuf> {
+    platform::cache_dir().map(|d| d.join("shiv"))
 }
 
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {

@@ -96,7 +96,7 @@ struct Index {
 /// Whether this platform can use profiles.
 #[must_use]
 pub const fn supported() -> bool {
-    cfg!(unix)
+    cfg!(any(unix, windows))
 }
 
 fn root(paths: &GamePaths) -> PathBuf {
@@ -198,7 +198,8 @@ pub fn commit_staged_with_description(
         .is_some_and(|n| n.starts_with(".import-") && crate::fs_util::is_plain_filename(n));
     let valid_dir = staged.parent() == Some(parent.as_path())
         && valid_name
-        && fs::symlink_metadata(staged).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        && fs::symlink_metadata(staged)
+            .is_ok_and(|m| m.is_dir() && !crate::fs_util::is_dir_link(&m));
     if !valid_dir {
         return Err(ProfileError::Unknown);
     }
@@ -245,11 +246,17 @@ fn link(target: &Path, at: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn link(target: &Path, at: &Path) -> io::Result<()> {
+    crate::fs_util::create_dir_junction(target, at)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn link(_target: &Path, _at: &Path) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
+#[cfg(unix)]
 fn point_addons(paths: &GamePaths, id: &str) -> io::Result<()> {
     let target = Path::new(DIR).join(id);
     let tmp = paths.addons.with_file_name("addons.shiv-link");
@@ -260,6 +267,72 @@ fn point_addons(paths: &GamePaths, id: &str) -> io::Result<()> {
     })
 }
 
+#[cfg(windows)]
+fn point_addons(paths: &GamePaths, id: &str) -> io::Result<()> {
+    let target = folder(paths, id);
+    let tmp = paths.addons.with_file_name("addons.shiv-link");
+    let old = paths.addons.with_file_name("addons.shiv-old");
+    if let Ok(meta) = fs::symlink_metadata(&tmp)
+        && crate::fs_util::is_dir_link(&meta)
+    {
+        let _ = crate::fs_util::remove_dir_link(&tmp);
+    }
+    if let Ok(meta) = fs::symlink_metadata(&old)
+        && crate::fs_util::is_dir_link(&meta)
+    {
+        let _ = crate::fs_util::remove_dir_link(&old);
+    }
+    link(&target, &tmp)?;
+    let had_existing = match fs::symlink_metadata(&paths.addons) {
+        Ok(meta) if crate::fs_util::is_dir_link(&meta) => {
+            fs::rename(&paths.addons, &old).inspect_err(|_| {
+                let _ = crate::fs_util::remove_dir_link(&tmp);
+            })?;
+            true
+        }
+        Ok(_) => {
+            let _ = crate::fs_util::remove_dir_link(&tmp);
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "addons is not a directory link",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => {
+            let _ = crate::fs_util::remove_dir_link(&tmp);
+            return Err(e);
+        }
+    };
+    if let Err(err) = fs::rename(&tmp, &paths.addons) {
+        if had_existing {
+            let _ = fs::rename(&old, &paths.addons);
+        }
+        let _ = crate::fs_util::remove_dir_link(&tmp);
+        return Err(err);
+    }
+    if had_existing {
+        let _ = crate::fs_util::remove_dir_link(&old);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn point_addons(_paths: &GamePaths, _id: &str) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+fn same_dir_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if cfg!(windows)
+        && let (Some(sa), Some(sb)) = (a.to_str(), b.to_str())
+    {
+        return sa.eq_ignore_ascii_case(sb);
+    }
+    false
+}
+
 fn active_id(paths: &GamePaths) -> Option<String> {
     let target = fs::read_link(&paths.addons).ok()?;
     let target = if target.is_relative() {
@@ -267,7 +340,15 @@ fn active_id(paths: &GamePaths) -> Option<String> {
     } else {
         target
     };
-    (target.parent()? == root(paths))
+    let target = crate::fs_util::strip_windows_verbatim(&target);
+    let root_dir = crate::fs_util::strip_windows_verbatim(&root(paths));
+    let parent = target.parent()?;
+    let matches_root = same_dir_path(parent, &root_dir)
+        || fs::canonicalize(&root_dir)
+            .ok()
+            .map(|c| crate::fs_util::strip_windows_verbatim(&c))
+            .is_some_and(|c| same_dir_path(parent, &c));
+    matches_root
         .then(|| {
             target
                 .file_name()?
@@ -343,12 +424,7 @@ fn clean_description(description: Option<&str>) -> Result<Option<String>, Profil
     Ok(Some(normalized))
 }
 
-/// Inspect a profile's mods in Source 2 load order along with enabled count and disk usage.
-///
-/// # Errors
-///
-/// Returns [`ProfileError::Unknown`] if `id` is not a valid existing profile directory.
-pub fn inspect_profile(paths: &GamePaths, id: &str) -> Result<ProfileSummary, ProfileError> {
+fn collect_profile_dirs(paths: &GamePaths, id: &str) -> Result<Vec<PathBuf>, ProfileError> {
     let dir = if is_set_up(paths) {
         safe_folder(paths, id)
             .filter(|d| d.is_dir())
@@ -359,7 +435,41 @@ pub fn inspect_profile(paths: &GamePaths, id: &str) -> Result<ProfileSummary, Pr
         return Err(ProfileError::Unknown);
     };
 
-    let grouped = crate::sidecar::group(&dir);
+    let mut dirs = Vec::new();
+    if is_set_up(paths) {
+        dirs.push(dir.clone());
+        let is_active = active_id(paths).as_deref() == Some(id);
+        let shards_root = dir.join(".shards");
+        for shard in 2..=crate::addons::MAX_SHARDS {
+            if let Some(name) = crate::addons::shard_name(shard) {
+                let stored = shards_root.join(&name);
+                if stored.is_dir() {
+                    dirs.push(stored);
+                } else if is_active
+                    && let Some(live) = crate::addons::shard_dir(&paths.addons, shard)
+                    && live.is_dir()
+                {
+                    dirs.push(live);
+                }
+            }
+        }
+    } else {
+        for (_shard, sdir) in crate::addons::existing_shards(&paths.addons) {
+            dirs.push(sdir);
+        }
+    }
+    Ok(dirs)
+}
+
+/// Inspect a profile's mods in Source 2 load order along with enabled count and disk usage.
+///
+/// # Errors
+///
+/// Returns [`ProfileError::Unknown`] if `id` is not a valid existing profile directory.
+pub fn inspect_profile(paths: &GamePaths, id: &str) -> Result<ProfileSummary, ProfileError> {
+    let dirs = collect_profile_dirs(paths, id)?;
+    let grouped: Vec<crate::sidecar::InstalledMod> =
+        dirs.iter().flat_map(|d| crate::sidecar::group(d)).collect();
     let mut mods = Vec::with_capacity(grouped.len());
     let mut enabled_mods = 0usize;
     let mut total_bytes = 0u64;
@@ -460,10 +570,46 @@ pub fn is_set_up(paths: &GamePaths) -> bool {
 /// How many mods a profile holds (grouped via sidecar or unmanaged VPK).
 #[must_use]
 pub fn mod_count(paths: &GamePaths, id: &str) -> usize {
-    let Some(dir) = safe_folder(paths, id) else {
+    let Ok(dirs) = collect_profile_dirs(paths, id) else {
         return 0;
     };
-    crate::sidecar::group(&dir).len()
+    dirs.iter().map(|d| crate::sidecar::group(d).len()).sum()
+}
+
+fn adopt_existing_addons(paths: &GamePaths, index: &mut Index) -> Result<(), ProfileError> {
+    let _guard = crate::install::InstallGuard::probe_and_lock_in_process(&paths.addons)?;
+    let (id, name) = if index.profiles.is_empty() && !folder(paths, DEFAULT_ID).exists() {
+        (DEFAULT_ID.to_owned(), "Default".to_owned())
+    } else {
+        (unique_id(paths, "Recovered"), "Recovered".to_owned())
+    };
+    let dest = folder(paths, &id);
+    fs::rename(&paths.addons, &dest)?;
+    let _ = adopt_real_shards(paths, &id);
+    let now = crate::timestamp::rfc3339_utc_now();
+    index.profiles.push(Profile {
+        id: id.clone(),
+        name,
+        description: None,
+        created_at: Some(now.clone()),
+        last_used: Some(now),
+    });
+    let keep_id = if index.profiles.len() == 1 {
+        id
+    } else {
+        index
+            .profiles
+            .iter()
+            .find(|p| p.id != id)
+            .map_or(id, |p| p.id.clone())
+    };
+    if let Err(e) = point_addons(paths, &keep_id) {
+        let _ = fs::rename(&dest, &paths.addons);
+        return Err(e.into());
+    }
+    sync_profile_shard_links(paths, &keep_id);
+    let _ = crate::mount::sync_shard_mounts(paths);
+    Ok(())
 }
 
 /// The profiles, setting profiles up on first use: a real `addons` folder
@@ -508,42 +654,14 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
 
     let meta = fs::symlink_metadata(&paths.addons);
     match meta {
-        Ok(m) if m.file_type().is_symlink() => {
+        Ok(m) if crate::fs_util::is_dir_link(&m) => {
             if active_id(paths).is_none() {
                 return Err(ProfileError::ForeignLink(paths.addons.clone()));
             }
         }
         Ok(m) if m.is_dir() => {
-            let _guard = crate::install::InstallGuard::acquire(&paths.addons)?;
-            let (id, name) = if index.profiles.is_empty() && !folder(paths, DEFAULT_ID).exists() {
-                (DEFAULT_ID.to_owned(), "Default".to_owned())
-            } else {
-                (unique_id(paths, "Recovered"), "Recovered".to_owned())
-            };
-            let dest = folder(paths, &id);
-            fs::rename(&paths.addons, &dest)?;
-            let now = crate::timestamp::rfc3339_utc_now();
-            index.profiles.push(Profile {
-                id: id.clone(),
-                name,
-                description: None,
-                created_at: Some(now.clone()),
-                last_used: Some(now),
-            });
+            adopt_existing_addons(paths, &mut index)?;
             changed = true;
-            let keep_id = if index.profiles.len() == 1 {
-                id
-            } else {
-                index
-                    .profiles
-                    .iter()
-                    .find(|p| p.id != id)
-                    .map_or(id, |p| p.id.clone())
-            };
-            if let Err(e) = point_addons(paths, &keep_id) {
-                let _ = fs::rename(&dest, &paths.addons);
-                return Err(e.into());
-            }
         }
         Ok(_) => return Err(ProfileError::ForeignLink(paths.addons.clone())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -671,6 +789,10 @@ pub fn duplicate(paths: &GamePaths, id: &str, name: &str) -> Result<Profile, Pro
     check_free(&profiles, &name, None)?;
     let new_id = unique_id(paths, &name);
     let dest = folder(paths, &new_id);
+    if profiles.active == id {
+        adopt_real_shards(paths, id)?;
+        sync_profile_shard_links(paths, id);
+    }
     if let Err(e) = copy_tree(&folder(paths, id), &dest) {
         let _ = fs::remove_dir_all(&dest);
         return Err(e.into());
@@ -797,7 +919,10 @@ pub fn switch(paths: &GamePaths, id: &str) -> Result<(), ProfileError> {
     }
     safe_folder(paths, id).ok_or(ProfileError::Unknown)?;
     let _guard = crate::install::InstallGuard::acquire(&paths.addons)?;
+    adopt_real_shards(paths, &profiles.active)?;
     point_addons(paths, id)?;
+    sync_profile_shard_links(paths, id);
+    let _ = crate::mount::sync_shard_mounts(paths);
     let mut index = read_index(paths);
     if let Some(p) = index.profiles.iter_mut().find(|p| p.id == id) {
         p.last_used = Some(crate::timestamp::rfc3339_utc_now());
@@ -806,7 +931,71 @@ pub fn switch(paths: &GamePaths, id: &str) -> Result<(), ProfileError> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+fn shard_storage_dir(paths: &GamePaths, id: &str, shard: u32) -> Option<PathBuf> {
+    let name = crate::addons::shard_name(shard)?;
+    Some(folder(paths, id).join(".shards").join(name))
+}
+
+fn adopt_real_shards(paths: &GamePaths, active_id: &str) -> io::Result<()> {
+    for shard in 2..=crate::addons::MAX_SHARDS {
+        let Some(live) = crate::addons::shard_dir(&paths.addons, shard) else {
+            continue;
+        };
+        let Ok(meta) = fs::symlink_metadata(&live) else {
+            continue;
+        };
+        if meta.is_dir()
+            && !crate::fs_util::is_dir_link(&meta)
+            && let Some(dest) = shard_storage_dir(paths, active_id, shard)
+        {
+            if !dest.exists() {
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::rename(&live, &dest)?;
+            } else if dest.is_dir() {
+                copy_tree(&live, &dest)?;
+                fs::remove_dir_all(&live)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sync_profile_shard_links(paths: &GamePaths, id: &str) {
+    for shard in 2..=crate::addons::MAX_SHARDS {
+        let Some(live) = crate::addons::shard_dir(&paths.addons, shard) else {
+            continue;
+        };
+        let Some(stored) = shard_storage_dir(paths, id, shard) else {
+            continue;
+        };
+        if let Ok(meta) = fs::symlink_metadata(&live)
+            && crate::fs_util::is_dir_link(&meta)
+        {
+            #[cfg(windows)]
+            let _ = crate::fs_util::remove_dir_link(&live);
+            #[cfg(not(windows))]
+            let _ = fs::remove_file(&live);
+        }
+        if stored.is_dir() && !live.exists() {
+            #[cfg(unix)]
+            {
+                let rel = Path::new(DIR)
+                    .join(id)
+                    .join(".shards")
+                    .join(crate::addons::shard_name(shard).unwrap_or_default());
+                let _ = link(&rel, &live);
+            }
+            #[cfg(windows)]
+            {
+                let _ = link(&stored, &live);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
@@ -833,12 +1022,9 @@ mod tests {
         assert_eq!(p.profiles[0].name, "Default");
         assert!(p.profiles[0].created_at.is_some());
         assert!(p.profiles[0].last_used.is_some());
-        assert!(
-            fs::symlink_metadata(&paths.addons)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(crate::fs_util::is_dir_link(
+            &fs::symlink_metadata(&paths.addons).unwrap()
+        ));
         assert!(paths.addons.join("pak01_dir.vpk").is_file());
         assert_eq!(load(&paths).unwrap(), p, "loading again changes nothing");
     }
@@ -940,18 +1126,15 @@ mod tests {
         let other = create(&paths, "Other").unwrap();
         switch(&paths, &other.id).unwrap();
         // Something replaces the link with a real folder.
-        fs::remove_file(&paths.addons).unwrap();
+        crate::fs_util::remove_dir_link(&paths.addons).unwrap();
         fs::create_dir(&paths.addons).unwrap();
         touch(&paths.addons, "stray.vpk");
         let p = load(&paths).unwrap();
         assert!(p.profiles.iter().any(|x| x.name == "Recovered"));
         assert!(folder(&paths, "recovered").join("stray.vpk").is_file());
-        assert!(
-            fs::symlink_metadata(&paths.addons)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(crate::fs_util::is_dir_link(
+            &fs::symlink_metadata(&paths.addons).unwrap()
+        ));
     }
 
     #[test]
@@ -963,6 +1146,7 @@ mod tests {
         assert!(matches!(load(&paths), Err(ProfileError::ForeignLink(_))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn relative_symlink_and_hidden_dirs_ignored() {
         let (_d, paths) = game();

@@ -397,6 +397,54 @@ mod gamebanana {
             .expect_err("non-hidden error code must fail");
         assert!(matches!(err, super::ApiError::Parse(msg) if msg.contains("RATE_LIMITED")));
     }
+
+    #[test]
+    fn list_deadlock_mods_and_download_files_parse_subfeed_and_profile_page() {
+        let url = stub(3, |req| match req.url() {
+            "/Game/20948/Subfeed?_nPage=1&_sSort=default" => json(
+                r#"{"_aMetadata":{"_nRecordCount":1,"_bIsComplete":true},"_aRecords":[
+                {"_idRow":777,"_sModelName":"Mod","_sName":"Clean HUD",
+                 "_sProfileUrl":"https://gamebanana.com/mods/777",
+                 "_aRootCategory":{"_sName":"HUD"},
+                 "_aSubmitter":{"_sName":"Lux"},
+                 "_nLikeCount":42,"_nViewCount":1200,"_bHasFiles":true,"_bIsNsfw":false,
+                 "_aPreviewMedia":{"_aImages":[{"_sBaseUrl":"https://images.gamebanana.com/img","_sFile":"a.jpg"}]},
+                 "_tsDateAdded":1700000000,"_tsDateModified":1700000100},
+                {"_idRow":777,"_sModelName":"Mod","_sName":"Duplicate"}
+                ]}"#,
+            ),
+            "/Mod/777/ProfilePage" => json(
+                r#"{"_aFiles":[
+                {"_sFile":"hud.zip","_nFilesize":512,"_tsDateAdded":200,"_sDownloadUrl":"https://gamebanana.com/dl/99","_sMd5Checksum":"abc"},
+                {"_sFile":"old.zip","_nFilesize":256,"_tsDateAdded":100,"_sDownloadUrl":"https://gamebanana.com/dl/98","_bIsArchived":true}
+                ]}"#,
+            ),
+            _ => super::Response::from_string("").with_status_code(404),
+        });
+        let gb = GameBananaClient::new(&url);
+        let mods = gb.list_deadlock_mods(3).unwrap();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].remote_id, "777");
+        assert_eq!(mods[0].name, "Clean HUD");
+        assert_eq!(mods[0].category.as_deref(), Some("HUD"));
+        assert_eq!(mods[0].author.as_deref(), Some("Lux"));
+        assert_eq!(
+            mods[0].thumbnail_url.as_deref(),
+            Some("https://images.gamebanana.com/img/a.jpg")
+        );
+        assert!(
+            mods[0]
+                .remote_added_at
+                .as_deref()
+                .is_some_and(|s| s.ends_with('Z'))
+        );
+
+        let files = gb.download_files("777", false).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "hud.zip");
+        assert_eq!(files[0].url, "https://gamebanana.com/dl/99");
+        assert_eq!(files[0].md5_checksum.as_deref(), Some("abc"));
+    }
 }
 
 #[test]
@@ -559,4 +607,322 @@ fn share_profile_posts_v3_payload_with_zero_telemetry_hardware_id() {
         .share_profile("Fail", mods, vec!["42".into()])
         .expect_err("server error status must fail");
     assert!(err.to_string().contains("rate limited"), "{err}");
+}
+
+#[test]
+fn fetch_resumes_truncated_download_via_range() {
+    use std::io::Write;
+    let payload: Vec<u8> = (0..10_000)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let split = 4_096usize;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let p_clone = payload.clone();
+
+    thread::spawn(move || {
+        // First connection sends the first `split` bytes with ETag then drops.
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                p_clone.len()
+            );
+            let _ = sock.write_all(hdr.as_bytes());
+            let _ = sock.write_all(&p_clone[..split]);
+        }
+        // Second connection asserts Range + If-Range and sends 206 with the rest.
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let n = sock.read(&mut req_buf).unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+            assert!(
+                req_str.contains(&format!("range: bytes={split}-")),
+                "missing Range header:\n{req_str}"
+            );
+            assert!(
+                req_str.contains("if-range: \"v1\""),
+                "missing If-Range header:\n{req_str}"
+            );
+            let hdr = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                split,
+                p_clone.len() - 1,
+                p_clone.len(),
+                p_clone.len() - split
+            );
+            let _ = sock.write_all(hdr.as_bytes());
+            let _ = sock.write_all(&p_clone[split..]);
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("mod.zip");
+    let mut progress_points = Vec::new();
+    Client::new("http://unused")
+        .fetch(&format!("http://{addr}/mod.zip"), &dest, |done, total| {
+            progress_points.push((done, total));
+        })
+        .unwrap();
+
+    assert_eq!(std::fs::read(&dest).unwrap(), payload);
+    assert!(!dir.path().join("mod.zip.part").exists());
+    assert!(!dir.path().join("mod.zip.part.meta").exists());
+    assert_eq!(
+        progress_points.last().copied(),
+        Some((10_000, Some(10_000)))
+    );
+    assert!(
+        progress_points.windows(2).all(|w| w[0].0 <= w[1].0),
+        "progress must stay monotonic across resume: {progress_points:?}"
+    );
+}
+
+#[test]
+fn fetch_retries_transient_503_and_succeeds() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let url = stub(2, move |_| {
+        if hits_srv.fetch_add(1, Ordering::SeqCst) == 0 {
+            Response::from_string("busy").with_status_code(503)
+        } else {
+            Response::from_data(b"ok-after-retry".to_vec())
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("m.zip");
+    Client::new(&url)
+        .fetch(&format!("{url}/f"), &dest, |_, _| {})
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"ok-after-retry");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn fetch_does_not_retry_404() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let url = stub(2, move |_| {
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        Response::from_string("missing").with_status_code(404)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("m.zip");
+    let err = Client::new(&url)
+        .fetch(&format!("{url}/f"), &dest, |_, _| {})
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Http { status: 404, .. }), "{err:?}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn fetch_falls_back_to_full_body_when_server_ignores_range() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let full = b"0123456789abcdefghij".to_vec();
+    let full_srv = full.clone();
+
+    thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                full_srv.len()
+            );
+            let _ = sock.write_all(hdr.as_bytes());
+            let _ = sock.write_all(&full_srv[..5]);
+        }
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                full_srv.len()
+            );
+            let _ = sock.write_all(hdr.as_bytes());
+            let _ = sock.write_all(&full_srv);
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("m.zip");
+    Client::new("http://unused")
+        .fetch(&format!("http://{addr}/f"), &dest, |_, _| {})
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), full);
+}
+
+#[test]
+fn list_mods_conditional_handles_304_and_etag() {
+    let url = stub(2, |req| {
+        assert_eq!(req.url(), "/v2/mods");
+        let inm = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("If-None-Match"))
+            .map(|h| h.value.to_string());
+        if inm.as_deref() == Some("\"cat-v1\"") {
+            Response::from_string("").with_status_code(304)
+        } else {
+            json(r#"[{"id":"a","remoteId":"1","name":"A"}]"#)
+                .with_header(Header::from_bytes("ETag", "\"cat-v1\"").unwrap())
+        }
+    });
+    let client = Client::new(&url);
+    let resp = client.list_mods_conditional(None).unwrap().unwrap();
+    assert_eq!(resp.etag.as_deref(), Some("\"cat-v1\""));
+    assert_eq!(resp.mods.len(), 1);
+    assert!(
+        client
+            .list_mods_conditional(Some("\"cat-v1\""))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn fetch_rejects_mismatched_content_range() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n0123456789",
+            );
+        }
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-19/20\r\nContent-Length: 20\r\nConnection: close\r\n\r\n01234567890123456789",
+            );
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("m.zip");
+    let err = Client::new("http://unused")
+        .fetch(&format!("http://{addr}/f"), &dest, |_, _| {})
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Parse(_)), "{err:?}");
+    assert!(!dest.exists());
+    assert!(!dir.path().join("m.zip.part").exists());
+    assert!(!dir.path().join("m.zip.part.meta").exists());
+}
+
+#[test]
+fn fetch_rejects_unexpected_206_without_range_and_changed_etag_or_total() {
+    use std::io::Write;
+
+    let url = stub(1, |_| {
+        Response::from_data(b"partial".to_vec()).with_status_code(206)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let err = Client::new(&url)
+        .fetch(&format!("{url}/f"), &dir.path().join("a.zip"), |_, _| {})
+        .unwrap_err();
+    assert!(matches!(err, ApiError::Parse(_)), "{err:?}");
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: 20\r\nConnection: close\r\n\r\n0123456789",
+            );
+        }
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nETag: \"v2\"\r\nContent-Range: bytes 10-19/20\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+            );
+        }
+    });
+    let err2 = Client::new("http://unused")
+        .fetch(
+            &format!("http://{addr}/g"),
+            &dir.path().join("b.zip"),
+            |_, _| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err2, ApiError::Parse(_)), "{err2:?}");
+
+    let listener2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener2.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nETag: W/\"weak\"\r\nContent-Length: 20\r\nConnection: close\r\n\r\n0123456789",
+            );
+        }
+        if let Ok((mut sock, _)) = listener2.accept() {
+            let mut req_buf = [0u8; 4096];
+            let n = sock.read(&mut req_buf).unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+            assert!(!req_str.contains("if-range: w/"));
+            assert!(!req_str.contains("range: bytes=10-"));
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n01234567890123456789",
+            );
+        }
+    });
+    let out = dir.path().join("c.zip");
+    Client::new("http://unused")
+        .fetch(&format!("http://{addr2}/h"), &out, |_, _| {})
+        .unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), b"01234567890123456789");
+}
+
+#[test]
+fn gamebanana_collection_parses_profile_page_items() {
+    use shiv_api::GameBananaClient;
+
+    let body = r#"{
+        "_sName": "Comp HUDs",
+        "_aCollectionItems": [
+            {
+                "_aItem": {
+                    "_idRow": 55110,
+                    "_sModelName": "Mod",
+                    "_sName": "Minimal HUD",
+                    "_sProfileUrl": "https://gamebanana.com/mods/55110"
+                }
+            },
+            {
+                "_idRow": 77220,
+                "_sModelName": "Sound",
+                "_sName": "Crisp Hit",
+                "_sProfileUrl": "https://gamebanana.com/sounds/77220"
+            }
+        ]
+    }"#;
+    let url = stub(1, move |req| {
+        assert_eq!(req.url(), "/Collection/4242/ProfilePage");
+        json(body)
+    });
+    let gb = GameBananaClient::new(&url);
+    let col = gb.collection("4242").unwrap();
+    assert_eq!(col.id, "4242");
+    assert_eq!(col.name, "Comp HUDs");
+    assert_eq!(col.items.len(), 2);
+    assert_eq!(col.items[0].id, "55110");
+    assert_eq!(col.items[0].model_name, "Mod");
+    assert_eq!(col.items[1].id, "77220");
+    assert_eq!(col.items[1].model_name, "Sound");
 }

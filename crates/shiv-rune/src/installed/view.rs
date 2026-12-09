@@ -49,6 +49,33 @@ fn installed_header_actions<S: 'static>(
         actions = actions.child(el().key("inst-update-all").child(all_btn.build(kit)));
     }
     actions
+        .child({
+            let count = state.conflicts.as_ref().map_or(0, |r| r.pairs.len());
+            let label = if state.conflicts.is_some() {
+                i18n::installed_conflicts_button(count)
+            } else {
+                i18n::installed_conflicts_scan().to_owned()
+            };
+            let mut btn = Button::new(label)
+                .variant(if count > 0 {
+                    ButtonVariant::Outline
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| {
+                    let st = write(s);
+                    if st.conflicts.is_some() {
+                        st.conflicts_modal_open = true;
+                    } else {
+                        reload(s, false, hooks);
+                    }
+                });
+            if state.loading {
+                btn = btn.state(rune_kit::State::Disabled);
+            }
+            el().key("inst-conflicts-btn").child(btn.build(kit))
+        })
         .child(
             el().key("inst-check-updates").child(
                 Button::new(i18n::installed_check_updates())
@@ -224,8 +251,9 @@ fn installed_list_view<S: 'static>(
 fn build_title_row<S: 'static>(
     item: &RowItem,
     health: Option<(RepairStatus, bool)>,
+    conflict_count: usize,
     p: &Palette,
-    open_repair: fn(&mut S),
+    hooks: Hooks<S>,
 ) -> El {
     let source_pill = match item.source_kind {
         SourceKind::CompLock => ui_kit::pill(
@@ -288,6 +316,18 @@ fn build_title_row<S: 'static>(
         )),
         Drift::Pristine | Drift::Untracked => title_row,
     };
+    append_health_and_conflict_pills(title_row, health, conflict_count, p, hooks)
+}
+
+fn append_health_and_conflict_pills<S: 'static>(
+    mut title_row: El,
+    health: Option<(RepairStatus, bool)>,
+    conflict_count: usize,
+    p: &Palette,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let open_repair = hooks.open_repair;
     if let Some((status, crash_risk)) = health {
         let (fill, border, fg) = if crash_risk || status == RepairStatus::NeedsUpdate {
             (p.danger_soft, p.danger.alpha(0.5), p.danger)
@@ -312,6 +352,21 @@ fn build_title_row<S: 'static>(
                 .on_press(move |s: &mut S| open_repair(s)),
         );
     }
+    if conflict_count > 0 {
+        let badge = i18n::installed_conflicts_row_badge(conflict_count);
+        title_row = title_row.child(
+            el().cursor(Cursor::Pointer)
+                .child(ui_kit::pill(
+                    &badge,
+                    p.warn_soft,
+                    p.warn.alpha(0.45),
+                    p.warn,
+                ))
+                .on_press(move |s: &mut S| {
+                    write(s).conflicts_modal_open = true;
+                }),
+        );
+    }
     title_row
 }
 
@@ -333,8 +388,9 @@ fn mod_card<S: 'static>(
     let title_row = build_title_row(
         item,
         state.health_by_id.get(&item.id).copied(),
+        state.conflict_counts.get(&item.id).copied().unwrap_or(0),
         p,
-        hooks.open_repair,
+        hooks,
     );
 
     let open_id = item.id.clone();
@@ -626,6 +682,7 @@ fn customize_builder_button<S: 'static>(bp: BuilderPak, kit: &Kit, hooks: Hooks<
 /// Renders active Installed modals or drag-and-drop overlay over the entire window.
 pub(crate) fn overlay_view<S: 'static>(
     state: &InstalledState,
+    game_running: bool,
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
@@ -644,6 +701,9 @@ pub(crate) fn overlay_view<S: 'static>(
     }
     if let Some(m) = &state.restore_modal {
         return Some(restore_dialog(m, p, kit, hooks));
+    }
+    if state.conflicts_modal_open {
+        return Some(conflicts_dialog(state, game_running, p, kit, hooks));
     }
     None
 }
@@ -983,5 +1043,149 @@ fn restore_dialog<S: 'static>(modal: &RestoreModal, p: &Palette, kit: &Kit, hook
         p,
         card,
         Some(Box::new(move |s: &mut S| write(s).restore_modal = None)),
+    )
+}
+
+fn conflict_pair_card<S: 'static>(
+    state: &InstalledState,
+    pair: &shiv_core::vpk_inspect::ConflictPairSummary,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let mut card = col()
+        .w_full()
+        .padding(12.0)
+        .gap(6.0)
+        .radius(radius::SM)
+        .fill(p.sunken)
+        .border(1.0, p.border)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(i18n::installed_conflicts_summary(
+                        &pair.winner_name,
+                        &pair.loser_name,
+                    ))
+                    .font(ui_kit::CARD_TITLE)
+                    .color(p.text)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+                )
+                .child(ui_kit::pill(
+                    &i18n::installed_conflicts_files(pair.file_count),
+                    p.warn_soft,
+                    p.warn.alpha(0.45),
+                    p.warn,
+                )),
+        );
+    for sample in &pair.sample_paths {
+        card = card.child(
+            text(sample.clone())
+                .font(MICRO_MONO)
+                .color(p.text_subtle)
+                .w_full()
+                .truncate(),
+        );
+    }
+    let winner_idx = state.index_of(&pair.winner_id);
+    let loser_id_move = pair.loser_id.clone();
+    let loser_id_disable = pair.loser_id.clone();
+    let mut move_btn = Button::new(i18n::installed_conflicts_move_above())
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| {
+            if let Some(target_idx) = winner_idx {
+                move_order(s, &loser_id_move, Move::To(target_idx), hooks);
+            }
+        });
+    let mut disable_btn = Button::new(i18n::installed_conflicts_disable_loser())
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| toggle_mod(s, loser_id_disable.clone(), hooks));
+    if game_running || winner_idx.is_none() {
+        move_btn = move_btn.state(rune_kit::State::Disabled);
+    }
+    if game_running {
+        disable_btn = disable_btn.state(rune_kit::State::Disabled);
+    }
+    card.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(move_btn.build(kit))
+            .child(disable_btn.build(kit)),
+    )
+}
+
+fn conflicts_dialog<S: 'static>(
+    state: &InstalledState,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let report = state.conflicts.as_ref();
+    let pairs = report.map_or(&[][..], |r| r.pairs.as_slice());
+    let scanned_mods = report.map_or(0, |r| r.scanned_mods);
+
+    let mut body = col().w_full().gap(10.0);
+    if pairs.is_empty() {
+        body = body.child(
+            text(i18n::installed_conflicts_none(scanned_mods))
+                .font(type_::BODY)
+                .color(p.text_muted)
+                .w_full()
+                .wrap(),
+        );
+    } else {
+        let mut list = col().w_full().gap(10.0);
+        for pair in pairs {
+            list = list.child(conflict_pair_card(state, pair, game_running, p, kit, hooks));
+        }
+        body = body.child(
+            col()
+                .key("conflicts-modal-scroll")
+                .w_full()
+                .max_h(420.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(list.pr(12.0))
+                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
+        );
+    }
+
+    let card = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(i18n::installed_conflicts_modal_title())
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
+        .child(body)
+        .child(ui_kit::modal_footer(vec![
+            Button::new(i18n::close_label())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| write(s).conflicts_modal_open = false)
+                .build(kit),
+        ]));
+
+    ui_kit::modal_backdrop(
+        "installed-conflicts-dlg",
+        600.0,
+        p,
+        card,
+        Some(Box::new(move |s: &mut S| {
+            write(s).conflicts_modal_open = false;
+        })),
     )
 }
