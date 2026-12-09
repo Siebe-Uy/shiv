@@ -136,11 +136,12 @@ pub fn with_shard_mounts(text: &str, shards: &[u32]) -> io::Result<Option<String
 /// (which leaves the mount out on purpose) or the file cannot be parsed;
 /// [`io::Error`] when reading or rewriting `gameinfo.gi` fails.
 pub fn fix_addons_mount(paths: &GamePaths) -> io::Result<bool> {
-    sync_mounts_for(paths, &[1])
+    sync_mounts_for(paths, &[1], false)
 }
 
 /// Mount `citadel/addons` plus every existing overflow shard (`addons2..=10`)
-/// in `gameinfo.gi`. `Ok(false)` when all existing shards are already mounted.
+/// in `gameinfo.gi`, and prune mounts for overflow shards that no longer exist.
+/// `Ok(false)` when no update was needed.
 ///
 /// # Errors
 ///
@@ -150,10 +151,35 @@ pub fn sync_shard_mounts(paths: &GamePaths) -> io::Result<bool> {
         .into_iter()
         .map(|(s, _)| s)
         .collect();
-    sync_mounts_for(paths, &shards)
+    sync_mounts_for(paths, &shards, true)
 }
 
-fn sync_mounts_for(paths: &GamePaths, shards: &[u32]) -> io::Result<bool> {
+fn stale_overflow_shard_in_line(line: &str, active_shards: &[u32]) -> bool {
+    let code = line.find("//").map_or(line, |at| &line[..at]).trim();
+    let Some(rest) = code
+        .get(..4)
+        .filter(|k| k.eq_ignore_ascii_case("game"))
+        .map(|_| code[4..].trim_start())
+        .filter(|r| !r.is_empty())
+    else {
+        return false;
+    };
+    let val = rest
+        .trim_matches('"')
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    for shard in 2..=addons::MAX_SHARDS {
+        if !active_shards.contains(&shard)
+            && addons::shard_search_path(shard).is_some_and(|sp| val == sp.to_ascii_lowercase())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn sync_mounts_for(paths: &GamePaths, shards: &[u32], prune_overflow: bool) -> io::Result<bool> {
     let _guard = crate::perf::lock_gameinfo();
     if vanilla::is_active(paths) {
         return Err(invalid(
@@ -164,8 +190,25 @@ fn sync_mounts_for(paths: &GamePaths, shards: &[u32]) -> io::Result<bool> {
     // symlink so the link itself is not replaced by a regular file.
     let path = crate::fs_util::resolve_file(&paths.gameinfo)?;
     let text = fs::read_to_string(&path)?;
-    let Some(fixed) = with_shard_mounts(&text, shards)? else {
-        return Ok(false);
+    let pruned = if prune_overflow {
+        let mut removed = false;
+        let filtered: String = text
+            .split_inclusive('\n')
+            .filter(|line| {
+                let drop_line = stale_overflow_shard_in_line(line, shards);
+                removed |= drop_line;
+                !drop_line
+            })
+            .collect();
+        removed.then_some(filtered)
+    } else {
+        None
+    };
+    let base = pruned.as_deref().unwrap_or(&text);
+    let fixed = match (pruned.as_ref(), with_shard_mounts(base, shards)?) {
+        (_, Some(out)) => out,
+        (Some(p), None) => p.clone(),
+        (None, None) => return Ok(false),
     };
     if let Some(error) = crate::perf::edit_error(&path) {
         return Err(error);

@@ -133,3 +133,135 @@ fn overflow_install_spills_to_addons2_mounts_gameinfo_groups_and_supports_vanill
     assert!(!addons2.join(".shiv/m100.json").exists());
     assert!(addons2.join("pak02_dir.vpk").is_file());
 }
+
+#[test]
+fn overflow_supports_cross_shard_updates_reorder_and_profiles_without_corrupting_sidecars() {
+    use shiv_core::profiles;
+    use shiv_core::sidecar::Move;
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("Deadlock");
+    let paths = GamePaths::from_root(root);
+    fs::create_dir_all(&paths.addons).unwrap();
+    fs::create_dir_all(paths.gameinfo.parent().unwrap()).unwrap();
+    fs::write(&paths.gameinfo, STOCK_GAMEINFO).unwrap();
+    mount::fix_addons_mount(&paths).unwrap();
+
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let base_zip = work.join("base.zip");
+    write_vpk_zip(&base_zip, "base.vpk", minimal_vpk());
+
+    // Install mod `updateme` in shard 1, then fill remaining 98 slots in shard 1.
+    let guard = InstallGuard::acquire(&paths.addons).unwrap();
+    let first = install_with(
+        &base_zip,
+        meta("updateme"),
+        &paths,
+        || false,
+        guard.permit(),
+    )
+    .unwrap();
+    drop(guard);
+    assert_eq!(first.vpks, ["pak01_dir.vpk"]);
+    for n in 2..=addons::PAK_CAPACITY {
+        fs::write(
+            paths.addons.join(format!("pak{n:02}_dir.vpk")),
+            minimal_vpk(),
+        )
+        .unwrap();
+    }
+
+    // Install two overflow mods into addons2, then update `updateme` -> spills to addons2
+    // and must remove old `pak01_dir.vpk` + `.shiv/updateme.json` from shard 1.
+    let zip_b = work.join("b.zip");
+    let zip_c = work.join("c.zip");
+    write_vpk_zip(&zip_b, "b.vpk", minimal_vpk());
+    write_vpk_zip(&zip_c, "c.vpk", minimal_vpk());
+    let guard = InstallGuard::acquire(&paths.addons).unwrap();
+    install_with(&zip_b, meta("shard2a"), &paths, || false, guard.permit()).unwrap();
+    install_with(&zip_c, meta("shard2b"), &paths, || false, guard.permit()).unwrap();
+    let updated = install_with(&zip_b, meta("updateme"), &paths, || false, guard.permit()).unwrap();
+    drop(guard);
+
+    let addons2 = addons::shard_dir(&paths.addons, 2).unwrap();
+    assert_eq!(updated.vpks, ["pak03_dir.vpk"]);
+    assert!(!paths.addons.join("pak01_dir.vpk").exists());
+    assert!(!paths.addons.join(".shiv/updateme.json").exists());
+    assert!(addons2.join("pak03_dir.vpk").is_file());
+    assert!(addons2.join(".shiv/updateme.json").is_file());
+
+    // Reorder `updateme` in shard 2 to Top -> sidecar update must land in `addons2/.shiv`, never `addons/.shiv`.
+    let all = sidecar::group_all_shards(&paths.addons);
+    let idx = all
+        .iter()
+        .position(|m| m.sidecar.as_ref().is_some_and(|s| s.mod_id == "updateme"))
+        .unwrap();
+    let guard = InstallGuard::acquire(&paths.addons).unwrap();
+    sidecar::move_mod(&paths.addons, &all, idx, Move::Top, guard.permit()).unwrap();
+    drop(guard);
+    assert!(!paths.addons.join(".shiv/updateme.json").exists());
+    assert_eq!(
+        sidecar::read(&addons2, "updateme").unwrap().unwrap().vpks,
+        ["pak01_dir.vpk"]
+    );
+
+    // Profiles: inspect, duplicate, create/switch, and staged overflow import keep `.shards` clean.
+    let loaded = profiles::load(&paths).unwrap();
+    assert_eq!(loaded.profiles.len(), 1);
+    assert_eq!(profiles::mod_count(&paths, &loaded.active), 101);
+    let summary = profiles::inspect_profile(&paths, &loaded.active).unwrap();
+    assert_eq!(summary.total_mods, 101);
+
+    let dup = profiles::duplicate(&paths, &loaded.active, "Backup").unwrap();
+    assert_eq!(profiles::mod_count(&paths, &dup.id), 101);
+
+    // Switching to an empty profile unlinks addons2 & updates gameinfo; switching back restores both.
+    let empty = profiles::create(&paths, "VanillaIsh").unwrap();
+    profiles::switch(&paths, &empty.id).unwrap();
+    assert!(!addons2.exists());
+    assert!(
+        !fs::read_to_string(&paths.gameinfo)
+            .unwrap()
+            .contains("citadel/addons2")
+    );
+    profiles::switch(&paths, &dup.id).unwrap();
+    assert!(addons2.is_dir());
+    assert!(
+        fs::read_to_string(&paths.gameinfo)
+            .unwrap()
+            .contains("citadel/addons2")
+    );
+
+    // Staged New Profile install with >99 VPKs must never create `shiv_profiles/addons2`.
+    let staged = profiles::staging_dir(&paths).unwrap();
+    for n in 1..=addons::PAK_CAPACITY {
+        fs::write(staged.join(format!("pak{n:02}_dir.vpk")), minimal_vpk()).unwrap();
+    }
+    let staged_paths = GamePaths {
+        addons: staged.clone(),
+        ..paths.clone()
+    };
+    let guard = InstallGuard::acquire(&staged).unwrap();
+    install_with(
+        &zip_b,
+        meta("over99"),
+        &staged_paths,
+        || false,
+        guard.permit(),
+    )
+    .unwrap();
+    drop(guard);
+    assert!(!staged.with_file_name("addons2").exists());
+    assert!(staged.join(".shards/addons2/pak01_dir.vpk").is_file());
+    let committed =
+        profiles::commit_staged_with_description(&paths, &staged, "Stage100", None).unwrap();
+    assert_eq!(profiles::mod_count(&paths, &committed.id), 100);
+    assert!(
+        profiles::load(&paths)
+            .unwrap()
+            .profiles
+            .iter()
+            .all(|p| p.id != "addons2")
+    );
+}

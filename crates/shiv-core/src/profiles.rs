@@ -435,16 +435,27 @@ fn collect_profile_dirs(paths: &GamePaths, id: &str) -> Result<Vec<PathBuf>, Pro
         return Err(ProfileError::Unknown);
     };
 
-    let mut dirs = vec![dir.clone()];
+    let mut dirs = Vec::new();
     if is_set_up(paths) {
+        dirs.push(dir.clone());
+        let is_active = active_id(paths).as_deref() == Some(id);
         let shards_root = dir.join(".shards");
         for shard in 2..=crate::addons::MAX_SHARDS {
             if let Some(name) = crate::addons::shard_name(shard) {
-                let candidate = shards_root.join(name);
-                if candidate.is_dir() {
-                    dirs.push(candidate);
+                let stored = shards_root.join(&name);
+                if stored.is_dir() {
+                    dirs.push(stored);
+                } else if is_active
+                    && let Some(live) = crate::addons::shard_dir(&paths.addons, shard)
+                    && live.is_dir()
+                {
+                    dirs.push(live);
                 }
             }
+        }
+    } else {
+        for (_shard, sdir) in crate::addons::existing_shards(&paths.addons) {
+            dirs.push(sdir);
         }
     }
     Ok(dirs)
@@ -559,10 +570,46 @@ pub fn is_set_up(paths: &GamePaths) -> bool {
 /// How many mods a profile holds (grouped via sidecar or unmanaged VPK).
 #[must_use]
 pub fn mod_count(paths: &GamePaths, id: &str) -> usize {
-    let Some(dir) = safe_folder(paths, id) else {
+    let Ok(dirs) = collect_profile_dirs(paths, id) else {
         return 0;
     };
-    crate::sidecar::group(&dir).len()
+    dirs.iter().map(|d| crate::sidecar::group(d).len()).sum()
+}
+
+fn adopt_existing_addons(paths: &GamePaths, index: &mut Index) -> Result<(), ProfileError> {
+    let _guard = crate::install::InstallGuard::probe_and_lock_in_process(&paths.addons)?;
+    let (id, name) = if index.profiles.is_empty() && !folder(paths, DEFAULT_ID).exists() {
+        (DEFAULT_ID.to_owned(), "Default".to_owned())
+    } else {
+        (unique_id(paths, "Recovered"), "Recovered".to_owned())
+    };
+    let dest = folder(paths, &id);
+    fs::rename(&paths.addons, &dest)?;
+    let _ = adopt_real_shards(paths, &id);
+    let now = crate::timestamp::rfc3339_utc_now();
+    index.profiles.push(Profile {
+        id: id.clone(),
+        name,
+        description: None,
+        created_at: Some(now.clone()),
+        last_used: Some(now),
+    });
+    let keep_id = if index.profiles.len() == 1 {
+        id
+    } else {
+        index
+            .profiles
+            .iter()
+            .find(|p| p.id != id)
+            .map_or(id, |p| p.id.clone())
+    };
+    if let Err(e) = point_addons(paths, &keep_id) {
+        let _ = fs::rename(&dest, &paths.addons);
+        return Err(e.into());
+    }
+    sync_profile_shard_links(paths, &keep_id);
+    let _ = crate::mount::sync_shard_mounts(paths);
+    Ok(())
 }
 
 /// The profiles, setting profiles up on first use: a real `addons` folder
@@ -613,36 +660,8 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
             }
         }
         Ok(m) if m.is_dir() => {
-            let _guard = crate::install::InstallGuard::probe_and_lock_in_process(&paths.addons)?;
-            let (id, name) = if index.profiles.is_empty() && !folder(paths, DEFAULT_ID).exists() {
-                (DEFAULT_ID.to_owned(), "Default".to_owned())
-            } else {
-                (unique_id(paths, "Recovered"), "Recovered".to_owned())
-            };
-            let dest = folder(paths, &id);
-            fs::rename(&paths.addons, &dest)?;
-            let now = crate::timestamp::rfc3339_utc_now();
-            index.profiles.push(Profile {
-                id: id.clone(),
-                name,
-                description: None,
-                created_at: Some(now.clone()),
-                last_used: Some(now),
-            });
+            adopt_existing_addons(paths, &mut index)?;
             changed = true;
-            let keep_id = if index.profiles.len() == 1 {
-                id
-            } else {
-                index
-                    .profiles
-                    .iter()
-                    .find(|p| p.id != id)
-                    .map_or(id, |p| p.id.clone())
-            };
-            if let Err(e) = point_addons(paths, &keep_id) {
-                let _ = fs::rename(&dest, &paths.addons);
-                return Err(e.into());
-            }
         }
         Ok(_) => return Err(ProfileError::ForeignLink(paths.addons.clone())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -770,6 +789,10 @@ pub fn duplicate(paths: &GamePaths, id: &str, name: &str) -> Result<Profile, Pro
     check_free(&profiles, &name, None)?;
     let new_id = unique_id(paths, &name);
     let dest = folder(paths, &new_id);
+    if profiles.active == id {
+        adopt_real_shards(paths, id)?;
+        sync_profile_shard_links(paths, id);
+    }
     if let Err(e) = copy_tree(&folder(paths, id), &dest) {
         let _ = fs::remove_dir_all(&dest);
         return Err(e.into());
@@ -899,6 +922,7 @@ pub fn switch(paths: &GamePaths, id: &str) -> Result<(), ProfileError> {
     adopt_real_shards(paths, &profiles.active)?;
     point_addons(paths, id)?;
     sync_profile_shard_links(paths, id);
+    let _ = crate::mount::sync_shard_mounts(paths);
     let mut index = read_index(paths);
     if let Some(p) = index.profiles.iter_mut().find(|p| p.id == id) {
         p.last_used = Some(crate::timestamp::rfc3339_utc_now());
@@ -923,12 +947,16 @@ fn adopt_real_shards(paths: &GamePaths, active_id: &str) -> io::Result<()> {
         if meta.is_dir()
             && !crate::fs_util::is_dir_link(&meta)
             && let Some(dest) = shard_storage_dir(paths, active_id, shard)
-            && !dest.exists()
         {
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)?;
+            if !dest.exists() {
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::rename(&live, &dest)?;
+            } else if dest.is_dir() {
+                copy_tree(&live, &dest)?;
+                fs::remove_dir_all(&live)?;
             }
-            fs::rename(&live, &dest)?;
         }
     }
     Ok(())

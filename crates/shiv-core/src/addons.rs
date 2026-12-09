@@ -26,14 +26,25 @@ pub fn shard_search_path(shard: u32) -> Option<String> {
     shard_name(shard).map(|name| format!("citadel/{name}"))
 }
 
-/// Filesystem directory for 1-based shard `shard` alongside `addons`.
+/// True when `dir` is a live game `addons` directory rather than a profile
+/// or staging directory.
+#[must_use]
+pub fn is_live_addons_dir(dir: &Path) -> bool {
+    dir.file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("addons"))
+}
+
+/// Filesystem directory for 1-based shard `shard` (`addons` siblings on live
+/// `citadel/addons`, or `.shards/addonsN` inside staged/profile folders).
 #[must_use]
 pub fn shard_dir(addons: &Path, shard: u32) -> Option<PathBuf> {
     let name = shard_name(shard)?;
     if shard == 1 {
         Some(addons.to_path_buf())
-    } else {
+    } else if is_live_addons_dir(addons) {
         Some(addons.with_file_name(name))
+    } else {
+        Some(addons.join(".shards").join(name))
     }
 }
 

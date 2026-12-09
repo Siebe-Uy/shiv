@@ -11,12 +11,9 @@
 //! order, the source files are never changed, and which document key became
 //! which mod is remembered so a re-import does not duplicate anything.
 //!
-//! Shiv has profiles and crosshairs, but the interchange view of them does
-//! not map one to one onto Shiv's folder-per-profile layout, so an export
-//! writes the active profile's state as each mod's `enabled` and `order`
-//! (which is what the format asks of a manager without exported profiles),
-//! and an import brings the mods into the active profile, ignoring the
-//! `profiles` and `crosshairs` sections.
+//! Shiv supports exporting active profile metadata and crosshair convars
+//! into `profiles` / `crosshairs` sections alongside mods, and can extract
+//! bundled crosshairs on import when requested.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -524,6 +521,28 @@ pub fn export_into_with_profile(
     )
 }
 
+fn build_export_profiles(
+    profiles: Vec<InterchangeProfile>,
+    entries: &[InterchangeMod],
+) -> Vec<InterchangeProfile> {
+    profiles
+        .into_iter()
+        .map(|mut prof| {
+            if prof.mods.is_empty() && !entries.is_empty() {
+                prof.mods = entries
+                    .iter()
+                    .map(|e| ProfileEntry {
+                        mod_key: e.key.clone(),
+                        enabled: e.enabled,
+                        order: e.order,
+                    })
+                    .collect();
+            }
+            prof
+        })
+        .collect()
+}
+
 /// [`export_into_with_profile`], also writing `profiles` and `crosshairs`
 /// sections when provided.
 ///
@@ -541,7 +560,7 @@ pub fn export_into_with_extras(
     if root.join(MANIFEST).exists() {
         return Err(InterchangeError::DestinationExists(root.to_path_buf()));
     }
-    let mods = sidecar::group(addons);
+    let mods = sidecar::group_all_shards(addons);
     let io_err = |path: PathBuf| move |source| InterchangeError::Io { path, source };
     let files_dir = root.join("files");
     fs::create_dir_all(&files_dir).map_err(io_err(files_dir.clone()))?;
@@ -600,7 +619,8 @@ pub fn export_into_with_extras(
     }
 
     let mut contents = vec!["mods".to_owned()];
-    if !profiles.is_empty() {
+    let built_profiles = build_export_profiles(profiles, &entries);
+    if !built_profiles.is_empty() {
         contents.push("profiles".to_owned());
     }
     if !crosshairs.is_empty() {
@@ -621,7 +641,7 @@ pub fn export_into_with_extras(
         }),
         contents: Some(contents),
         mods: entries,
-        profiles,
+        profiles: built_profiles,
         crosshairs,
         warnings: report
             .skipped
@@ -1349,6 +1369,27 @@ mod tests {
         let bundle_dir = work.path().join("bundle");
         fs::create_dir_all(&addons).expect("addons");
         fs::create_dir_all(&bundle_dir).expect("bundle");
+        fs::write(addons.join("pak01_dir.vpk"), b"vpk-bytes").expect("vpk");
+        sidecar::write(
+            &addons,
+            &Sidecar {
+                mod_id: "mod-comp-1".into(),
+                name: "Comp HUD".into(),
+                version: Some("1.0".into()),
+                version_label: None,
+                thumbnail_url: None,
+                vpks: vec!["pak01_dir.vpk".into()],
+                nsfw: None,
+                hero: None,
+                category: None,
+                notes: None,
+                source: None,
+                stamps: None,
+                unverified: None,
+                files: None,
+            },
+        )
+        .expect("sidecar");
 
         let cfg = crate::crosshair::CrosshairConfig {
             gap: -2.0,
@@ -1383,6 +1424,10 @@ mod tests {
         let preview = inspect(&bundle_dir).expect("inspect");
         assert_eq!(preview.profile_count, 1);
         assert_eq!(preview.crosshair_count, 1);
+        let (_dir, doc) = read_manifest(&bundle_dir).expect("read manifest");
+        assert_eq!(doc.mods.len(), 1);
+        assert_eq!(doc.profiles[0].mods.len(), 1);
+        assert_eq!(doc.profiles[0].mods[0].mod_key, doc.mods[0].key);
         assert_eq!(
             import_crosshair(&bundle_dir).expect("import crosshair"),
             Some(cfg)

@@ -123,11 +123,8 @@ fn mod_key(m: &InstalledMod) -> Option<String> {
     }
     let first = m.vpks.first()?;
     let name = first.file.file_name()?.to_str()?;
-    Some(
-        name.strip_suffix(addons::DISABLED_EXT)
-            .unwrap_or(name)
-            .to_owned(),
-    )
+    let base = name.strip_suffix(addons::DISABLED_EXT).unwrap_or(name);
+    Some(format!("file:{base}"))
 }
 
 /// Summary of one mod inside a VPK file conflict.
@@ -355,13 +352,14 @@ pub fn scan_conflicts_in(dirs: &[PathBuf]) -> ConflictReport {
     summarize_conflicts(scanned_mods, owners_by_path)
 }
 
-/// Inspect all VPKs belonging to `mod_id` in `addons`.
+/// Inspect all VPKs belonging to `mod_id` across `addons` (and overflow shards).
 #[must_use]
 pub fn inspect_mod(addons: &Path, mod_id: &str) -> Vec<VpkPakContents> {
-    let Some(found) = sidecar::group(addons)
-        .into_iter()
-        .find(|m| mod_key(m).as_deref() == Some(mod_id))
-    else {
+    let file_id = format!("file:{mod_id}");
+    let Some(found) = sidecar::group_all_shards(addons).into_iter().find(|m| {
+        let key = mod_key(m);
+        key.as_deref() == Some(mod_id) || key.as_deref() == Some(file_id.as_str())
+    }) else {
         return Vec::new();
     };
     found
