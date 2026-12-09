@@ -1,0 +1,195 @@
+---
+import CommandPalette from './CommandPalette.svelte';
+import MobileNavDrawer from './MobileNavDrawer.svelte';
+import { getSiteMeta } from '../lib/meta';
+import { withBase } from '../lib/paths';
+
+interface Props {
+  transparent?: boolean;
+  currentPath?: string;
+}
+
+const { transparent = false, currentPath = '' } = Astro.props;
+const meta = getSiteMeta();
+
+const navLinks = [
+  { label: 'Features', href: withBase('/docs/features/') },
+  { label: 'Install', href: withBase('/docs/install/') },
+  { label: 'Comparison', href: withBase('/docs/comparison/') },
+  { label: 'Performance', href: withBase('/docs/performance/results/') },
+  { label: 'Design', href: withBase('/docs/design/') },
+  { label: 'Changelog', href: withBase('/docs/changelog/') },
+];
+
+const paletteDocs = meta.docs.map((doc) => ({
+  title: doc.title,
+  href: doc.href,
+  section: doc.section,
+}));
+---
+
+<header
+  class="site-header"
+  data-transparent={transparent ? 'true' : 'false'}
+  data-scrolled={transparent ? 'false' : 'true'}
+>
+  <div class="container header-inner">
+    <a class="brand" href={withBase('/')} aria-label="Shiv home">
+      <svg
+        class="brand-mark"
+        viewBox="0 0 120 120"
+        width="26"
+        height="26"
+        aria-hidden="true"
+      >
+        <defs>
+          <mask id="shiv-hdr-bands" maskUnits="userSpaceOnUse" x="0" y="0" width="120" height="120">
+            <rect width="120" height="120" fill="#fff"></rect>
+            <polygon points="50,77 70,72 70,77 50,82" fill="#000"></polygon>
+            <polygon points="50,91 70,86 70,91 50,96" fill="#000"></polygon>
+            <polygon points="50,105 70,100 70,105 50,110" fill="#000"></polygon>
+          </mask>
+        </defs>
+        <g transform="rotate(40 60 60)">
+          <polygon points="58,4 70,40 67,64 51,64 50,30" fill="currentColor"></polygon>
+          <polygon points="58,4 59,64 51,64 50,30" fill="var(--text-muted)"></polygon>
+          <rect x="50" y="69" width="20" height="46" rx="3" fill="var(--accent)" mask="url(#shiv-hdr-bands)"></rect>
+        </g>
+      </svg>
+      <span class="brand-word">SHIV</span>
+    </a>
+
+    <nav class="desktop-nav" aria-label="Primary navigation">
+      {navLinks.map((item) => (
+        <a
+          class="nav-link"
+          data-active={currentPath === item.href ? 'true' : undefined}
+          href={item.href}
+        >
+          {item.label}
+        </a>
+      ))}
+    </nav>
+
+    <div class="header-actions">
+      <CommandPalette
+        client:load
+        homeHref={withBase('/')}
+        releaseUrl={meta.releaseUrl}
+        repoUrl={meta.repoUrl}
+        docs={paletteDocs}
+      />
+      <MobileNavDrawer
+        client:load
+        links={navLinks}
+        releaseUrl={meta.releaseUrl}
+        version={meta.version}
+      />
+    </div>
+  </div>
+</header>
+
+<script is:inline>
+  (() => {
+    const header = document.querySelector('.site-header[data-transparent="true"]');
+    if (!header) return;
+    const sync = () => {
+      header.setAttribute('data-scrolled', window.scrollY > 24 ? 'true' : 'false');
+    };
+    sync();
+    window.addEventListener('scroll', sync, { passive: true });
+  })();
+</script>
+
+<style>
+  .site-header {
+    width: 100%;
+    height: var(--header-height);
+    z-index: 40;
+    border-bottom: 1px solid transparent;
+    transition-property: background-color, border-color;
+    transition-duration: 180ms;
+    transition-timing-function: var(--ease-out);
+  }
+
+  .site-header[data-transparent="true"] {
+    position: fixed;
+    top: 0;
+    inset-inline: 0;
+  }
+
+  .site-header[data-transparent="false"] {
+    position: sticky;
+    top: 0;
+  }
+
+  .site-header[data-scrolled="true"] {
+    background-color: var(--header-scrolled-bg);
+    backdrop-filter: blur(14px);
+    border-bottom-color: var(--border);
+  }
+
+  .header-inner {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    color: var(--text);
+    text-decoration: none;
+    flex-shrink: 0;
+  }
+
+  .brand-word {
+    font-family: var(--font-display);
+    font-size: 1.375rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 1;
+  }
+
+  .desktop-nav {
+    display: none;
+    align-items: center;
+    gap: 1.5rem;
+  }
+
+  @media (min-width: 960px) {
+    .desktop-nav {
+      display: flex;
+    }
+  }
+
+  .nav-link {
+    color: var(--text-muted);
+    text-decoration: none;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    transition-property: color;
+    transition-duration: 150ms;
+    transition-timing-function: var(--ease-out);
+  }
+
+  .nav-link:hover,
+  .nav-link[data-active="true"] {
+    color: var(--text);
+  }
+
+  .nav-link[data-active="true"] {
+    color: var(--accent-text);
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+  }
+</style>

@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Assemble the Starlight documentation content directory from single-source files.
+"""Assemble the Astro documentation content directory, site metadata, and brand assets.
 
 Reads the live version from `crates/shiv-rune/Cargo.toml`, extracts the Install
-guide from `README.md`, copies curated docs and screenshots into a clean
-Starlight tree, and embeds generated `git-cliff` release notes when supplied.
+guide from `README.md`, stages curated docs and `DESIGN.md` with clean Astro
+Content Collection frontmatter, emits `site-meta.json` for navigation, and
+copies brand SVGs/PNGs into the static public directory.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import data_release
@@ -19,27 +22,68 @@ import data_release
 DEFAULT_REPO = "baxter-society/shiv"
 DEFAULT_BASE = "/shiv"
 VERSION_FILE = "crates/shiv-rune/Cargo.toml"
-BANNER_REL = Path("style/png/shiv-banner-dark.png")
 
+FRONTMATTER_RE = re.compile(r"^\ufeff?---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|$)", re.DOTALL)
 LEADING_H1_RE = re.compile(r"^(?:[ \t]*\r?\n)*#\s+(.+?)\r?\n+")
 INSTALL_HEADING_RE = re.compile(r"^##\s+Install\s*$", re.MULTILINE)
 NEXT_H2_RE = re.compile(r"^##\s+", re.MULTILINE)
 
+BRAND_SVGS = (
+    "favicon.svg",
+    "shiv-icon.svg",
+    "shiv-icon-small.svg",
+    "shiv-mark.svg",
+    "shiv-mark-light.svg",
+    "shiv-mark-mono.svg",
+    "shiv-wordmark.svg",
+    "shiv-wordmark-light.svg",
+    "shiv-wordmark-mono.svg",
+)
+BANNER_REL = Path("style/png/shiv-banner-dark.png")
+
+
+@dataclass(frozen=True)
+class DocSpec:
+    src_rel: str
+    dest_rel: str
+    fallback_title: str
+    description: str
+    section: str
+    order: int
+    rewrites: dict[str, str] | None = None
+
+
+def strip_frontmatter(md: str) -> str:
+    """Remove any leading YAML frontmatter block before staging into Astro."""
+    return FRONTMATTER_RE.sub("", md, count=1)
+
 
 def strip_leading_h1(md: str) -> tuple[str | None, str]:
-    """Remove a leading `# Title` heading so Starlight does not render H1 twice."""
+    """Remove a leading `# Title` heading so the layout renders H1 once."""
     match = LEADING_H1_RE.match(md)
     if not match:
         return None, md.lstrip("\r\n")
     return match.group(1).strip(), md[match.end() :]
 
 
-def with_frontmatter(title: str, description: str, body: str) -> str:
+def with_frontmatter(
+    title: str,
+    description: str,
+    section: str,
+    order: int,
+    body: str,
+) -> str:
     safe_title = title.replace('"', '\\"')
     safe_desc = description.replace('"', '\\"')
+    safe_section = section.replace('"', '\\"')
     return (
-        f'---\ntitle: "{safe_title}"\ndescription: "{safe_desc}"\n---\n\n'
-        f'{body.lstrip()}\n'
+        "---\n"
+        f'title: "{safe_title}"\n'
+        f'description: "{safe_desc}"\n'
+        f'section: "{safe_section}"\n'
+        f"order: {order}\n"
+        "---\n\n"
+        f"{body.lstrip()}\n"
     )
 
 
@@ -66,63 +110,8 @@ def normalize_base_prefix(base: str) -> str:
     return f"/{stripped}" if stripped else ""
 
 
-def render_landing_mdx(version: str, *, base: str, repo: str) -> str:
-    ver = version.lstrip("v")
-    prefix = normalize_base_prefix(base)
-    release_url = f"https://github.com/{repo}/releases/latest"
-    return f"""---
-title: "Shiv"
-description: "Lean, fast, GPU-accelerated Deadlock mod manager built in Rust — zero Electron, zero bloat."
-template: splash
-hero:
-  tagline: "Native Rust Deadlock mod manager. Sub-millisecond catalog search, 990-pak overflow shards, 1-click patch repair, and 0 MB in-match overhead."
-  image:
-    file: ./assets/shiv-banner-dark.png
-    alt: "Shiv — Deadlock mod manager. Lean, fast, no bloat. Built in Rust."
-  actions:
-    - text: "Download v{ver}"
-      link: "{release_url}"
-      icon: external
-      variant: primary
-    - text: "Explore Features"
-      link: "{prefix}/features/"
-      icon: right-arrow
-      variant: secondary
-    - text: "Install"
-      link: "{prefix}/install/"
-      variant: minimal
----
-
-import {{ Card, CardGrid }} from '@astrojs/starlight/components';
-
-<CardGrid stagger>
-  <Card title="Native Rust & Zero Bloat" icon="rocket">
-    GPU-accelerated UI powered by Rune (`wgpu`) — no Electron, no Chromium tabs, `~62 MB` private heap idle on Linux, and `0` frames over 16 ms during full-catalog scroll.
-  </Card>
-  <Card title="Instant Search & Offline Cache" icon="magnifier">
-    Browse and filter 10,000+ mods in `&lt; 1 ms` with an in-memory `CatalogIndex`, `ETag`/`304` local caching, direct GameBanana fallback, and custom `dmm-source` registries.
-  </Card>
-  <Card title="990-Pak Overflow & Conflict Scanner" icon="warning">
-    Automatically spills past Source 2's 99-pak cap across `addons2..=addons10` and detects cross-mod VPK file overlaps with a Prioritize / Disable dialog before launch.
-  </Card>
-  <Card title="Patch Repair & 1-Click Vanilla" icon="setting">
-    Deterministic post-patch repair scanner with diff preview, backups, undo, optional auto-fix on launch, and instant Vanilla switching.
-  </Card>
-  <Card title="Instant Profiles & Migration" icon="random">
-    Switch profiles via symlinks (Linux/macOS) or NTFS junctions (Windows) in milliseconds, and import directly from DMM, Grimoire (`mp1:`), GameBanana collections, or `.zip`/`.rar`/`.7z`/`.vpk`.
-  </Card>
-  <Card title="Competitive Toolkit & Headless CLI" icon="laptop">
-    Built-in CompLock presets, live crosshair editor, *Launch &amp; Close* (`0 MB` in-match RAM), and headless CLI (`shiv launch`, `status`, `repair`, `update`, `profiles`).
-  </Card>
-</CardGrid>
-
-## Dive Deeper
-
-- [Feature Breakdown]({prefix}/features/) — everything Shiv ships today, without feature bloat.
-- [Comparison: DMM vs. Grimoire vs. Shiv]({prefix}/comparison/) — side-by-side matrix of stack, RAM, features, and positioning.
-- [Hardware Performance Results]({prefix}/performance/results/) — measured `lea` Linux baselines, Criterion A/B diffs, and allocation ceilings.
-- [Changelog]({prefix}/changelog/) — release history generated directly from Conventional Commits via `git-cliff`.
-"""
+def doc_slug(dest_rel: str) -> str:
+    return dest_rel.removesuffix(".md").removesuffix(".mdx")
 
 
 def render_changelog(changelog_text: str | None, *, repo: str) -> str:
@@ -136,6 +125,8 @@ def render_changelog(changelog_text: str | None, *, repo: str) -> str:
     return with_frontmatter(
         "Changelog",
         "Release history generated directly from Conventional Commits via git-cliff.",
+        "Overview",
+        4,
         body,
     )
 
@@ -146,55 +137,206 @@ def _stage_doc(
     *,
     fallback_title: str,
     description: str,
+    section: str,
+    order: int,
     rewrites: dict[str, str] | None = None,
-) -> None:
-    text = src.read_text(encoding="utf-8")
+) -> dict[str, object]:
+    text = strip_frontmatter(src.read_text(encoding="utf-8"))
     for old, new in (rewrites or {}).items():
         text = text.replace(old, new)
     heading, body = strip_leading_h1(text)
     title = heading or fallback_title
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(with_frontmatter(title, description, body), encoding="utf-8")
+    dest.write_text(
+        with_frontmatter(title, description, section, order, body),
+        encoding="utf-8",
+    )
+    return {
+        "title": title,
+        "description": description,
+        "section": section,
+        "order": order,
+    }
+
+
+def _copy_assets(root: Path, public_dir: Path) -> None:
+    if public_dir.exists():
+        shutil.rmtree(public_dir)
+    public_dir.mkdir(parents=True, exist_ok=True)
+
+    for svg_name in BRAND_SVGS:
+        src = root / "style" / "svg" / svg_name
+        if not src.is_file():
+            raise FileNotFoundError(f"missing SVG brand asset: {src}")
+        shutil.copy2(src, public_dir / svg_name)
+
+    banner = root / BANNER_REL
+    if not banner.is_file():
+        raise FileNotFoundError(f"missing site banner asset: {banner}")
+    shutil.copy2(banner, public_dir / banner.name)
+
+    extra_assets = root / "docs" / "assets"
+    if extra_assets.is_dir():
+        for item in sorted(extra_assets.iterdir()):
+            if item.is_file():
+                shutil.copy2(item, public_dir / item.name)
 
 
 def build_site_docs(
     root: Path,
     out: Path,
     *,
+    meta_path: Path | None = None,
+    public_dir: Path | None = None,
     base: str = DEFAULT_BASE,
     repo: str = DEFAULT_REPO,
     changelog_text: str | None = None,
 ) -> list[Path]:
-    """Assemble Starlight markdown/mdx files and assets in `out`."""
+    """Stage Astro markdown docs, brand assets, and `site-meta.json`."""
     if out.exists():
         shutil.rmtree(out)
-    assets_out = out / "assets"
-    assets_out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
 
-    banner = root / BANNER_REL
-    if not banner.is_file():
-        raise FileNotFoundError(f"missing site banner asset: {banner}")
-    shutil.copy2(banner, assets_out / banner.name)
-
-    extra_assets = root / "docs" / "assets"
-    if extra_assets.is_dir():
-        for item in sorted(extra_assets.iterdir()):
-            if item.is_file():
-                shutil.copy2(item, assets_out / item.name)
+    if public_dir is not None:
+        _copy_assets(root, public_dir)
 
     version = data_release.package_version(
         (root / VERSION_FILE).read_text(encoding="utf-8")
     )
+    prefix = normalize_base_prefix(base)
 
     written: list[Path] = []
+    manifest: list[dict[str, object]] = []
 
-    def write(rel: str, content: str) -> None:
+    def record_doc(dest_rel: str, meta_entry: dict[str, object]) -> None:
+        slug = doc_slug(dest_rel)
+        manifest.append(
+            {
+                **meta_entry,
+                "slug": slug,
+                "href": f"{prefix}/docs/{slug}/",
+            }
+        )
+
+    def write(rel: str, content: str, *, title: str, description: str, section: str, order: int) -> None:
         target = out / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         written.append(target)
+        record_doc(
+            rel,
+            {
+                "title": title,
+                "description": description,
+                "section": section,
+                "order": order,
+            },
+        )
 
-    write("index.mdx", render_landing_mdx(version, base=base, repo=repo))
+    specs: list[DocSpec] = [
+        DocSpec(
+            "docs/features.md",
+            "features.md",
+            "Features",
+            "Catalog search, overflow shards, VPK conflict scanner, patch repair, profiles, CompLock, and CLI.",
+            "Overview",
+            1,
+        ),
+        DocSpec(
+            "docs/comparison.md",
+            "comparison.md",
+            "Comparison: DMM vs. Grimoire vs. Shiv",
+            "Side-by-side comparison of Deadlock Mod Manager, Grimoire, and Shiv.",
+            "Overview",
+            3,
+            {
+                "`CODE-SIGNING-POLICY.md`": f"[CODE-SIGNING-POLICY.md](https://github.com/{repo}/blob/main/CODE-SIGNING-POLICY.md)",
+            },
+        ),
+        DocSpec(
+            "DESIGN.md",
+            "design.md",
+            "Shiv Design System",
+            "Unified Brass Noir design system for the native Rune desktop client and the website.",
+            "Design",
+            1,
+        ),
+        DocSpec(
+            "docs/perf-results.md",
+            "performance/results.md",
+            "Release performance results",
+            "Measured hardware baselines on lea, Criterion A/B bench results, and CI regression gates.",
+            "Performance",
+            1,
+            {"(perf-history.md)": "(../history/)"},
+        ),
+        DocSpec(
+            "docs/proof-plan.md",
+            "performance/proof-plan.md",
+            "The Shiv proof plan",
+            "Performance gates, allocation ceilings, review protocol, and proof obligations.",
+            "Performance",
+            2,
+        ),
+        DocSpec(
+            "docs/perf-history.md",
+            "performance/history.md",
+            "Release performance history",
+            "Archived hardware baselines and performance experiments prior to the current summary.",
+            "Performance",
+            3,
+            {
+                "(perf-results.md)": "(../results/)",
+                "(proof-plan.md)": "(../proof-plan/)",
+            },
+        ),
+        DocSpec(
+            "docs/code-quality.md",
+            "engineering/code-quality.md",
+            "How Shiv stays correct",
+            "Bug-to-enforcer registry and compile-time/CI invariants across Shiv crates.",
+            "Engineering",
+            1,
+        ),
+        DocSpec(
+            "docs/engineering-core.md",
+            "engineering/engineering-core.md",
+            "Reusable Engineering Core (v1)",
+            "Project-agnostic engineering rules covering visibility, boundaries, fail-closed checks, and proofs.",
+            "Engineering",
+            2,
+        ),
+        DocSpec(
+            "docs/repair-port.md",
+            "engineering/repair-port.md",
+            "Repair engine port",
+            "How shiv-repair and source2-model track upstream Deadlock Mod Manager fixes.",
+            "Engineering",
+            3,
+        ),
+        DocSpec(
+            "docs/toolkit.md",
+            "engineering/toolkit.md",
+            "Toolkit decision",
+            "Historical Task 0 toolkit spike documenting the early UI renderer decision.",
+            "Engineering",
+            4,
+        ),
+    ]
+
+    for spec in specs:
+        dest = out / spec.dest_rel
+        meta_entry = _stage_doc(
+            root / spec.src_rel,
+            dest,
+            fallback_title=spec.fallback_title,
+            description=spec.description,
+            section=spec.section,
+            order=spec.order,
+            rewrites=spec.rewrites,
+        )
+        written.append(dest)
+        record_doc(spec.dest_rel, meta_entry)
 
     readme_install = extract_readme_install(
         (root / "README.md").read_text(encoding="utf-8"), repo=repo
@@ -204,106 +346,65 @@ def build_site_docs(
         with_frontmatter(
             "Install",
             "Install Shiv on Windows, Linux (AppImage, Flatpak, Nix), or build from source.",
+            "Overview",
+            2,
             readme_install,
         ),
+        title="Install",
+        description="Install Shiv on Windows, Linux (AppImage, Flatpak, Nix), or build from source.",
+        section="Overview",
+        order=2,
     )
 
-    write("changelog.md", render_changelog(changelog_text, repo=repo))
+    write(
+        "changelog.md",
+        render_changelog(changelog_text, repo=repo),
+        title="Changelog",
+        description="Release history generated directly from Conventional Commits via git-cliff.",
+        section="Overview",
+        order=4,
+    )
 
-    docs_dir = root / "docs"
-    pages: list[tuple[str, str, str, str, dict[str, str] | None]] = [
-        (
-            "features.md",
-            "features.md",
-            "Features",
-            "Overview of Shiv's catalog search, overflow shards, conflict scanner, patch repair, profiles, and CLI.",
-            None,
-        ),
-        (
-            "comparison.md",
-            "comparison.md",
-            "Comparison: DMM vs. Grimoire vs. Shiv",
-            "Side-by-side comparison of Deadlock Mod Manager, Grimoire, and Shiv.",
-            None,
-        ),
-        (
-            "screenshots.md",
-            "screenshots.md",
-            "Screenshots",
-            "Visual tour of Shiv's Brass Noir UI, catalog search, conflict scanner, CompLock, and repair tools.",
-            None,
-        ),
-        (
-            "perf-results.md",
-            "performance/results.md",
-            "Release performance results",
-            "Measured hardware baselines on lea, Criterion A/B bench results, and CI regression gates.",
-            {"(perf-history.md)": "(../history/)"},
-        ),
-        (
-            "proof-plan.md",
-            "performance/proof-plan.md",
-            "The Shiv proof plan",
-            "Performance gates, allocation ceilings, review protocol, and proof obligations.",
-            None,
-        ),
-        (
-            "perf-history.md",
-            "performance/history.md",
-            "Release performance history",
-            "Archived hardware baselines and performance experiments prior to the current summary.",
-            {
-                "(perf-results.md)": "(../results/)",
-                "(proof-plan.md)": "(../proof-plan/)",
-            },
-        ),
-        (
-            "code-quality.md",
-            "engineering/code-quality.md",
-            "How Shiv stays correct",
-            "Bug-to-enforcer registry and compile-time/CI invariants across Shiv crates.",
-            None,
-        ),
-        (
-            "engineering-core.md",
-            "engineering/engineering-core.md",
-            "Reusable Engineering Core (v1)",
-            "Project-agnostic engineering rules covering visibility, boundaries, fail-closed checks, and proofs.",
-            None,
-        ),
-        (
-            "repair-port.md",
-            "engineering/repair-port.md",
-            "Repair engine port",
-            "How shiv-repair and source2-model track upstream Deadlock Mod Manager fixes.",
-            None,
-        ),
-        (
-            "toolkit.md",
-            "engineering/toolkit.md",
-            "Toolkit decision",
-            "Historical Task 0 toolkit spike documenting the early UI renderer decision.",
-            None,
-        ),
-    ]
-
-    for src_name, dest_rel, fallback_title, desc, rewrites in pages:
-        dest = out / dest_rel
-        _stage_doc(
-            docs_dir / src_name,
-            dest,
-            fallback_title=fallback_title,
-            description=desc,
-            rewrites=rewrites,
+    section_order = {"Overview": 0, "Design": 1, "Performance": 2, "Engineering": 3}
+    manifest.sort(
+        key=lambda item: (
+            section_order.get(str(item["section"]), 99),
+            int(item["order"]),  # type: ignore[arg-type]
         )
-        written.append(dest)
+    )
+
+    if meta_path is not None:
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_payload = {
+            "version": version.lstrip("v"),
+            "repo": repo,
+            "base": prefix or "/",
+            "releaseUrl": f"https://github.com/{repo}/releases/latest",
+            "repoUrl": f"https://github.com/{repo}",
+            "docs": manifest,
+        }
+        meta_path.write_text(json.dumps(meta_payload, indent=2) + "\n", encoding="utf-8")
 
     return written
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--out", default="_site_docs", help="Output directory for Starlight docs")
+    ap.add_argument(
+        "--out",
+        default="site/src/content/docs",
+        help="Output directory for Astro documentation markdown",
+    )
+    ap.add_argument(
+        "--meta",
+        default="site/src/generated/site-meta.json",
+        help="Output path for generated site metadata JSON",
+    )
+    ap.add_argument(
+        "--public",
+        default="site/public/assets",
+        help="Output directory for static brand SVGs and images",
+    )
     ap.add_argument("--base", default=DEFAULT_BASE, help="Site base path (e.g. /shiv or /)")
     ap.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repository slug")
     ap.add_argument(
@@ -320,11 +421,13 @@ def main() -> int:
     written = build_site_docs(
         Path("."),
         Path(args.out),
+        meta_path=Path(args.meta) if args.meta else None,
+        public_dir=Path(args.public) if args.public else None,
         base=args.base,
         repo=args.repo,
         changelog_text=changelog_text,
     )
-    print(f"staged {len(written)} Starlight pages in {args.out}")
+    print(f"staged {len(written)} Astro docs pages in {args.out}")
     return 0
 
 

@@ -3,6 +3,12 @@
 /frontends/slint/target/
 /dist/
 /_site_docs/
+/site/node_modules/
+/site/dist/
+/site/.astro/
+/site/src/content/docs/
+/site/src/generated/
+/site/public/assets/
 
 # AI assistant tooling and plans
 .claude/

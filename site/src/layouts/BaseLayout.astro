@@ -1,0 +1,74 @@
+---
+import AgentBridge from '../components/AgentBridge.svelte';
+import SiteFooter from '../components/SiteFooter.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import { withBase } from '../lib/paths';
+import '../styles/global.css';
+
+interface Props {
+  title: string;
+  description: string;
+  transparentHeader?: boolean;
+  currentPath?: string;
+}
+
+const {
+  title,
+  description,
+  transparentHeader = false,
+  currentPath = '',
+} = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <title>{title}</title>
+    <link rel="icon" type="image/svg+xml" href={withBase('/assets/favicon.svg')} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <script is:inline>
+      (() => {
+        try {
+          const savedMode = localStorage.getItem('shiv-site-mode');
+          const prefersLight =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+          const mode =
+            savedMode === 'light' || savedMode === 'dark'
+              ? savedMode
+              : prefersLight
+                ? 'light'
+                : 'dark';
+          document.documentElement.dataset.mode = mode;
+
+          const savedTheme = localStorage.getItem('shiv-site-theme');
+          if (
+            savedTheme === 'complock' ||
+            savedTheme === 'cursed-jade' ||
+            savedTheme === 'statlocker' ||
+            savedTheme === 'deadchaps'
+          ) {
+            document.documentElement.dataset.theme = savedTheme;
+          }
+        } catch {
+          document.documentElement.dataset.mode = 'dark';
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <SiteHeader transparent={transparentHeader} currentPath={currentPath} />
+    <main>
+      <slot />
+    </main>
+    <SiteFooter />
+    <AgentBridge client:load />
+  </body>
+</html>
