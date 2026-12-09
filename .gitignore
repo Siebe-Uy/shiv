@@ -2,6 +2,7 @@
 /target/
 /frontends/slint/target/
 /dist/
+/_site_docs/
 
 # AI assistant tooling and plans
 .claude/

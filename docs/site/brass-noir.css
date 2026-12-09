@@ -1,0 +1,71 @@
+/* Shiv Brass Noir theme overrides for Starlight */
+
+:root {
+  --sl-color-accent-low: #332914;
+  --sl-color-accent: #c9a44c;
+  --sl-color-accent-high: #e5c878;
+
+  --sl-color-white: #ede6d6;
+  --sl-color-gray-1: #dfd7c4;
+  --sl-color-gray-2: #b8af9c;
+  --sl-color-gray-3: #8a816f;
+  --sl-color-gray-4: #4c463b;
+  --sl-color-gray-5: #292520;
+  --sl-color-gray-6: #191715;
+  --sl-color-black: #121110;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #efe2bd;
+  --sl-color-accent: #9b7722;
+  --sl-color-accent-high: #543e0d;
+
+  --sl-color-white: #171512;
+  --sl-color-gray-1: #2a2620;
+  --sl-color-gray-2: #4a443b;
+  --sl-color-gray-3: #6e675a;
+  --sl-color-gray-4: #bdb4a2;
+  --sl-color-gray-5: #e6dfd0;
+  --sl-color-gray-6: #f3eee2;
+  --sl-color-black: #faf7ef;
+}
+
+[data-has-hero] .page {
+  background: radial-gradient(
+      ellipse 70% 45% at 50% 0%,
+      rgba(201, 164, 76, 0.14),
+      transparent 70%
+    ),
+    var(--sl-color-black);
+}
+
+.hero img {
+  border-radius: 0.75rem;
+  border: 1px solid var(--sl-color-gray-5);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.sl-markdown-content img {
+  border-radius: 0.625rem;
+  border: 1px solid var(--sl-color-gray-5);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.sl-markdown-content table {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.5rem;
+}
+
+.sl-markdown-content th {
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+}
+
+.card {
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+.card:hover {
+  border-color: var(--sl-color-accent);
+  transform: translateY(-1px);
+}
