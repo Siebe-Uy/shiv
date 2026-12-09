@@ -20,6 +20,7 @@ use shiv_core::install::{
 use shiv_core::registry::Registry;
 use shiv_core::reset::{Backup, latest_backup, restore_previous};
 use shiv_core::sidecar::{self, InstalledMod, Move};
+use shiv_core::vpk_inspect::{self, ConflictReport};
 use shiv_repair::{OverlayState, overlay_state};
 
 use super::{Hooks, RestoreModal, RowItem, UpdateFileModal, build_row_item};
@@ -49,25 +50,26 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
 
     spawn_worker(
         "shiv-rune-installed-load",
-        move || -> Result<(Vec<InstalledMod>, Vec<RowItem>, bool), String> {
+        move || -> Result<(Vec<InstalledMod>, Vec<RowItem>, bool, ConflictReport), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             let grouped = sidecar::group(&paths.addons);
             let reg_sources = Registry::load(&paths).map_or_default(|r| r.sources().to_vec());
             let stale = overlay_state(&paths) == OverlayState::Stale;
+            let conflicts = vpk_inspect::scan_conflicts(&paths.addons);
 
             let mut rows = Vec::with_capacity(grouped.len());
             for (idx, m) in grouped.iter().enumerate() {
                 let row_item = build_row_item(m, idx, &paths.addons, &catalog, &reg_sources, &pack);
                 rows.push(row_item);
             }
-            Ok((grouped, rows, stale))
+            Ok((grouped, rows, stale, conflicts))
         },
         move |res| {
             handle.update(move |app, _| {
                 let st = write(app);
                 st.loading = false;
                 match res {
-                    Ok(Ok((raw, rows, stale))) => {
+                    Ok(Ok((raw, rows, stale, conflicts))) => {
                         st.repair_stale = stale;
                         st.pak_inputs.clear();
                         for (idx, r) in rows.iter().enumerate() {
@@ -75,6 +77,7 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
                                 .insert(r.id.clone(), TextEdit::new(format!("{}", idx + 1)));
                         }
                         st.set_rows(rows, raw);
+                        st.set_conflicts(conflicts);
                     }
                     Ok(Err(err)) | Err(err) => st.error = Some(err),
                 }

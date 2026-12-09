@@ -1,5 +1,7 @@
 //! Read-only directory inspection for installed mod VPKs.
 
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::addons;
@@ -128,6 +130,226 @@ fn mod_key(m: &InstalledMod) -> Option<String> {
     )
 }
 
+/// Summary of one mod inside a VPK file conflict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModFileOwner {
+    pub mod_id: String,
+    pub mod_name: String,
+    pub pak_number: Option<u32>,
+    pub pak_name: String,
+}
+
+/// One inner VPK path claimed by two or more distinct enabled mods.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileConflict {
+    pub path: String,
+    pub winner: ModFileOwner,
+    pub overridden: Vec<ModFileOwner>,
+}
+
+/// Pairwise conflict aggregate between a winning mod and an overridden mod.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictPairSummary {
+    pub winner_id: String,
+    pub winner_name: String,
+    pub winner_pak: Option<u32>,
+    pub loser_id: String,
+    pub loser_name: String,
+    pub loser_pak: Option<u32>,
+    pub file_count: usize,
+    pub sample_paths: Vec<String>,
+}
+
+/// Cross-mod file conflict scan across enabled VPKs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConflictReport {
+    pub scanned_mods: usize,
+    pub conflicts: Vec<FileConflict>,
+    pub pairs: Vec<ConflictPairSummary>,
+}
+
+/// Scan all enabled VPKs under `addons` for cross-mod file overlaps.
+#[must_use]
+pub fn scan_conflicts(addons: &Path) -> ConflictReport {
+    scan_conflicts_in(&[addons.to_path_buf()])
+}
+
+struct EnabledVpkSource {
+    shard_idx: usize,
+    pak_sort: u32,
+    pak_num: Option<u32>,
+    pak_name: String,
+    mod_id: String,
+    mod_name: String,
+    file: PathBuf,
+}
+
+fn collect_enabled_vpk_sources(dirs: &[PathBuf]) -> (usize, Vec<EnabledVpkSource>) {
+    let mut sources: Vec<EnabledVpkSource> = Vec::new();
+    let mut distinct_mods: BTreeSet<String> = BTreeSet::new();
+
+    for (shard_idx, dir) in dirs.iter().enumerate() {
+        for m in sidecar::group(dir) {
+            let Some(mid) = mod_key(&m) else {
+                continue;
+            };
+            let mname = m
+                .sidecar
+                .as_ref()
+                .map_or_else(|| mid.clone(), |s| s.name.clone());
+            let mut has_enabled = false;
+            for vpk in &m.vpks {
+                if !vpk.enabled {
+                    continue;
+                }
+                has_enabled = true;
+                let pak_name = vpk
+                    .file
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                sources.push(EnabledVpkSource {
+                    shard_idx,
+                    pak_sort: vpk.pak.unwrap_or(u32::MAX),
+                    pak_num: vpk.pak,
+                    pak_name,
+                    mod_id: mid.clone(),
+                    mod_name: mname.clone(),
+                    file: vpk.file.clone(),
+                });
+            }
+            if has_enabled {
+                distinct_mods.insert(mid);
+            }
+        }
+    }
+
+    sources.sort_by(|a, b| {
+        a.shard_idx
+            .cmp(&b.shard_idx)
+            .then_with(|| a.pak_sort.cmp(&b.pak_sort))
+            .then_with(|| cmp_ascii_ci(&a.pak_name, &b.pak_name))
+    });
+    (distinct_mods.len(), sources)
+}
+
+fn collect_path_owners(
+    sources: &[EnabledVpkSource],
+) -> BTreeMap<String, (String, Vec<ModFileOwner>)> {
+    let mut owners_by_path: BTreeMap<String, (String, Vec<ModFileOwner>)> = BTreeMap::new();
+    for src in sources {
+        let Ok(entries) = vpk_parser::VpkParser::parse_directory_from_file(&src.file) else {
+            continue;
+        };
+        for entry in entries {
+            let normalized = if entry.full_path.contains('\\') {
+                std::borrow::Cow::Owned(entry.full_path.replace('\\', "/"))
+            } else {
+                std::borrow::Cow::Borrowed(entry.full_path.as_str())
+            };
+            let trimmed = normalized.trim_start_matches('/');
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("addoninfo.txt") {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            let slot = owners_by_path
+                .entry(key)
+                .or_insert_with(|| (trimmed.to_owned(), Vec::new()));
+            if slot.1.iter().any(|o| o.mod_id == src.mod_id) {
+                continue;
+            }
+            slot.1.push(ModFileOwner {
+                mod_id: src.mod_id.clone(),
+                mod_name: src.mod_name.clone(),
+                pak_number: src.pak_num,
+                pak_name: src.pak_name.clone(),
+            });
+        }
+    }
+    owners_by_path
+}
+
+fn summarize_conflicts(
+    scanned_mods: usize,
+    owners_by_path: BTreeMap<String, (String, Vec<ModFileOwner>)>,
+) -> ConflictReport {
+    const MAX_SAMPLE_PATHS: usize = 5;
+
+    struct PairAccum {
+        winner_name: String,
+        winner_pak: Option<u32>,
+        loser_name: String,
+        loser_pak: Option<u32>,
+        file_count: usize,
+        sample_paths: Vec<String>,
+    }
+
+    let mut conflicts = Vec::new();
+    let mut pair_map: BTreeMap<(String, String), PairAccum> = BTreeMap::new();
+
+    for (_, (display_path, mut owners)) in owners_by_path {
+        if owners.len() < 2 {
+            continue;
+        }
+        let winner = owners.remove(0);
+        for loser in &owners {
+            let pair_key = (winner.mod_id.clone(), loser.mod_id.clone());
+            let entry = pair_map.entry(pair_key).or_insert_with(|| PairAccum {
+                winner_name: winner.mod_name.clone(),
+                winner_pak: winner.pak_number,
+                loser_name: loser.mod_name.clone(),
+                loser_pak: loser.pak_number,
+                file_count: 0,
+                sample_paths: Vec::new(),
+            });
+            entry.file_count += 1;
+            if entry.sample_paths.len() < MAX_SAMPLE_PATHS {
+                entry.sample_paths.push(display_path.clone());
+            }
+        }
+        conflicts.push(FileConflict {
+            path: display_path,
+            winner,
+            overridden: owners,
+        });
+    }
+
+    let mut pairs: Vec<ConflictPairSummary> = pair_map
+        .into_iter()
+        .map(|((winner_id, loser_id), acc)| ConflictPairSummary {
+            winner_id,
+            winner_name: acc.winner_name,
+            winner_pak: acc.winner_pak,
+            loser_id,
+            loser_name: acc.loser_name,
+            loser_pak: acc.loser_pak,
+            file_count: acc.file_count,
+            sample_paths: acc.sample_paths,
+        })
+        .collect();
+
+    pairs.sort_by(|a, b| {
+        Reverse(a.file_count)
+            .cmp(&Reverse(b.file_count))
+            .then_with(|| cmp_ascii_ci(&a.winner_name, &b.winner_name))
+            .then_with(|| cmp_ascii_ci(&a.loser_name, &b.loser_name))
+    });
+
+    ConflictReport {
+        scanned_mods,
+        conflicts,
+        pairs,
+    }
+}
+
+/// Scan all enabled VPKs across `dirs` (in Source 2 search-path priority order)
+/// for cross-mod file overlaps without reading file payloads.
+#[must_use]
+pub fn scan_conflicts_in(dirs: &[PathBuf]) -> ConflictReport {
+    let (scanned_mods, sources) = collect_enabled_vpk_sources(dirs);
+    let owners_by_path = collect_path_owners(&sources);
+    summarize_conflicts(scanned_mods, owners_by_path)
+}
+
 /// Inspect all VPKs belonging to `mod_id` in `addons`.
 #[must_use]
 pub fn inspect_mod(addons: &Path, mod_id: &str) -> Vec<VpkPakContents> {
@@ -213,5 +435,130 @@ mod tests {
         let unmanaged = inspect_mod(&addons, "pak12_dir.vpk");
         assert_eq!(unmanaged.len(), 1);
         assert_eq!(unmanaged[0].entries[0].full_path, "readme.txt");
+    }
+
+    fn pack_test_vpk(dest: &Path, files: &[&str]) {
+        let root = tempdir().unwrap();
+        let src = root.path().join("src");
+        for rel in files {
+            let p = src.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, rel.as_bytes()).unwrap();
+        }
+        vpkmanager::pack_directory(&src, dest).unwrap();
+    }
+
+    fn write_test_sidecar(addons: &Path, id: &str, name: &str, vpks: &[&str]) {
+        sidecar::write(
+            addons,
+            &sidecar::Sidecar {
+                mod_id: id.into(),
+                name: name.into(),
+                version: None,
+                version_label: None,
+                thumbnail_url: None,
+                vpks: vpks.iter().map(|s| (*s).to_owned()).collect(),
+                nsfw: None,
+                hero: None,
+                category: None,
+                notes: None,
+                source: None,
+                stamps: None,
+                unverified: None,
+                files: None,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn scan_conflicts_detects_overlap_and_picks_lowest_pak_winner() {
+        let root = tempdir().unwrap();
+        let addons = root.path().join("addons");
+        fs::create_dir_all(&addons).unwrap();
+        pack_test_vpk(
+            &addons.join("pak02_dir.vpk"),
+            &["materials/hero.vmat_c", "sounds/a.vsnd_c"],
+        );
+        pack_test_vpk(
+            &addons.join("pak07_dir.vpk"),
+            &["materials/hero.vmat_c", "scripts/other.vdata_c"],
+        );
+        write_test_sidecar(&addons, "mod-win", "Winner Skin", &["pak02_dir.vpk"]);
+        write_test_sidecar(&addons, "mod-lose", "Loser Skin", &["pak07_dir.vpk"]);
+
+        let report = scan_conflicts(&addons);
+        assert_eq!(report.scanned_mods, 2);
+        assert_eq!(report.conflicts.len(), 1);
+        assert_eq!(report.conflicts[0].path, "materials/hero.vmat_c");
+        assert_eq!(report.conflicts[0].winner.mod_id, "mod-win");
+        assert_eq!(report.conflicts[0].winner.pak_number, Some(2));
+        assert_eq!(report.conflicts[0].overridden.len(), 1);
+        assert_eq!(report.conflicts[0].overridden[0].mod_id, "mod-lose");
+        assert_eq!(report.pairs.len(), 1);
+        assert_eq!(report.pairs[0].file_count, 1);
+    }
+
+    #[test]
+    fn scan_conflicts_ignores_disabled_and_same_mod_and_addoninfo() {
+        let root = tempdir().unwrap();
+        let addons = root.path().join("addons");
+        fs::create_dir_all(&addons).unwrap();
+        pack_test_vpk(
+            &addons.join("pak01_dir.vpk"),
+            &["addoninfo.txt", "materials/shared.vmat_c"],
+        );
+        pack_test_vpk(
+            &addons.join("pak02_dir.vpk"),
+            &["addoninfo.txt", "materials/shared.vmat_c"],
+        );
+        pack_test_vpk(
+            &addons.join("pak03_dir.vpk.disabled"),
+            &["materials/shared.vmat_c"],
+        );
+        write_test_sidecar(
+            &addons,
+            "same-mod",
+            "Multi Pak",
+            &["pak01_dir.vpk", "pak02_dir.vpk"],
+        );
+        write_test_sidecar(&addons, "off-mod", "Disabled Mod", &["pak03_dir.vpk"]);
+
+        let report = scan_conflicts(&addons);
+        assert_eq!(report.scanned_mods, 1);
+        assert!(report.conflicts.is_empty());
+        assert!(report.pairs.is_empty());
+    }
+
+    #[test]
+    fn scan_conflicts_handles_three_way_and_case_insensitive_paths() {
+        let root = tempdir().unwrap();
+        let addons = root.path().join("addons");
+        fs::create_dir_all(&addons).unwrap();
+        pack_test_vpk(&addons.join("pak01_dir.vpk"), &["Materials/Skin.vmat_c"]);
+        pack_test_vpk(&addons.join("pak04_dir.vpk"), &["materials/skin.vmat_c"]);
+        pack_test_vpk(&addons.join("pak08_dir.vpk"), &["MATERIALS/SKIN.VMAT_C"]);
+        write_test_sidecar(&addons, "m1", "First", &["pak01_dir.vpk"]);
+        write_test_sidecar(&addons, "m2", "Second", &["pak04_dir.vpk"]);
+        write_test_sidecar(&addons, "m3", "Third", &["pak08_dir.vpk"]);
+
+        let report = scan_conflicts(&addons);
+        assert_eq!(report.conflicts.len(), 1);
+        assert_eq!(report.conflicts[0].winner.mod_id, "m1");
+        assert_eq!(report.conflicts[0].overridden.len(), 2);
+        assert_eq!(report.pairs.len(), 2);
+    }
+
+    #[test]
+    fn scan_conflicts_tolerates_corrupt_vpk() {
+        let root = tempdir().unwrap();
+        let addons = root.path().join("addons");
+        fs::create_dir_all(&addons).unwrap();
+        fs::write(addons.join("pak01_dir.vpk"), b"corrupt").unwrap();
+        pack_test_vpk(&addons.join("pak02_dir.vpk"), &["scripts/a.vdata_c"]);
+
+        let report = scan_conflicts(&addons);
+        assert_eq!(report.scanned_mods, 2);
+        assert!(report.conflicts.is_empty());
     }
 }

@@ -756,5 +756,14 @@
   "updates.toast.dev": "Shiv {{ver}} が利用可能です。最新リリースを取得して cargo で再ビルドしてください。",
   "updater.managed_nix": "Nix 版は `nix flake update shiv`（または `nix profile upgrade shiv`）で更新します。",
   "updater.managed_flatpak": "Flatpak 版は `flatpak update` で更新します。",
-  "updater.managed_distro": "ディストリ版パッケージはパッケージマネージャーで更新します。"
+  "updater.managed_distro": "ディストリ版パッケージはパッケージマネージャーで更新します。",
+  "installed.conflicts.button": "競合 ({{count}})",
+  "installed.conflicts.scan": "競合をスキャン",
+  "installed.conflicts.modal_title": "ファイル競合",
+  "installed.conflicts.none": "有効な {{count}} 個のMODにファイル競合はありません。",
+  "installed.conflicts.summary": "{{winner}} が {{loser}} を上書き",
+  "installed.conflicts.move_above": "優先する",
+  "installed.conflicts.disable_loser": "無効化",
+  "installed.conflicts.files.other": "{{count}} 個のファイル",
+  "installed.conflicts.row_badge.other": "{{count}} 件の競合"
 }

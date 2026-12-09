@@ -798,5 +798,16 @@
   "updates.toast.dev": "Shiv {{ver}} is beschikbaar. Haal de nieuwste release op en bouw opnieuw met cargo.",
   "updater.managed_nix": "Nix-installaties worden bijgewerkt via `nix flake update shiv` (of `nix profile upgrade shiv`).",
   "updater.managed_flatpak": "Flatpak-installaties worden bijgewerkt via `flatpak update`.",
-  "updater.managed_distro": "Een distropakket wordt bijgewerkt via je pakketbeheerder."
+  "updater.managed_distro": "Een distropakket wordt bijgewerkt via je pakketbeheerder.",
+  "installed.conflicts.button": "Conflicten ({{count}})",
+  "installed.conflicts.scan": "Conflicten scannen",
+  "installed.conflicts.modal_title": "Bestandsconflicten",
+  "installed.conflicts.none": "Geen bestandsconflicten gevonden bij {{count}} ingeschakelde mods.",
+  "installed.conflicts.summary": "{{winner}} overschrijft {{loser}}",
+  "installed.conflicts.move_above": "Prioriteit geven",
+  "installed.conflicts.disable_loser": "Uitschakelen",
+  "installed.conflicts.files.one": "{{count}} bestand",
+  "installed.conflicts.files.other": "{{count}} bestanden",
+  "installed.conflicts.row_badge.one": "{{count}} conflict",
+  "installed.conflicts.row_badge.other": "{{count}} conflicten"
 }

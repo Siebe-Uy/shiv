@@ -798,5 +798,16 @@
   "updates.toast.dev": "Shiv {{ver}} est disponible. Récupérez la dernière version et recompilez avec cargo.",
   "updater.managed_nix": "Les installations Nix se mettent à jour via `nix flake update shiv` (ou `nix profile upgrade shiv`).",
   "updater.managed_flatpak": "Les installations Flatpak se mettent à jour via `flatpak update`.",
-  "updater.managed_distro": "Un paquet de distribution se met à jour via votre gestionnaire de paquets."
+  "updater.managed_distro": "Un paquet de distribution se met à jour via votre gestionnaire de paquets.",
+  "installed.conflicts.button": "Conflits ({{count}})",
+  "installed.conflicts.scan": "Analyser les conflits",
+  "installed.conflicts.modal_title": "Conflits de fichiers",
+  "installed.conflicts.none": "Aucun conflit de fichier détecté parmi {{count}} mods activés.",
+  "installed.conflicts.summary": "{{winner}} remplace {{loser}}",
+  "installed.conflicts.move_above": "Prioriser",
+  "installed.conflicts.disable_loser": "Désactiver",
+  "installed.conflicts.files.one": "{{count}} fichier",
+  "installed.conflicts.files.other": "{{count}} fichiers",
+  "installed.conflicts.row_badge.one": "{{count}} conflit",
+  "installed.conflicts.row_badge.other": "{{count}} conflits"
 }

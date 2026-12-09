@@ -888,5 +888,20 @@
   "updates.toast.dev": "Доступна версия Shiv {{ver}}. Загрузите последний релиз и пересоберите через cargo.",
   "updater.managed_nix": "Установки Nix обновляются через `nix flake update shiv` (или `nix profile upgrade shiv`).",
   "updater.managed_flatpak": "Установки Flatpak обновляются через `flatpak update`.",
-  "updater.managed_distro": "Пакет дистрибутива обновляется через менеджер пакетов."
+  "updater.managed_distro": "Пакет дистрибутива обновляется через менеджер пакетов.",
+  "installed.conflicts.button": "Конфликты ({{count}})",
+  "installed.conflicts.scan": "Проверить конфликты",
+  "installed.conflicts.modal_title": "Конфликты файлов",
+  "installed.conflicts.none": "Конфликтов файлов среди {{count}} включённых модов не найдено.",
+  "installed.conflicts.summary": "{{winner}} перекрывает {{loser}}",
+  "installed.conflicts.move_above": "Повысить",
+  "installed.conflicts.disable_loser": "Отключить",
+  "installed.conflicts.files.one": "{{count}} файл",
+  "installed.conflicts.files.few": "{{count}} файла",
+  "installed.conflicts.files.many": "{{count}} файлов",
+  "installed.conflicts.files.other": "{{count}} файлов",
+  "installed.conflicts.row_badge.one": "{{count}} конфликт",
+  "installed.conflicts.row_badge.few": "{{count}} конфликта",
+  "installed.conflicts.row_badge.many": "{{count}} конфликтов",
+  "installed.conflicts.row_badge.other": "{{count}} конфликтов"
 }

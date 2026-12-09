@@ -1758,6 +1758,10 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
             st.repair.confirm = None;
             return true;
         }
+        if st.installed.conflicts_modal_open {
+            st.installed.conflicts_modal_open = false;
+            return true;
+        }
     }
     if let Some(picker) = &st.browse.download_picker
         && handle_download_picker_key(picker, ev, tx)

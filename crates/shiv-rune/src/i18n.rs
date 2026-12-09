@@ -3035,3 +3035,42 @@ pub(crate) fn updater_managed_flatpak() -> &'static str {
 pub(crate) fn updater_managed_distro() -> &'static str {
     tr(k!("updater.managed_distro"))
 }
+
+pub(crate) fn installed_conflicts_button(count: usize) -> String {
+    fmt(k!("installed.conflicts.button"), &[("count", &count)])
+}
+
+pub(crate) fn installed_conflicts_scan() -> &'static str {
+    tr(k!("installed.conflicts.scan"))
+}
+
+pub(crate) fn installed_conflicts_modal_title() -> &'static str {
+    tr(k!("installed.conflicts.modal_title"))
+}
+
+pub(crate) fn installed_conflicts_none(count: usize) -> String {
+    fmt(k!("installed.conflicts.none"), &[("count", &count)])
+}
+
+pub(crate) fn installed_conflicts_summary(winner: &str, loser: &str) -> String {
+    fmt(
+        k!("installed.conflicts.summary"),
+        &[("winner", &winner), ("loser", &loser)],
+    )
+}
+
+pub(crate) fn installed_conflicts_files(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.conflicts.files"), count as u64, &[])
+}
+
+pub(crate) fn installed_conflicts_move_above() -> &'static str {
+    tr(k!("installed.conflicts.move_above"))
+}
+
+pub(crate) fn installed_conflicts_disable_loser() -> &'static str {
+    tr(k!("installed.conflicts.disable_loser"))
+}
+
+pub(crate) fn installed_conflicts_row_badge(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.conflicts.row_badge"), count as u64, &[])
+}

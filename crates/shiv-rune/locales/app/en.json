@@ -798,5 +798,16 @@
   "updates.toast.dev": "Shiv {{ver}} is available. Pull the latest release and rebuild with cargo.",
   "updater.managed_nix": "Nix installs update through `nix flake update shiv` (or `nix profile upgrade shiv`).",
   "updater.managed_flatpak": "Flatpak installs update through `flatpak update`.",
-  "updater.managed_distro": "A distro package updates through your package manager."
+  "updater.managed_distro": "A distro package updates through your package manager.",
+  "installed.conflicts.button": "Conflicts ({{count}})",
+  "installed.conflicts.scan": "Scan conflicts",
+  "installed.conflicts.modal_title": "File Conflicts",
+  "installed.conflicts.none": "No file conflicts detected across {{count}} enabled mods.",
+  "installed.conflicts.summary": "{{winner}} overrides {{loser}}",
+  "installed.conflicts.move_above": "Prioritize",
+  "installed.conflicts.disable_loser": "Disable",
+  "installed.conflicts.files.one": "{{count}} file",
+  "installed.conflicts.files.other": "{{count}} files",
+  "installed.conflicts.row_badge.one": "{{count}} conflict",
+  "installed.conflicts.row_badge.other": "{{count}} conflicts"
 }

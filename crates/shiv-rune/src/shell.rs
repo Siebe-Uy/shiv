@@ -140,7 +140,9 @@ const fn sources_hooks() -> settings::SourcesHooks<State> {
 }
 
 fn active_overlay(s: &State, p: &Palette, kit: &Kit) -> Option<El> {
-    if let Some(ov) = installed::overlay_view(&s.installed, p, kit, installed_hooks()) {
+    if let Some(ov) =
+        installed::overlay_view(&s.installed, s.launch.running, p, kit, installed_hooks())
+    {
         return Some(ov);
     }
     if let Some(modal) =

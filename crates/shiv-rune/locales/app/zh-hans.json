@@ -756,5 +756,14 @@
   "updates.toast.dev": "Shiv {{ver}} 已发布。拉取最新版本并使用 cargo 重新构建。",
   "updater.managed_nix": "Nix 安装通过 `nix flake update shiv`（或 `nix profile upgrade shiv`）更新。",
   "updater.managed_flatpak": "Flatpak 安装通过 `flatpak update` 更新。",
-  "updater.managed_distro": "发行版软件包通过系统包管理器更新。"
+  "updater.managed_distro": "发行版软件包通过系统包管理器更新。",
+  "installed.conflicts.button": "冲突 ({{count}})",
+  "installed.conflicts.scan": "扫描冲突",
+  "installed.conflicts.modal_title": "文件冲突",
+  "installed.conflicts.none": "在 {{count}} 个已启用模组中未检测到文件冲突。",
+  "installed.conflicts.summary": "{{winner}} 覆盖 {{loser}}",
+  "installed.conflicts.move_above": "设为优先",
+  "installed.conflicts.disable_loser": "禁用",
+  "installed.conflicts.files.other": "{{count}} 个文件",
+  "installed.conflicts.row_badge.other": "{{count}} 个冲突"
 }
