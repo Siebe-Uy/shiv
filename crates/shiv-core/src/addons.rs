@@ -10,20 +10,26 @@ pub const PAK_CAPACITY: u32 = 99;
 /// Maximum number of addons shards (`addons`, `addons2` ..= `addons10`).
 pub const MAX_SHARDS: u32 = 10;
 
+const SHARD_NAMES: [&str; MAX_SHARDS as usize] = [
+    "addons", "addons2", "addons3", "addons4", "addons5", "addons6", "addons7", "addons8",
+    "addons9", "addons10",
+];
+
+fn shard_name_str(shard: u32) -> Option<&'static str> {
+    let idx = usize::try_from(shard.checked_sub(1)?).ok()?;
+    SHARD_NAMES.get(idx).copied()
+}
+
 /// Directory name for 1-based shard `shard` (`1 => "addons"`, `2..=10 => "addons2"..="addons10"`).
 #[must_use]
 pub fn shard_name(shard: u32) -> Option<String> {
-    match shard {
-        1 => Some("addons".to_owned()),
-        2..=MAX_SHARDS => Some(format!("addons{shard}")),
-        _ => None,
-    }
+    shard_name_str(shard).map(str::to_owned)
 }
 
 /// Search path string in `gameinfo.gi` for 1-based shard `shard`.
 #[must_use]
 pub fn shard_search_path(shard: u32) -> Option<String> {
-    shard_name(shard).map(|name| format!("citadel/{name}"))
+    shard_name_str(shard).map(|name| format!("citadel/{name}"))
 }
 
 /// True when `dir` is a live game `addons` directory rather than a profile
@@ -38,7 +44,7 @@ pub fn is_live_addons_dir(dir: &Path) -> bool {
 /// `citadel/addons`, or `.shards/addonsN` inside staged/profile folders).
 #[must_use]
 pub fn shard_dir(addons: &Path, shard: u32) -> Option<PathBuf> {
-    let name = shard_name(shard)?;
+    let name = shard_name_str(shard)?;
     if shard == 1 {
         Some(addons.to_path_buf())
     } else if is_live_addons_dir(addons) {
@@ -48,18 +54,75 @@ pub fn shard_dir(addons: &Path, shard: u32) -> Option<PathBuf> {
     }
 }
 
+fn scan_overflow_dir(root: &Path) -> Option<Vec<(u32, PathBuf)>> {
+    let entries = fs::read_dir(root).ok()?;
+    let mut present = [false; MAX_SHARDS as usize];
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(s) = name.to_str() else {
+            continue;
+        };
+        if !(7..=8).contains(&s.len()) {
+            continue;
+        }
+        for (idx, expected) in SHARD_NAMES.iter().enumerate().skip(1) {
+            let matched = if cfg!(windows) {
+                s.eq_ignore_ascii_case(expected)
+            } else {
+                s == *expected
+            };
+            if matched {
+                if entry
+                    .file_type()
+                    .is_ok_and(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()))
+                {
+                    present[idx] = true;
+                }
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (idx, found) in present.into_iter().enumerate().skip(1) {
+        if found && let Ok(shard) = u32::try_from(idx + 1) {
+            out.push((shard, root.join(SHARD_NAMES[idx])));
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn overflow_shards(addons: &Path) -> Vec<(u32, PathBuf)> {
+    if is_live_addons_dir(addons) {
+        let Some(parent) = addons.parent() else {
+            return Vec::new();
+        };
+        if let Some(found) = scan_overflow_dir(parent) {
+            return found;
+        }
+        let mut out = Vec::new();
+        let mut probe = parent.to_path_buf();
+        for (idx, name) in SHARD_NAMES.iter().enumerate().skip(1) {
+            probe.push(name);
+            if probe.is_dir()
+                && let Ok(shard) = u32::try_from(idx + 1)
+            {
+                out.push((shard, probe.clone()));
+            }
+            probe.pop();
+        }
+        out
+    } else {
+        let shards_root = addons.join(".shards");
+        scan_overflow_dir(&shards_root).unwrap_or_default()
+    }
+}
+
 /// All existing addons shards in Source 2 load order: shard 1 (`addons`) is
 /// always included first, followed by any existing `addons2`..=`addons10` folders.
 #[must_use]
 pub fn existing_shards(addons: &Path) -> Vec<(u32, PathBuf)> {
     let mut out = vec![(1, addons.to_path_buf())];
-    for shard in 2..=MAX_SHARDS {
-        if let Some(dir) = shard_dir(addons, shard)
-            && dir.is_dir()
-        {
-            out.push((shard, dir));
-        }
-    }
+    out.extend(overflow_shards(addons));
     out
 }
 

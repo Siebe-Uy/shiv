@@ -601,7 +601,10 @@ pub fn shard_dir_of(addons: &Path, m: &InstalledMod) -> PathBuf {
 /// Find which shard directory under `addons` holds `mod_id`'s sidecar.
 #[must_use]
 pub fn find_mod_dir(addons: &Path, mod_id: &str) -> PathBuf {
-    for (_shard, dir) in addons::existing_shards(addons) {
+    if matches!(read(addons, mod_id), Ok(Some(_))) {
+        return addons.to_path_buf();
+    }
+    for (_shard, dir) in addons::overflow_shards(addons) {
         if matches!(read(&dir, mod_id), Ok(Some(_))) {
             return dir;
         }
@@ -613,12 +616,8 @@ pub fn find_mod_dir(addons: &Path, mod_id: &str) -> PathBuf {
 /// in Source 2 load order (shard 1 first, then shard 2..=10).
 #[must_use]
 pub fn group_all_shards(addons: &Path) -> Vec<InstalledMod> {
-    let shards = addons::existing_shards(addons);
-    if shards.len() == 1 {
-        return group(addons);
-    }
-    let mut out = Vec::new();
-    for (_shard, dir) in shards {
+    let mut out = group(addons);
+    for (_shard, dir) in addons::overflow_shards(addons) {
         out.extend(group(&dir));
     }
     out
