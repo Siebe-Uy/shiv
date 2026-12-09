@@ -176,8 +176,7 @@ impl AppSettings {
             StartupScreen::Complock => !self.hidden.complock,
             StartupScreen::Performance => !self.hidden.performance,
             StartupScreen::Repair => !self.hidden.repair,
-            // Profiles need a symlink for the addons folder. Until that works
-            // on Windows the screen stays hidden, even if the user had it on.
+            // Profiles use symlinks on Unix and NTFS junctions on Windows.
             StartupScreen::Profiles => crate::profiles::supported() && !self.hidden.profiles,
             StartupScreen::Activity => !self.hidden.activity,
         }

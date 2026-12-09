@@ -96,7 +96,7 @@ struct Index {
 /// Whether this platform can use profiles.
 #[must_use]
 pub const fn supported() -> bool {
-    cfg!(unix)
+    cfg!(any(unix, windows))
 }
 
 fn root(paths: &GamePaths) -> PathBuf {
@@ -245,11 +245,17 @@ fn link(target: &Path, at: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn link(target: &Path, at: &Path) -> io::Result<()> {
+    crate::fs_util::create_dir_junction(target, at)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn link(_target: &Path, _at: &Path) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
+#[cfg(unix)]
 fn point_addons(paths: &GamePaths, id: &str) -> io::Result<()> {
     let target = Path::new(DIR).join(id);
     let tmp = paths.addons.with_file_name("addons.shiv-link");
@@ -260,6 +266,72 @@ fn point_addons(paths: &GamePaths, id: &str) -> io::Result<()> {
     })
 }
 
+#[cfg(windows)]
+fn point_addons(paths: &GamePaths, id: &str) -> io::Result<()> {
+    let target = folder(paths, id);
+    let tmp = paths.addons.with_file_name("addons.shiv-link");
+    let old = paths.addons.with_file_name("addons.shiv-old");
+    if let Ok(meta) = fs::symlink_metadata(&tmp)
+        && crate::fs_util::is_dir_link(&meta)
+    {
+        let _ = crate::fs_util::remove_dir_link(&tmp);
+    }
+    if let Ok(meta) = fs::symlink_metadata(&old)
+        && crate::fs_util::is_dir_link(&meta)
+    {
+        let _ = crate::fs_util::remove_dir_link(&old);
+    }
+    link(&target, &tmp)?;
+    let had_existing = match fs::symlink_metadata(&paths.addons) {
+        Ok(meta) if crate::fs_util::is_dir_link(&meta) => {
+            fs::rename(&paths.addons, &old).inspect_err(|_| {
+                let _ = crate::fs_util::remove_dir_link(&tmp);
+            })?;
+            true
+        }
+        Ok(_) => {
+            let _ = crate::fs_util::remove_dir_link(&tmp);
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "addons is not a directory link",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => {
+            let _ = crate::fs_util::remove_dir_link(&tmp);
+            return Err(e);
+        }
+    };
+    if let Err(err) = fs::rename(&tmp, &paths.addons) {
+        if had_existing {
+            let _ = fs::rename(&old, &paths.addons);
+        }
+        let _ = crate::fs_util::remove_dir_link(&tmp);
+        return Err(err);
+    }
+    if had_existing {
+        let _ = crate::fs_util::remove_dir_link(&old);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn point_addons(_paths: &GamePaths, _id: &str) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+fn same_dir_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if cfg!(windows)
+        && let (Some(sa), Some(sb)) = (a.to_str(), b.to_str())
+    {
+        return sa.eq_ignore_ascii_case(sb);
+    }
+    false
+}
+
 fn active_id(paths: &GamePaths) -> Option<String> {
     let target = fs::read_link(&paths.addons).ok()?;
     let target = if target.is_relative() {
@@ -267,7 +339,15 @@ fn active_id(paths: &GamePaths) -> Option<String> {
     } else {
         target
     };
-    (target.parent()? == root(paths))
+    let target = crate::fs_util::strip_windows_verbatim(&target);
+    let root_dir = crate::fs_util::strip_windows_verbatim(&root(paths));
+    let parent = target.parent()?;
+    let matches_root = same_dir_path(parent, &root_dir)
+        || fs::canonicalize(&root_dir)
+            .ok()
+            .map(|c| crate::fs_util::strip_windows_verbatim(&c))
+            .is_some_and(|c| same_dir_path(parent, &c));
+    matches_root
         .then(|| {
             target
                 .file_name()?
@@ -508,7 +588,7 @@ pub fn load(paths: &GamePaths) -> Result<Profiles, ProfileError> {
 
     let meta = fs::symlink_metadata(&paths.addons);
     match meta {
-        Ok(m) if m.file_type().is_symlink() => {
+        Ok(m) if crate::fs_util::is_dir_link(&m) => {
             if active_id(paths).is_none() {
                 return Err(ProfileError::ForeignLink(paths.addons.clone()));
             }
@@ -806,7 +886,7 @@ pub fn switch(paths: &GamePaths, id: &str) -> Result<(), ProfileError> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
@@ -833,12 +913,9 @@ mod tests {
         assert_eq!(p.profiles[0].name, "Default");
         assert!(p.profiles[0].created_at.is_some());
         assert!(p.profiles[0].last_used.is_some());
-        assert!(
-            fs::symlink_metadata(&paths.addons)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(crate::fs_util::is_dir_link(
+            &fs::symlink_metadata(&paths.addons).unwrap()
+        ));
         assert!(paths.addons.join("pak01_dir.vpk").is_file());
         assert_eq!(load(&paths).unwrap(), p, "loading again changes nothing");
     }
@@ -940,18 +1017,15 @@ mod tests {
         let other = create(&paths, "Other").unwrap();
         switch(&paths, &other.id).unwrap();
         // Something replaces the link with a real folder.
-        fs::remove_file(&paths.addons).unwrap();
+        crate::fs_util::remove_dir_link(&paths.addons).unwrap();
         fs::create_dir(&paths.addons).unwrap();
         touch(&paths.addons, "stray.vpk");
         let p = load(&paths).unwrap();
         assert!(p.profiles.iter().any(|x| x.name == "Recovered"));
         assert!(folder(&paths, "recovered").join("stray.vpk").is_file());
-        assert!(
-            fs::symlink_metadata(&paths.addons)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(crate::fs_util::is_dir_link(
+            &fs::symlink_metadata(&paths.addons).unwrap()
+        ));
     }
 
     #[test]
@@ -963,6 +1037,7 @@ mod tests {
         assert!(matches!(load(&paths), Err(ProfileError::ForeignLink(_))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn relative_symlink_and_hidden_dirs_ignored() {
         let (_d, paths) = game();
