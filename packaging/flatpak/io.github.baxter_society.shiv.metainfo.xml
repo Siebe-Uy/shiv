@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.21.0" date="2026-12-09">
+      <description>
+        <p>redesign Mod Catalog to DMM Mods Store layout and fix hero/category filters</p>
+      </description>
+    </release>
     <release version="0.20.0" date="2026-12-09">
       <description>
         <p>add DMM/Grimoire auto-import, mp1: codes, GameBanana collections, and Interchange profiles/crosshairs</p>
