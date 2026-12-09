@@ -69,7 +69,7 @@ in `docs/perf-results.md` before a release tag.
   `crates/shiv-core/tests/alloc_ceilings.rs` runs core user flows (install,
   `set_pak`, interchange export/import) under `CountingAlloc` with explicit
   ceilings; a regression above the ceiling fails `cargo test --locked --workspace`
-  and `perf.yml`.
+  and the `perf` job in `.github/workflows/ci.yml`.
 - **Threads sleep on a `Condvar`, never poll.** Proof:
   `crates/shiv-rune/tests/guards.rs` and `crates/shiv-app/tests/guards.rs` fail
   on any loop that re-checks locked shared state on a `sleep` timer instead of
@@ -80,7 +80,7 @@ in `docs/perf-results.md` before a release tag.
 - **`set_pak`/`move_mod` stay flat across the realizable domain (1..=99 paks).**
   Proof: `crates/shiv-core/benches/reorder.rs` benchmarks `move_mod` and
   `set_pak` at 25/50/99 movable mods (99 is the engine's `PAK_CAPACITY`) and
-  `group` at 100/500/1000 rows, gated on every push and PR by `perf.yml`.
+  `group` at 100/500/1000 rows, gated by the `perf` job in `ci.yml`.
 - **Install staging never double-writes.** Proof:
   `install_writes_each_archive_byte_once` and
   `install_writes_are_counted_and_placement_renames` (`shiv-core/tests/install.rs`)
@@ -95,7 +95,7 @@ in `docs/perf-results.md` before a release tag.
 - **The catalog is parsed in one pass.** Proof: `crates/shiv-api/benches/catalog.rs`
   feeds a 10k-row catalog through `list_mods` using a streaming `SeqAccess`
   deserializer (`CatalogRows`, no intermediate `serde_json::Value` or
-  `untagged` DOM buffering) and reports throughput, gated by `perf.yml`.
+  `untagged` DOM buffering) and reports throughput, gated by the `perf` job in `ci.yml`.
 - **Thumbnails are decoded once, at display size.** Proof:
   `a_large_source_lands_in_the_cache_at_display_bytes` (`crates/shiv-app/src/thumbs.rs`)
   asserts cached RGBA bytes equal `width * height * 4` at display dimensions.
@@ -156,13 +156,14 @@ in `docs/perf-results.md` before a release tag.
 
 ## Deliverables
 
-- `.github/workflows/ci.yml` — format, clippy, workspace tests (including
+- `.github/workflows/ci.yml` — unified `check` (scripts, dependency budget,
+  pak occupancy, format, clippy, workspace/scoped tests including
   `guards.rs`, `pak_occupancy.rs`, `install_permit.rs`, `alloc_ceilings.rs`,
-  `interchange_import_peak.rs`, and `bench_diff_summary.py` unit tests) on
-  every push and pull request.
-- `.github/workflows/perf.yml` — same-runner A/B criterion bench diffs (fail
-  closed on missing base logs or >25 % significant regressions) plus allocation
-  gates on pushes to `main`, pull requests, and `workflow_dispatch`.
+  `interchange_import_peak.rs`, and `bench_diff_summary.py` unit tests),
+  Windows (`windows-2022`) on releases/Windows changes/labeled PRs, and
+  `perf` (same-runner A/B criterion bench diffs failing closed on missing base
+  logs or >25 % significant regressions plus allocation gates on releases,
+  `workflow_dispatch`, and `perf`-labeled PRs).
 - `docs/perf-results.md` — recorded baselines, experiments, and verdicts with
   date, machine, method, and commands.
 - A release checklist item: refresh hardware-profile numbers in

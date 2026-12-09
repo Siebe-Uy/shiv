@@ -53,7 +53,7 @@ Pick one issue or one coherent concern per PR, with its own proof.
 | No blocking I/O or `Worker body` helper calls on the UI event loop; workers never touch `thread_local!` handles and park on `Condvar` instead of polling | `crates/shiv-rune/tests/guards.rs` & `crates/shiv-app/tests/guards.rs` |
 | No `unwrap`/`expect` in production code of `shiv-core`, `shiv-api`, `shiv-repair`, `shiv-app`, `shiv-rune` | `#![deny(clippy::unwrap_used, clippy::expect_used)]` at each crate root |
 | First-party crates stay clean under Clippy's pedantic group | `#![deny(clippy::pedantic)]` + `clippy.toml` (`doc-valid-idents`) |
-| CI bench diffs fail closed on empty/missing logs or >25% significant regressions | `.github/workflows/perf.yml` + `scripts/bench_diff_summary.py` |
+| CI bench diffs fail closed on empty/missing logs or >25% significant regressions | `.github/workflows/ci.yml` (`perf` job) + `scripts/bench_diff_summary.py` |
 | Release dependency budget forbids heavy codecs (`symphonia`, `intel_tex_2`, `bcdec_rs`, `meshopt`, `zstd-sys`, `texture2ddecoder`, extra `image` features) | `scripts/check_dep_budget.py` in `.github/workflows/ci.yml` |
 
 Full details and bug provenance are in `docs/code-quality.md`.

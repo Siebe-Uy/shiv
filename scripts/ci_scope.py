@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Decide how much CI has to run for a push or pull request.
+"""Decide which CI jobs and crates must run for a push, PR, or manual dispatch.
 
-Full scope (every test, the Windows job, the perf gates) runs on a manual
-dispatch and on the commit that bumps the shiv-rune version, which is a release.
-Every other change tests only the crates it touched plus the crates that
-depend on them.
+Pull requests run the unified Linux check job (`check`), scoped to affected
+crates (or skipping Rust builds entirely when no crate or only release metadata
+is touched), plus the Windows job whenever Windows-sensitive files or
+`cfg(windows)`/`cfg(unix)` code is touched (or via the `windows` PR label), and
+`perf` via the `perf` PR label.
 
-Prints GitHub Actions outputs: `full`, `test_all` and `test_args`.
+Normal post-merge `push` runs to `main` are skipped once the PR checks already
+passed. Release pushes (a version-bump push or any push while
+`crates/shiv-rune/Cargo.toml` is ahead of the latest `v*` tag) skip Windows
+and Rust recompilation when only release metadata files changed, and run `perf`
+against the latest `v*` tag only when `shiv-core` or `shiv-api` (or their
+dependencies) changed since that tag.
 """
 
 from __future__ import annotations
@@ -15,7 +21,10 @@ import argparse
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+
+import data_release
 
 CRATES_DIR = "crates"
 VERSION_FILE = "crates/shiv-rune/Cargo.toml"
@@ -26,6 +35,24 @@ CRATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 # is treated as affecting every crate.
 INERT_PREFIXES = ("docs/", "scripts/", "packaging/", "style/")
 INERT_FILES = {"LICENSE", "AGENTS.md", "README.md", "cliff.toml", "flake.lock", "flake.nix"}
+
+RELEASE_METADATA_FILES = {
+    VERSION_FILE,
+    "Cargo.lock",
+    "packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml",
+}
+PERF_CRATES = {"shiv-core", "shiv-api"}
+VERSION_LINE_RE = re.compile(r'^[+-]version\s*=\s*"\d+\.\d+\.\d+"$')
+
+WINDOWS_SENSITIVE_FILES = {
+    "crates/shiv-core/tests/alloc_ceilings.rs",
+    "crates/shiv-core/tests/interchange_import_peak.rs",
+    "crates/shiv-core/src/interchange.rs",
+}
+WINDOWS_CODE_RE = re.compile(
+    r'\b(?:windows|win32|winapi|windows_sys)\b|target_os\s*=\s*"windows"|cfg!?\s*\([^)]*(?:windows|unix)',
+    re.IGNORECASE,
+)
 
 
 def crate_of(path: str) -> str | None:
@@ -86,6 +113,191 @@ def workspace_deps(root: Path) -> dict[str, set[str]]:
     return deps
 
 
+def latest_version_tag() -> str | None:
+    tags = git("tag", "--list", "v*", "--sort=-v:refname").splitlines()
+    return tags[0] if tags else None
+
+
+def release_pending(root: Path, *, latest_tag: str | None = None) -> bool:
+    """True when `crates/shiv-rune/Cargo.toml` is ahead of the latest `v*` tag."""
+    current = data_release.package_version((root / VERSION_FILE).read_text())
+    tag = latest_version_tag() or "v0.0.0" if latest_tag is None else latest_tag
+    return data_release.cmp_version(current=current, tag=tag) == "ahead"
+
+
+def is_app_version_bump_diff(diff: str) -> bool:
+    """True when `diff` only changes `shiv-rune`'s package version string."""
+    lines = diff.splitlines()
+    removed = [i for i, line in enumerate(lines) if line.startswith("-") and not line.startswith("---")]
+    added = [i for i, line in enumerate(lines) if line.startswith("+") and not line.startswith("+++")]
+    if not removed and not added:
+        return True
+    if len(removed) != 1 or len(added) != 1:
+        return False
+    r_idx, a_idx = removed[0], added[0]
+    if a_idx != r_idx + 1:
+        return False
+    if not (VERSION_LINE_RE.fullmatch(lines[r_idx]) and VERSION_LINE_RE.fullmatch(lines[a_idx])):
+        return False
+    return r_idx > 0 and lines[r_idx - 1] == ' name = "shiv-rune"'
+
+
+def is_release_metadata_only(
+    paths: list[str], *, cargo_diff: str, lock_diff: str
+) -> bool:
+    """True when `paths` only touches release version/metainfo metadata."""
+    if not paths or any(path not in RELEASE_METADATA_FILES for path in paths):
+        return False
+    if VERSION_FILE in paths and not is_app_version_bump_diff(cargo_diff):
+        return False
+    if "Cargo.lock" in paths and not is_app_version_bump_diff(lock_diff):
+        return False
+    return True
+
+
+def needs_perf_for_release(
+    paths_since_tag: list[str] | None,
+    deps: dict[str, set[str]],
+    *,
+    lock_diff_since_tag: str,
+) -> bool:
+    """True when `shiv-core` or `shiv-api` changed since the previous release tag."""
+    if paths_since_tag is None:
+        return True
+    filtered = [
+        path
+        for path in paths_since_tag
+        if not (path == "Cargo.lock" and is_app_version_bump_diff(lock_diff_since_tag))
+    ]
+    affected = affected_crates(filtered, deps)
+    return affected is None or bool(affected & PERF_CRATES)
+
+
+def needs_windows(
+    paths: list[str],
+    affected: set[str] | None,
+    *,
+    file_contents: Callable[[str], str],
+    diff_text: Callable[[str], str],
+) -> bool:
+    """True when the change can break Windows builds or Windows-specific tests."""
+    if affected is None:
+        return True
+    for path in paths:
+        if path.startswith("packaging/windows/"):
+            return True
+        if path in WINDOWS_SENSITIVE_FILES:
+            return True
+        if path in ("Cargo.toml", "build.rs") or path.endswith(("/Cargo.toml", "/build.rs")):
+            return True
+        if path.endswith(".rs") and (
+            WINDOWS_CODE_RE.search(file_contents(path))
+            or WINDOWS_CODE_RE.search(diff_text(path))
+        ):
+            return True
+    return False
+
+
+def decide_scope(
+    *,
+    event: str,
+    usable_base: bool,
+    paths: list[str],
+    deps: dict[str, set[str]],
+    version_changed: bool,
+    pending_release: bool,
+    labels: set[str],
+    file_contents: Callable[[str], str],
+    diff_text: Callable[[str], str],
+    release_metadata_only: bool = False,
+    perf_needed_for_release: bool = False,
+    latest_tag: str | None = None,
+) -> dict[str, str]:
+    if event == "workflow_dispatch" or not usable_base:
+        return {
+            "full": "true",
+            "run_check": "true",
+            "run_rust": "true",
+            "test_all": "true",
+            "test_args": "",
+            "run_windows": "true",
+            "run_perf": "true",
+            "perf_base": "",
+        }
+
+    if event == "push":
+        if not pending_release and not version_changed:
+            return {
+                "full": "false",
+                "run_check": "false",
+                "run_rust": "false",
+                "test_all": "false",
+                "test_args": "",
+                "run_windows": "false",
+                "run_perf": "false",
+                "perf_base": "",
+            }
+        run_perf = perf_needed_for_release
+        perf_base = (latest_tag or "") if run_perf else ""
+        if release_metadata_only:
+            return {
+                "full": "false",
+                "run_check": "true",
+                "run_rust": "false",
+                "test_all": "false",
+                "test_args": "",
+                "run_windows": "false",
+                "run_perf": str(run_perf).lower(),
+                "perf_base": perf_base,
+            }
+        return {
+            "full": "true",
+            "run_check": "true",
+            "run_rust": "true",
+            "test_all": "true",
+            "test_args": "",
+            "run_windows": "true",
+            "run_perf": str(run_perf).lower(),
+            "perf_base": perf_base,
+        }
+
+    if release_metadata_only:
+        run_perf = ("perf" in labels) or perf_needed_for_release
+        return {
+            "full": "false",
+            "run_check": "true",
+            "run_rust": "false",
+            "test_all": "false",
+            "test_args": "",
+            "run_windows": str("windows" in labels).lower(),
+            "run_perf": str(run_perf).lower(),
+            "perf_base": (latest_tag or "") if run_perf else "",
+        }
+
+    affected = affected_crates(paths, deps)
+    test_all = affected is None
+    crates = [] if test_all else sorted(affected)
+    for crate in crates:
+        if not CRATE_NAME.fullmatch(crate):
+            sys.exit(f"refusing crate name {crate!r}")
+    run_check = True
+    run_rust = test_all or bool(crates)
+    run_windows = ("windows" in labels) or needs_windows(
+        paths, affected, file_contents=file_contents, diff_text=diff_text
+    )
+    run_perf = "perf" in labels
+    return {
+        "full": "false",
+        "run_check": str(run_check).lower(),
+        "run_rust": str(run_rust).lower(),
+        "test_all": str(test_all).lower(),
+        "test_args": " ".join(f"-p {c}" for c in crates),
+        "run_windows": str(run_windows).lower(),
+        "run_perf": str(run_perf).lower(),
+        "perf_base": "",
+    }
+
+
 def git(*args: str) -> str:
     return subprocess.run(
         ["git", *args], check=True, capture_output=True, text=True
@@ -97,36 +309,74 @@ def main() -> int:
     ap.add_argument("--event", required=True)
     ap.add_argument("--base", default="", help="commit to diff against")
     ap.add_argument("--head", required=True)
+    ap.add_argument("--labels", default="", help="comma-separated PR label names")
     args = ap.parse_args()
 
-    deps = workspace_deps(Path("."))
+    root = Path(".")
+    deps = workspace_deps(root)
     base = args.base
-    usable = bool(base) and base != NULL_SHA
-    if usable:
+    usable_base = bool(base) and base != NULL_SHA
+    if usable_base:
         try:
             git("cat-file", "-e", f"{base}^{{commit}}")
         except subprocess.CalledProcessError:
-            usable = False
+            usable_base = False
 
-    full = args.event == "workflow_dispatch" or not usable
     paths: list[str] = []
-    if usable:
+    version_changed = False
+    cargo_diff = ""
+    lock_diff = ""
+    if usable_base:
         paths = git("diff", "--name-only", base, args.head).splitlines()
-        if args.event == "push" and version_bumped(
-            git("diff", base, args.head, "--", VERSION_FILE)
-        ):
-            full = True
+        cargo_diff = git("diff", base, args.head, "--", VERSION_FILE)
+        lock_diff = git("diff", base, args.head, "--", "Cargo.lock")
+        version_changed = version_bumped(cargo_diff)
 
-    affected = None if full else affected_crates(paths, deps)
-    test_all = full or affected is None
-    crates = [] if test_all else sorted(affected)
-    for crate in crates:
-        if not CRATE_NAME.fullmatch(crate):
-            sys.exit(f"refusing crate name {crate!r}")
-    test_args = " ".join(f"-p {c}" for c in crates)
-    print(f"full={str(full).lower()}")
-    print(f"test_all={str(test_all).lower()}")
-    print(f"test_args={test_args}")
+    tag = latest_version_tag()
+    pending_release = (args.event == "push") and release_pending(
+        root, latest_tag=tag or "v0.0.0"
+    )
+    metadata_only = usable_base and is_release_metadata_only(
+        paths, cargo_diff=cargo_diff, lock_diff=lock_diff
+    )
+
+    perf_needed = False
+    if pending_release or version_changed or metadata_only:
+        if tag is not None:
+            paths_since_tag = git("diff", "--name-only", tag, args.head).splitlines()
+            lock_diff_since_tag = git("diff", tag, args.head, "--", "Cargo.lock")
+        else:
+            paths_since_tag = None
+            lock_diff_since_tag = ""
+        perf_needed = needs_perf_for_release(
+            paths_since_tag, deps, lock_diff_since_tag=lock_diff_since_tag
+        )
+
+    labels = {part.strip().lower() for part in args.labels.split(",") if part.strip()}
+
+    def read_file_text(rel: str) -> str:
+        target = root / rel
+        return target.read_text(errors="ignore") if target.is_file() else ""
+
+    def read_diff_text(rel: str) -> str:
+        return git("diff", base, args.head, "--", rel) if usable_base else ""
+
+    scope = decide_scope(
+        event=args.event,
+        usable_base=usable_base,
+        paths=paths,
+        deps=deps,
+        version_changed=version_changed,
+        pending_release=pending_release,
+        labels=labels,
+        file_contents=read_file_text,
+        diff_text=read_diff_text,
+        release_metadata_only=metadata_only,
+        perf_needed_for_release=perf_needed,
+        latest_tag=tag,
+    )
+    for key, val in scope.items():
+        print(f"{key}={val}")
     return 0
 
 

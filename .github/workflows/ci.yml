@@ -26,16 +26,23 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # Decides how much to run: everything on a release commit or a manual
-  # dispatch, otherwise only the crates the change touches and their
-  # dependents (scripts/ci_scope.py).
+  # Decides which jobs and crates have to run (scripts/ci_scope.py). Normal
+  # post-merge pushes to main skip duplicate work; pure release metadata bumps
+  # skip Windows & Rust recompile and run perf against the previous tag only
+  # when shiv-core/shiv-api changed; PRs run affected crates plus Windows/perf
+  # whenever relevant or labeled.
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      run_check: ${{ steps.scope.outputs.run_check }}
+      run_rust: ${{ steps.scope.outputs.run_rust }}
       test_all: ${{ steps.scope.outputs.test_all }}
       test_args: ${{ steps.scope.outputs.test_args }}
+      run_windows: ${{ steps.scope.outputs.run_windows }}
+      run_perf: ${{ steps.scope.outputs.run_perf }}
+      perf_base: ${{ steps.scope.outputs.perf_base }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,59 +51,56 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 scripts/ci_scope.py --event "$EVENT_NAME" --base "$BASE" --head "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: >
+          python3 scripts/ci_scope.py
+          --event "$EVENT_NAME"
+          --base "$BASE"
+          --head "$GITHUB_SHA"
+          --labels "$LABELS"
+          >> "$GITHUB_OUTPUT"
 
-  lint:
+  check:
+    needs: scope
+    if: needs.scope.outputs.run_check == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Script & dependency budget checks
+      - name: Script, dependency budget & pak occupancy checks
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 scripts/check_dep_budget.py
+          python3 scripts/check_pak_occupancy.py
       - name: Rust toolchain
+        if: needs.scope.outputs.run_rust == 'true'
         run: rustup show active-toolchain
       - name: Format
+        if: needs.scope.outputs.run_rust == 'true'
         run: cargo fmt --all --check
       - name: Install build dependencies
+        if: needs.scope.outputs.run_rust == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.scope.outputs.run_rust == 'true'
         with:
-          shared-key: "linux-lint"
-          cache-on-failure: true
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-  test:
-    needs: scope
-    if: needs.scope.outputs.test_all == 'true' || needs.scope.outputs.test_args != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
-      - name: Rust toolchain
-        run: rustup show active-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "linux-test"
+          shared-key: "linux-ci"
           # A red run still caches its build; the next round of a fix
           # starts warm instead of compiling every dependency again.
           cache-on-failure: true
+      - name: Clippy
+        if: needs.scope.outputs.run_rust == 'true'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
+        if: needs.scope.outputs.run_rust == 'true'
         env:
           TEST_ALL: ${{ needs.scope.outputs.test_all }}
           TEST_ARGS: ${{ needs.scope.outputs.test_args }}
         run: |
-          if [ "$TEST_ALL" = "true" ]; then
+          if [ "$TEST_ALL" = "true" ] || [ -z "$TEST_ARGS" ]; then
             cargo test --locked --workspace
           else
             read -r -a pkgs <<<"$TEST_ARGS"
@@ -104,12 +108,12 @@ jobs:
           fi
 
   windows:
-    # Release commits and manual runs only.
+    # Release commits, manual runs, `windows`-labeled PRs, and changes touching
+    # Windows-sensitive files or cfg(windows)/cfg(unix) code.
     needs: scope
-    if: needs.scope.outputs.full == 'true'
-    # The updater's Windows shapes (portable swap, Inno install) must
-    # compile and test where they run; the release workflow already
-    # builds on this image.
+    if: needs.scope.outputs.run_windows == 'true'
+    # The updater's Windows shapes (portable swap, Inno install) and NTFS/alloc
+    # behaviour must compile and test where they run.
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
@@ -126,4 +130,89 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked --workspace
+        env:
+          TEST_ALL: ${{ needs.scope.outputs.test_all }}
+          TEST_ARGS: ${{ needs.scope.outputs.test_args }}
+        run: |
+          if [ "$TEST_ALL" = "true" ] || [ -z "$TEST_ARGS" ]; then
+            cargo test --locked --workspace
+          else
+            read -r -a pkgs <<<"$TEST_ARGS"
+            cargo test --locked "${pkgs[@]}"
+          fi
+
+  perf:
+    # Release commits, manual runs, and PRs labeled `perf`.
+    needs: scope
+    if: needs.scope.outputs.run_perf == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "linux-perf"
+          cache-on-failure: true
+      - name: Resolve the bench comparison base
+        env:
+          SCOPE_PERF_BASE: ${{ needs.scope.outputs.perf_base }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SCOPE_PERF_BASE" ] && git cat-file -e "${SCOPE_PERF_BASE}^{commit}" 2>/dev/null; then
+            base="$SCOPE_PERF_BASE"
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            base="$PR_BASE_SHA"
+          elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+            base="$EVENT_BEFORE"
+          else
+            base="${HEAD_SHA}^"
+          fi
+          # A base that predates the bench targets cannot be benched: compare
+          # the tree with itself instead of failing the gate.
+          if ! git cat-file -e "${base}:crates/shiv-core/benches/reorder.rs" 2>/dev/null; then
+            base="$HEAD_SHA"
+          fi
+          echo "BENCH_BASE=$base" >> "$GITHUB_ENV"
+          echo "BENCH_HEAD=$HEAD_SHA" >> "$GITHUB_ENV"
+      - name: Bench the comparison base, saving the criterion baseline
+        # tempfile honours TMPDIR: the benches' temp addons folders sit on
+        # tmpfs, so the runner disk's write jitter is not in either arm.
+        env:
+          TMPDIR: /dev/shm
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BENCH_BASE"
+          cargo bench --locked -p shiv-core --bench reorder \
+            -- --warm-up-time 2 --measurement-time 2 --save-baseline push \
+            | tee "$RUNNER_TEMP/reorder-base.log"
+          cargo bench --locked -p shiv-api --bench catalog \
+            -- --warm-up-time 2 --measurement-time 2 --save-baseline push \
+            | tee "$RUNNER_TEMP/catalog-base.log"
+      - name: Bench the pushed tree against the saved baseline
+        env:
+          TMPDIR: /dev/shm
+        run: |
+          set -euo pipefail
+          git checkout --detach "$BENCH_HEAD"
+          cargo bench --locked -p shiv-core --bench reorder \
+            -- --warm-up-time 2 --measurement-time 2 --baseline-lenient push \
+            | tee "$RUNNER_TEMP/reorder-candidate.log"
+          cargo bench --locked -p shiv-api --bench catalog \
+            -- --warm-up-time 2 --measurement-time 2 --baseline-lenient push \
+            | tee "$RUNNER_TEMP/catalog-candidate.log"
+      - name: Post the bench diff, failing regressed benches beyond +25%
+        run: >
+          python3 scripts/bench_diff_summary.py
+          --base "$RUNNER_TEMP/reorder-base.log" "$RUNNER_TEMP/catalog-base.log"
+          --candidate "$RUNNER_TEMP/reorder-candidate.log" "$RUNNER_TEMP/catalog-candidate.log"
+          --base-ref "$BENCH_BASE" --head-ref "$BENCH_HEAD"
+      - name: Allocation gates
+        run: cargo test --locked -p shiv-core --test alloc_ceilings --test interchange_import_peak
