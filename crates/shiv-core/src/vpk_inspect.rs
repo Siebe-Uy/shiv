@@ -117,6 +117,54 @@ pub fn inspect_vpks(vpks: &[(PathBuf, bool)]) -> Vec<VpkPakContents> {
         .collect()
 }
 
+const ROOT_METADATA_FILES: &[&str] = &[
+    "addoninfo.txt",
+    "modinfo.json",
+    "manifest.json",
+    "readme",
+    "readme.txt",
+    "readme.md",
+    "license",
+    "license.txt",
+    "license.md",
+    "changelog.txt",
+    "changelog.md",
+    "credits.txt",
+    "credits.md",
+];
+
+const IGNORED_OS_JUNK_FILES: &[&str] = &[".ds_store", "thumbs.db", "desktop.ini"];
+
+/// Whether `path` inside a VPK is non-conflicting mod metadata (such as
+/// root-level `addoninfo.txt`, `modinfo.json`, `manifest.json`, `readme`, or
+/// `license` files from CompLock / mod packers) or OS archive junk
+/// (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `__MACOSX/...`) that should be
+/// ignored when detecting cross-mod file conflicts.
+#[must_use]
+pub fn is_non_conflicting_metadata(path: &str) -> bool {
+    let trimmed = path.trim_start_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed
+        .split(['/', '\\'])
+        .any(|seg| seg.eq_ignore_ascii_case("__macosx"))
+    {
+        return true;
+    }
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    if IGNORED_OS_JUNK_FILES
+        .iter()
+        .any(|name| file_name.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    !trimmed.contains(['/', '\\'])
+        && ROOT_METADATA_FILES
+            .iter()
+            .any(|name| file_name.eq_ignore_ascii_case(name))
+}
+
 fn mod_key(m: &InstalledMod) -> Option<String> {
     if let Some(s) = &m.sidecar {
         return Some(s.mod_id.clone());
@@ -243,13 +291,16 @@ fn collect_path_owners(
             continue;
         };
         for entry in entries {
+            if is_non_conflicting_metadata(&entry.full_path) {
+                continue;
+            }
             let normalized = if entry.full_path.contains('\\') {
                 std::borrow::Cow::Owned(entry.full_path.replace('\\', "/"))
             } else {
                 std::borrow::Cow::Borrowed(entry.full_path.as_str())
             };
             let trimmed = normalized.trim_start_matches('/');
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("addoninfo.txt") {
+            if trimmed.is_empty() {
                 continue;
             }
             let key = trimmed.to_ascii_lowercase();
@@ -563,5 +614,109 @@ mod tests {
         let report = scan_conflicts(&addons);
         assert_eq!(report.scanned_mods, 2);
         assert!(report.conflicts.is_empty());
+    }
+
+    #[test]
+    fn non_conflicting_metadata_matches_root_metadata_and_os_junk_only() {
+        for ignored in [
+            "",
+            "/",
+            "addoninfo.txt",
+            "/AddonInfo.TXT",
+            "modinfo.json",
+            "MODINFO.JSON",
+            "\\manifest.json",
+            "README.md",
+            "LICENSE",
+            "materials/.DS_Store",
+            "sounds\\Thumbs.db",
+            "__MACOSX/materials/hero.vmat_c",
+        ] {
+            assert!(
+                is_non_conflicting_metadata(ignored),
+                "expected {ignored:?} to be ignored"
+            );
+        }
+
+        for real in [
+            "panorama/layout/citadel_hud_top_bar_player.vxml_c",
+            "scripts/modinfo.json",
+            "scripts/manifest.json",
+            "materials/readme.txt",
+            "toolscenelightrigs.vdata_c",
+        ] {
+            assert!(
+                !is_non_conflicting_metadata(real),
+                "expected {real:?} to be treated as a real game file"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_conflicts_ignores_complock_metadata_and_os_junk_across_mods() {
+        let root = tempdir().unwrap();
+        let addons = root.path().join("addons");
+        fs::create_dir_all(&addons).unwrap();
+
+        pack_test_vpk(
+            &addons.join("pak01_dir.vpk"),
+            &[
+                "addoninfo.txt",
+                "modinfo.json",
+                "materials/Thumbs.db",
+                "__MACOSX/._hero.vmat_c",
+                "panorama/layout/citadel_hud_top_bar_player.vxml_c",
+            ],
+        );
+        pack_test_vpk(
+            &addons.join("pak02_dir.vpk"),
+            &[
+                "addoninfo.txt",
+                "modinfo.json",
+                "materials/Thumbs.db",
+                "__MACOSX/._hero.vmat_c",
+                "particles/pruned.vpcf_c",
+            ],
+        );
+        pack_test_vpk(
+            &addons.join("pak03_dir.vpk"),
+            &["addoninfo.txt", "modinfo.json", "sounds/cap.vsnd_c"],
+        );
+        pack_test_vpk(
+            &addons.join("pak17_dir.vpk"),
+            &["panorama/layout/citadel_hud_top_bar_player.vxml_c"],
+        );
+
+        write_test_sidecar(
+            &addons,
+            "complock-hud",
+            "CompLock HUD++",
+            &["pak01_dir.vpk"],
+        );
+        write_test_sidecar(
+            &addons,
+            "complock-particles",
+            "CompLock Particle Pruning",
+            &["pak02_dir.vpk"],
+        );
+        write_test_sidecar(
+            &addons,
+            "complock-soundcap",
+            "CompLock Sound Cap",
+            &["pak03_dir.vpk"],
+        );
+        write_test_sidecar(&addons, "ranks-mod", "Deadlock Ranks", &["pak17_dir.vpk"]);
+
+        let report = scan_conflicts(&addons);
+        assert_eq!(report.scanned_mods, 4);
+        assert_eq!(report.conflicts.len(), 1);
+        assert_eq!(report.pairs.len(), 1);
+        assert_eq!(
+            report.conflicts[0].path,
+            "panorama/layout/citadel_hud_top_bar_player.vxml_c"
+        );
+        assert_eq!(report.pairs[0].winner_id, "complock-hud");
+        assert_eq!(report.pairs[0].loser_id, "ranks-mod");
+        assert_eq!(report.pairs[0].file_count, 1);
     }
 }
