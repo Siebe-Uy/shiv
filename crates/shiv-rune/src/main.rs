@@ -51,7 +51,7 @@ use shiv_api::{
     Client, GameBananaClient, ModDto, NativeListing, NativeSourceClient, is_https_or_loopback,
 };
 use shiv_app::builder_bridge::{
-    BuilderBridge, BuilderInstallAction, BuilderInstallEvent, BuilderKind,
+    BuilderBridge, BuilderInstallAction, BuilderInstallEvent, BuilderKind, PendingBuilderUpload,
 };
 use shiv_app::catalog_cache;
 use shiv_app::game_locator::{locate_game, set_game_root_override};
@@ -162,6 +162,12 @@ struct BootPayload {
     instance_server: Option<Arc<InstanceServer>>,
 }
 
+pub(crate) struct PendingBuilderModal {
+    pub(crate) upload: PendingBuilderUpload,
+    pub(crate) busy: bool,
+    pub(crate) error: Option<String>,
+}
+
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct State {
     api_url: String,
@@ -196,6 +202,7 @@ pub(crate) struct State {
     boot_started: bool,
     load_started: bool,
     builder_bridge: Arc<Mutex<Option<Arc<BuilderBridge>>>>,
+    pub(crate) pending_builder_upload: Option<PendingBuilderModal>,
     handle: Option<AppHandle<State>>,
     probe: ActiveProbe,
 }
@@ -238,6 +245,7 @@ impl State {
             boot_started: false,
             load_started: false,
             builder_bridge: Arc::new(Mutex::new(None)),
+            pending_builder_upload: None,
             handle: None,
             probe,
         }
@@ -262,7 +270,8 @@ impl State {
     }
 
     fn has_active_modal(&self) -> bool {
-        self.launch.dialog_open
+        self.pending_builder_upload.is_some()
+            || self.launch.dialog_open
             || self.conflict.has_modal()
             || self.browse.download_picker.is_some()
             || self.browse.registries_modal_open
@@ -354,8 +363,8 @@ impl State {
                     Arc::clone(existing)
                 } else {
                     let ev_handle = handle.clone();
-                    let created = BuilderBridge::start(Arc::new(move |ev| {
-                        ev_handle.update(move |app, _| app.on_builder_pak_installed(ev));
+                    let created = BuilderBridge::start(Arc::new(move |upload| {
+                        ev_handle.update(move |app, _| app.on_builder_upload_received(upload));
                     }))
                     .map_err(|e| e.to_string())?;
                     *guard = Some(Arc::clone(&created));
@@ -374,6 +383,71 @@ impl State {
                 }
             },
         );
+    }
+
+    fn on_builder_upload_received(&mut self, upload: PendingBuilderUpload) {
+        if let Some(prev) = self.pending_builder_upload.take() {
+            spawn_worker(
+                "shiv-builder-discard",
+                move || BuilderBridge::discard_pending(&prev.upload),
+                |_| {},
+            );
+        }
+        self.pending_builder_upload = Some(PendingBuilderModal {
+            upload,
+            busy: false,
+            error: None,
+        });
+    }
+
+    pub(crate) fn confirm_builder_upload(&mut self) {
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        let Some(modal) = self.pending_builder_upload.as_mut() else {
+            return;
+        };
+        if modal.busy {
+            return;
+        }
+        modal.busy = true;
+        modal.error = None;
+        let upload = modal.upload.clone();
+        spawn_worker(
+            "shiv-builder-apply",
+            move || BuilderBridge::apply_pending(&upload),
+            move |res| {
+                handle.update(move |app, _| match res {
+                    Ok(Ok(ev)) => {
+                        app.pending_builder_upload = None;
+                        app.on_builder_pak_installed(ev);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        if let Some(m) = app.pending_builder_upload.as_mut() {
+                            m.busy = false;
+                            m.error = Some(err);
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    pub(crate) fn cancel_builder_upload(&mut self) {
+        if self.pending_builder_upload.as_ref().is_some_and(|m| m.busy) {
+            return;
+        }
+        if let Some(modal) = self.pending_builder_upload.take() {
+            spawn_worker(
+                "shiv-builder-discard",
+                move || BuilderBridge::discard_pending(&modal.upload),
+                |_| {},
+            );
+        }
+    }
+
+    fn open_builder_restore_modal(&mut self, mod_id: String, fallback_name: String) {
+        installed::open_restore_modal_for_id(self, mod_id, fallback_name, installed_hooks());
     }
 
     fn on_builder_pak_installed(&mut self, ev: BuilderInstallEvent) {
@@ -1660,6 +1734,7 @@ pub(crate) fn complock_hooks() -> complock::Hooks<State> {
         refresh_pack: |s| s.refresh_complock_pack(true),
         open_settings: |s| s.set_screen(Screen::Settings),
         open_builder: State::open_builder,
+        restore_builder: State::open_builder_restore_modal,
     }
 }
 
@@ -1910,6 +1985,12 @@ fn handle_download_picker_key(
 
 fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
+        if let Some(modal) = st.pending_builder_upload.as_ref() {
+            if !modal.busy {
+                st.cancel_builder_upload();
+            }
+            return true;
+        }
         if st.browse.download_picker.is_some() {
             st.browse.download_picker = None;
             return true;
@@ -2478,6 +2559,55 @@ pub(crate) mod tests {
         rt.frame(0.1);
         assert!(rt.state.perf.remove_complock_confirm);
         assert!(rt.find("complock-remove-confirm").is_some());
+    }
+
+    #[test]
+    fn builder_confirm_dialog_and_complock_restore_buttons_render() {
+        let _i18n_guard = lock_i18n();
+        let mut s = State::new_for_test();
+        s.screen = Screen::CompLock;
+        s.complock
+            .seed_showcase(CompLockSection::All, "2.15", None, false, 0.5);
+        s.perf.seed_showcase();
+        s.perf.builder_hpbars_restore_id = Some("local-hp-1".into());
+        s.perf.builder_hitsound_restore_id = Some("local-hs-1".into());
+        s.pending_builder_upload = Some(PendingBuilderModal {
+            upload: PendingBuilderUpload {
+                kind: BuilderKind::Hitsound,
+                detected: shiv_core::complock::BuilderPak::Hitsound,
+                staged_path: PathBuf::from("/tmp/nonexistent-test-hs.vpk"),
+                byte_len: 82_334,
+                existing_mod_id: Some("local-hs-1".into()),
+                existing_name: Some("CompLock Hitsound".into()),
+                existing_pak: Some("pak06_dir.vpk".into()),
+            },
+            busy: false,
+            error: None,
+        });
+
+        let mut rt = Runtime::new(
+            s,
+            shell::view,
+            (1320.0, 900.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("cl-hpbar-restore").is_some());
+        assert!(rt.find("cl-hitsound-restore").is_some());
+        assert!(rt.find("builder-confirm-dlg").is_some());
+        assert!(rt.find("builder-confirm-apply").is_some());
+
+        let (cx, cy) = rt
+            .find("builder-confirm-cancel")
+            .expect("cancel confirm button");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.1);
+        assert!(rt.state.pending_builder_upload.is_none());
+        assert!(rt.find("builder-confirm-dlg").is_none());
     }
 
     #[test]

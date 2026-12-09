@@ -826,5 +826,14 @@
   "browse.cat.kill_sounds": "キル音",
   "browse.cat.killstreak_music": "連続キル音楽",
   "browse.cat.misc": "その他",
-  "browse.cat_count.other": "{{count}} カテゴリ"
+  "browse.cat_count.other": "{{count}} カテゴリ",
+  "complock.builder_confirm_kicker": "COMPLOCK ウェブビルダー",
+  "complock.builder_confirm_replace_title": "既存の{{kind}}を上書きしますか？",
+  "complock.builder_confirm_install_title": "ウェブビルダーから{{kind}}をインストールしますか？",
+  "complock.builder_confirm_replace_body": "ブラウザから「{{name}}」（{{pak}}）に一致する新しいビルド（{{size}}）が送信されました。インストールすると addons 内の pak を置き換え、「以前のバージョンに戻す」用のバックアップを保持します。",
+  "complock.builder_confirm_install_body": "ブラウザから新しい{{kind}}ビルド（{{size}}）が送信されました。確認すると Deadlock の addons フォルダにインストールされます。",
+  "complock.builder_confirm_replace_btn": "pak を上書き",
+  "complock.builder_confirm_install_btn": "pak をインストール",
+  "complock.builder_kind_hitsound": "ヒット音",
+  "complock.builder_kind_hpbars": "HP バー"
 }

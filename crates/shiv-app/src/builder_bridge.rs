@@ -7,9 +7,9 @@ use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use shiv_core::complock::{
@@ -23,7 +23,9 @@ use crate::game_locator::locate_game;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BUILDER_PAK_BYTES: usize = 16 * 1024 * 1024;
-const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const HEADER_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const BODY_IO_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONCURRENT_CONNS: usize = 8;
 
 /// Web builder flavor supported by [`BuilderBridge`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,13 +78,16 @@ pub enum BuilderInstallAction {
     Updated,
 }
 
-impl BuilderInstallAction {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Installed => "installed",
-            Self::Updated => "updated",
-        }
-    }
+/// Staged builder `.vpk` received by [`BuilderBridge`] awaiting explicit user confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingBuilderUpload {
+    pub kind: BuilderKind,
+    pub detected: BuilderPak,
+    pub staged_path: PathBuf,
+    pub byte_len: usize,
+    pub existing_mod_id: Option<String>,
+    pub existing_name: Option<String>,
+    pub existing_pak: Option<String>,
 }
 
 /// Summary emitted after a builder `.vpk` is installed or updated cleanly on disk.
@@ -90,20 +95,21 @@ impl BuilderInstallAction {
 pub struct BuilderInstallEvent {
     pub kind: BuilderKind,
     pub action: BuilderInstallAction,
+    pub mod_id: String,
     pub name: String,
     pub pak: Option<String>,
 }
 
 type PathLocator = Arc<dyn Fn() -> Result<GamePaths, String> + Send + Sync>;
 type RunningCheck = Arc<dyn Fn(&GamePaths) -> bool + Send + Sync>;
-type EventCallback = Arc<dyn Fn(BuilderInstallEvent) + Send + Sync>;
+type PendingCallback = Arc<dyn Fn(PendingBuilderUpload) + Send + Sync>;
 
 struct BridgeHooks {
     allowed_origin: String,
     token: String,
     locate_paths: PathLocator,
     is_game_running: RunningCheck,
-    on_event: EventCallback,
+    on_pending: PendingCallback,
 }
 
 /// Bound `127.0.0.1` HTTP bridge accepting authenticated builder `.vpk` uploads.
@@ -119,12 +125,12 @@ impl BuilderBridge {
     /// # Errors
     ///
     /// Returns [`io::Error`] if binding `127.0.0.1:0` or spawning the listener thread fails.
-    pub fn start(on_event: EventCallback) -> io::Result<Arc<Self>> {
+    pub fn start(on_pending: PendingCallback) -> io::Result<Arc<Self>> {
         Self::start_with(
             MIRROR_SITE.to_owned(),
             Arc::new(|| locate_game().map_err(|e| e.to_string())),
             Arc::new(|paths| game::running_at(&paths.root)),
-            on_event,
+            on_pending,
         )
     }
 
@@ -137,7 +143,7 @@ impl BuilderBridge {
         allowed_origin: String,
         locate_paths: PathLocator,
         is_game_running: RunningCheck,
-        on_event: EventCallback,
+        on_pending: PendingCallback,
     ) -> io::Result<Arc<Self>> {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
         let port = listener.local_addr()?.port();
@@ -148,7 +154,7 @@ impl BuilderBridge {
             token: token.clone(),
             locate_paths,
             is_game_running,
-            on_event,
+            on_pending,
         });
         let thread_shutdown = Arc::clone(&shutdown);
         std::thread::Builder::new()
@@ -160,6 +166,42 @@ impl BuilderBridge {
             token,
             shutdown,
         }))
+    }
+
+    /// Worker body: install or replace a confirmed [`PendingBuilderUpload`] using the
+    /// default game locator and running-process check.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error description if Deadlock cannot be located, is running, or
+    /// installing/replacing the `.vpk` fails.
+    pub fn apply_pending(upload: &PendingBuilderUpload) -> Result<BuilderInstallEvent, String> {
+        Self::apply_pending_with(
+            upload,
+            &|| locate_game().map_err(|e| e.to_string()),
+            &|paths| game::running_at(&paths.root),
+        )
+    }
+
+    /// Worker body: install or replace a confirmed [`PendingBuilderUpload`] with injectable
+    /// path lookup and game-running check.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error description if validation, locking, or file installation fails.
+    pub fn apply_pending_with(
+        upload: &PendingBuilderUpload,
+        locate_paths: &dyn Fn() -> Result<GamePaths, String>,
+        is_game_running: &dyn Fn(&GamePaths) -> bool,
+    ) -> Result<BuilderInstallEvent, String> {
+        let event = install_staged_vpk(upload, locate_paths, is_game_running)?;
+        let _ = fs::remove_file(&upload.staged_path);
+        Ok(event)
+    }
+
+    /// Worker body: remove the temporary staged file for a cancelled builder upload.
+    pub fn discard_pending(upload: &PendingBuilderUpload) {
+        let _ = fs::remove_file(&upload.staged_path);
     }
 
     /// Ephemeral loopback TCP port the bridge is listening on.
@@ -193,8 +235,25 @@ impl BuilderBridge {
     }
 }
 
+struct ConnSlotGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnSlotGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_conn_slot(active: &AtomicUsize) -> bool {
+    active
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            (cur < MAX_CONCURRENT_CONNS).then_some(cur + 1)
+        })
+        .is_ok()
+}
+
 /// Worker body: accept incoming loopback connections until `shutdown` is set.
-fn accept_loop(listener: &TcpListener, shutdown: &AtomicBool, hooks: &BridgeHooks) {
+fn accept_loop(listener: &TcpListener, shutdown: &AtomicBool, hooks: &Arc<BridgeHooks>) {
+    let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         if shutdown.load(Ordering::Acquire) {
             break;
@@ -205,9 +264,30 @@ fn accept_loop(listener: &TcpListener, shutdown: &AtomicBool, hooks: &BridgeHook
         if shutdown.load(Ordering::Acquire) {
             break;
         }
-        let _ = sock.set_read_timeout(Some(IO_TIMEOUT));
-        let _ = sock.set_write_timeout(Some(IO_TIMEOUT));
-        handle_connection(&mut sock, hooks);
+        if try_acquire_conn_slot(&active) {
+            let conn_hooks = Arc::clone(hooks);
+            let conn_active = Arc::clone(&active);
+            let spawn_res = std::thread::Builder::new()
+                .name("shiv-builder-conn".into())
+                .spawn(move || {
+                    let _guard = ConnSlotGuard(conn_active);
+                    let _ = sock.set_read_timeout(Some(HEADER_IO_TIMEOUT));
+                    let _ = sock.set_write_timeout(Some(HEADER_IO_TIMEOUT));
+                    handle_connection(&mut sock, &conn_hooks);
+                });
+            if spawn_res.is_err() {
+                active.fetch_sub(1, Ordering::AcqRel);
+            }
+        } else {
+            let _ = sock.set_write_timeout(Some(Duration::from_millis(500)));
+            send_json(
+                &mut sock,
+                503,
+                "Service Unavailable",
+                None,
+                &error_json("Bridge busy; try again."),
+            );
+        }
     }
 }
 
@@ -468,6 +548,7 @@ fn read_post_upload(
         ));
     }
 
+    let _ = stream.set_read_timeout(Some(BODY_IO_TIMEOUT));
     let mut body = vec![0_u8; content_length];
     let pre = req.body_prefix.len().min(content_length);
     body[..pre].copy_from_slice(&req.body_prefix[..pre]);
@@ -477,12 +558,12 @@ fn read_post_upload(
     Ok((kind, body))
 }
 
-/// Worker body: verify the uploaded VPK matches `kind` and install or replace it in addons.
-fn apply_builder_vpk(
+/// Worker body: verify uploaded VPK bytes, resolve any existing target, and hand off staged path.
+fn stage_builder_vpk(
     kind: BuilderKind,
     body: &[u8],
     hooks: &BridgeHooks,
-) -> Result<BuilderInstallEvent, HttpErr> {
+) -> Result<PendingBuilderUpload, HttpErr> {
     let tmp_guard = write_temp_vpk(body)
         .map_err(|err| HttpErr::new(500, "Internal Server Error", err.to_string()))?;
     let paths = (hooks.locate_paths)().map_err(|_| {
@@ -492,7 +573,7 @@ fn apply_builder_vpk(
             "Deadlock installation not found. Open Shiv Settings to set the game path.",
         )
     })?;
-    let insp = install::inspect(&tmp_guard.path, &paths)
+    let insp = install::inspect(tmp_guard.path(), &paths)
         .map_err(|_| HttpErr::new(400, "Bad Request", "Uploaded file is not a valid VPK."))?;
     let detected = insp.builder_pak.ok_or_else(|| {
         HttpErr::new(
@@ -516,28 +597,77 @@ fn apply_builder_vpk(
         ));
     }
 
-    let guard = InstallGuard::acquire(&paths.addons).map_err(|_| {
-        HttpErr::new(
-            500,
-            "Internal Server Error",
-            "Could not acquire addons install lock.",
-        )
+    let mods = sidecar::group(&paths.addons);
+    let (existing_mod_id, existing_name, existing_pak) = if let Some(um) =
+        install::find_update_target(&mods, &insp)
+        && let Some(target) = mods.get(um.index)
+    {
+        let mod_id = target.sidecar.as_ref().map(|sc| sc.mod_id.clone());
+        let name = target
+            .sidecar
+            .as_ref()
+            .map_or_else(|| detected.display_name().to_owned(), |sc| sc.name.clone());
+        let pak = target.vpks.first().and_then(|v| {
+            v.file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned)
+        });
+        (mod_id, Some(name), pak)
+    } else {
+        (None, None, None)
+    };
+
+    Ok(PendingBuilderUpload {
+        kind,
+        detected,
+        staged_path: tmp_guard.keep(),
+        byte_len: body.len(),
+        existing_mod_id,
+        existing_name,
+        existing_pak,
+    })
+}
+
+/// Worker body: install or replace an already staged and confirmed builder VPK.
+fn install_staged_vpk(
+    upload: &PendingBuilderUpload,
+    locate_paths: &dyn Fn() -> Result<GamePaths, String>,
+    is_game_running: &dyn Fn(&GamePaths) -> bool,
+) -> Result<BuilderInstallEvent, String> {
+    let paths = locate_paths().map_err(|_| {
+        "Deadlock installation not found. Open Shiv Settings to set the game path.".to_owned()
     })?;
+    let insp = install::inspect(&upload.staged_path, &paths)
+        .map_err(|err| format!("Staged builder package is invalid: {err}"))?;
+    let detected = insp.builder_pak.ok_or_else(|| {
+        "Staged VPK is not a recognized HP Bar or Hitsound builder pak.".to_owned()
+    })?;
+    if !upload.kind.matches_inspected(detected) {
+        return Err("Staged VPK does not match builder kind.".to_owned());
+    }
+    if is_game_running(&paths) {
+        return Err("Close Deadlock before updating paks.".to_owned());
+    }
+
+    let guard = InstallGuard::acquire(&paths.addons)
+        .map_err(|_| "Could not acquire addons install lock.".to_owned())?;
 
     let mods = sidecar::group(&paths.addons);
-    let (action, name, pak) = if let Some(um) = install::find_update_target(&mods, &insp)
+    let (action, mod_id, name, pak) = if let Some(um) = install::find_update_target(&mods, &insp)
         && let Some(target) = mods.get(um.index)
     {
         install::replace_local_with(
-            &tmp_guard.path,
+            &upload.staged_path,
             target,
             &paths,
-            || (hooks.is_game_running)(&paths),
+            || is_game_running(&paths),
             guard.permit(),
         )
         .map(|replaced| {
             (
                 BuilderInstallAction::Updated,
+                replaced.sidecar.mod_id,
                 replaced.sidecar.name,
                 replaced.sidecar.vpks.into_iter().next(),
             )
@@ -545,38 +675,34 @@ fn apply_builder_vpk(
     } else {
         let cancel = AtomicBool::new(false);
         install::install_local_with_cancel(
-            &tmp_guard.path,
+            &upload.staged_path,
             detected.display_name(),
             &paths,
-            || (hooks.is_game_running)(&paths),
+            || is_game_running(&paths),
             &cancel,
             guard.permit(),
         )
         .map(|sc| {
             (
                 BuilderInstallAction::Installed,
+                sc.mod_id,
                 sc.name,
                 sc.vpks.into_iter().next(),
             )
         })
     }
-    .map_err(|err| {
-        if matches!(err, shiv_core::install::InstallError::GameRunning) {
-            HttpErr::new(409, "Conflict", err.to_string())
-        } else {
-            HttpErr::new(500, "Internal Server Error", err.to_string())
-        }
-    })?;
+    .map_err(|err| err.to_string())?;
 
     Ok(BuilderInstallEvent {
-        kind,
+        kind: upload.kind,
         action,
+        mod_id,
         name,
         pak,
     })
 }
 
-/// Worker body: read, inspect, and install or replace an uploaded builder VPK.
+/// Worker body: read, inspect, and stage an uploaded builder VPK for in-app confirmation.
 fn handle_builder_post(
     stream: &mut TcpStream,
     req: &ParsedHeader,
@@ -584,12 +710,18 @@ fn handle_builder_post(
     hooks: &BridgeHooks,
 ) {
     let outcome = read_post_upload(stream, req, hooks)
-        .and_then(|(kind, body)| apply_builder_vpk(kind, &body, hooks));
+        .and_then(|(kind, body)| stage_builder_vpk(kind, &body, hooks));
     match outcome {
-        Ok(event) => {
-            (hooks.on_event)(event.clone());
-            let payload = ok_json(event.action, &event.name, event.pak.as_deref());
-            send_json(stream, 200, "OK", cors_origin, &payload);
+        Ok(upload) => {
+            let name = upload
+                .existing_name
+                .as_deref()
+                .unwrap_or_else(|| upload.detected.display_name())
+                .to_owned();
+            let pak = upload.existing_pak.clone();
+            (hooks.on_pending)(upload);
+            let payload = pending_json(&name, pak.as_deref());
+            send_json(stream, 202, "Accepted", cors_origin, &payload);
         }
         Err(err) => {
             send_json(
@@ -604,13 +736,25 @@ fn handle_builder_post(
 }
 
 struct TempFileGuard {
-    path: PathBuf,
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    fn keep(mut self) -> PathBuf {
+        self.path.take().unwrap_or_default()
+    }
 }
 
 impl Drop for TempFileGuard {
     /// Worker body: delete temporary uploaded `.vpk` file when handle drops.
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if let Some(p) = self.path.take() {
+            let _ = fs::remove_file(p);
+        }
     }
 }
 
@@ -623,7 +767,7 @@ fn write_temp_vpk(bytes: &[u8]) -> io::Result<TempFileGuard> {
     h.write_u128(stamp);
     let path = std::env::temp_dir().join(format!("shiv-builder-{stamp}-{:x}.vpk", h.finish()));
     fs::write(&path, bytes)?;
-    Ok(TempFileGuard { path })
+    Ok(TempFileGuard { path: Some(path) })
 }
 
 fn cors_headers(origin: Option<&str>) -> String {
@@ -692,11 +836,10 @@ fn error_json(message: &str) -> String {
     format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(message))
 }
 
-fn ok_json(action: BuilderInstallAction, name: &str, pak: Option<&str>) -> String {
+fn pending_json(name: &str, pak: Option<&str>) -> String {
     let pak_field = pak.map_or_else(|| "null".to_owned(), |p| format!("\"{}\"", json_escape(p)));
     format!(
-        r#"{{"ok":true,"action":"{}","name":"{}","pak":{}}}"#,
-        action.as_str(),
+        r#"{{"ok":true,"action":"pending","name":"{}","pak":{}}}"#,
         json_escape(name),
         pak_field
     )
@@ -857,21 +1000,65 @@ mod tests {
     }
 
     #[test]
-    fn post_installs_then_replaces_in_place_and_rejects_bad_requests() {
+    fn idle_preconnect_does_not_block_health_or_upload() {
+        let dir = tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let bridge = BuilderBridge::start_with(
+            MIRROR_SITE.to_owned(),
+            Arc::new(move || Ok(paths.clone())),
+            Arc::new(|_| false),
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+
+        // Simulate Chrome holding open idle TCP sockets without sending bytes.
+        let _idle1 = TcpStream::connect(("127.0.0.1", bridge.port())).unwrap();
+        let _idle2 = TcpStream::connect(("127.0.0.1", bridge.port())).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let health = raw_http(
+            bridge.port(),
+            format!(
+                "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer {}\r\n\r\n",
+                bridge.token()
+            )
+            .as_bytes(),
+        );
+        assert!(health.starts_with("HTTP/1.1 200"));
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "idle preconnect sockets stalled health check: {:?}",
+            t0.elapsed()
+        );
+
+        bridge.shutdown();
+    }
+
+    #[test]
+    fn post_stages_pending_then_applies_discards_and_backs_up() {
         let dir = tempdir().unwrap();
         let paths = test_paths(dir.path());
 
         let running = Arc::new(AtomicBool::new(false));
         let running_ref = Arc::clone(&running);
-        let events: Arc<Mutex<Vec<BuilderInstallEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let events_ref = Arc::clone(&events);
+        let staged: Arc<Mutex<Vec<PendingBuilderUpload>>> = Arc::new(Mutex::new(Vec::new()));
+        let staged_ref = Arc::clone(&staged);
+
+        let locate_paths: PathLocator = {
+            let paths = paths.clone();
+            Arc::new(move || Ok(paths.clone()))
+        };
+        let is_running = {
+            let running = Arc::clone(&running);
+            move |_: &GamePaths| running.load(Ordering::Acquire)
+        };
 
         let bridge = BuilderBridge::start_with(
             MIRROR_SITE.to_owned(),
-            Arc::new(move || Ok(paths.clone())),
+            Arc::clone(&locate_paths),
             Arc::new(move |_| running_ref.load(Ordering::Acquire)),
-            Arc::new(move |ev| {
-                events_ref.lock().unwrap().push(ev);
+            Arc::new(move |up| {
+                staged_ref.lock().unwrap().push(up);
             }),
         )
         .unwrap();
@@ -880,7 +1067,7 @@ mod tests {
         make_hpbars_vpk(&hp_vpk_path, "DATA/* ---- HP Bar Builder style ---- */a{}");
         let hp_bytes = fs::read(&hp_vpk_path).unwrap();
 
-        // 1. Fresh install
+        // 1. Fresh upload returns 202 Accepted and stages without modifying addons yet
         let mut req1 = format!(
             "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hpbars\r\nContent-Length: {}\r\n\r\n",
             bridge.token(),
@@ -889,10 +1076,19 @@ mod tests {
         .into_bytes();
         req1.extend_from_slice(&hp_bytes);
         let res1 = raw_http(bridge.port(), &req1);
-        assert!(res1.starts_with("HTTP/1.1 200"), "{res1}");
-        assert!(res1.contains(r#""action":"installed""#), "{res1}");
+        assert!(res1.starts_with("HTTP/1.1 202"), "{res1}");
+        assert!(res1.contains(r#""action":"pending""#), "{res1}");
+        assert!(sidecar::group(&paths.addons).is_empty());
 
-        // 2. Replace existing in-place on same pak slot
+        let up1 = staged.lock().unwrap()[0].clone();
+        assert!(up1.staged_path.exists());
+        assert_eq!(up1.existing_name, None);
+        let ev1 = BuilderBridge::apply_pending_with(&up1, &|| Ok(paths.clone()), &is_running)
+            .expect("apply 1");
+        assert_eq!(ev1.action, BuilderInstallAction::Installed);
+        assert!(!up1.staged_path.exists());
+
+        // 2. Second upload recognises existing mod and replaces on apply with a restorable backup
         let hp_vpk2 = dir.path().join("hp2.vpk");
         make_hpbars_vpk(&hp_vpk2, "DATA/* ---- HP Bar Builder style ---- */b{}");
         let hp2_bytes = fs::read(&hp_vpk2).unwrap();
@@ -904,8 +1100,22 @@ mod tests {
         .into_bytes();
         req2.extend_from_slice(&hp2_bytes);
         let res2 = raw_http(bridge.port(), &req2);
-        assert!(res2.starts_with("HTTP/1.1 200"), "{res2}");
-        assert!(res2.contains(r#""action":"updated""#), "{res2}");
+        assert!(res2.starts_with("HTTP/1.1 202"), "{res2}");
+
+        let up2 = staged.lock().unwrap()[1].clone();
+        assert_eq!(
+            up2.existing_name.as_deref(),
+            Some("CompLock Custom HP Bars")
+        );
+        assert_eq!(up2.existing_pak, ev1.pak);
+        let ev2 = BuilderBridge::apply_pending_with(&up2, &|| Ok(paths.clone()), &is_running)
+            .expect("apply 2");
+        assert_eq!(ev2.action, BuilderInstallAction::Updated);
+        assert_eq!(ev2.pak, ev1.pak);
+        assert!(
+            shiv_core::reset::latest_backup(&paths.addons, &ev2.mod_id).is_some(),
+            "builder overwrite must keep a restorable backup"
+        );
 
         // 3. Kind mismatch rejected cleanly
         let mut mismatch = format!(
@@ -942,18 +1152,14 @@ mod tests {
         let res_run = raw_http(bridge.port(), &req_hs);
         assert!(res_run.starts_with("HTTP/1.1 409"), "{res_run}");
 
-        // 6. Now allow hitsound install
+        // 6. Discard deletes temp file cleanly without installing
         running.store(false, Ordering::Release);
         let res_hs = raw_http(bridge.port(), &req_hs);
-        assert!(res_hs.starts_with("HTTP/1.1 200"), "{res_hs}");
-        assert!(res_hs.contains(r#""action":"installed""#), "{res_hs}");
-
-        let recorded = events.lock().unwrap();
-        assert_eq!(recorded.len(), 3);
-        assert_eq!(recorded[0].action, BuilderInstallAction::Installed);
-        assert_eq!(recorded[1].action, BuilderInstallAction::Updated);
-        assert_eq!(recorded[1].pak, recorded[0].pak);
-        assert_eq!(recorded[2].kind, BuilderKind::Hitsound);
+        assert!(res_hs.starts_with("HTTP/1.1 202"), "{res_hs}");
+        let up_hs = staged.lock().unwrap()[2].clone();
+        assert!(up_hs.staged_path.exists());
+        BuilderBridge::discard_pending(&up_hs);
+        assert!(!up_hs.staged_path.exists());
 
         bridge.shutdown();
     }

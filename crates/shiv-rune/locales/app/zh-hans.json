@@ -826,5 +826,14 @@
   "browse.cat.kill_sounds": "击杀音效",
   "browse.cat.killstreak_music": "连杀音乐",
   "browse.cat.misc": "其他",
-  "browse.cat_count.other": "{{count}} 个分类"
+  "browse.cat_count.other": "{{count}} 个分类",
+  "complock.builder_confirm_kicker": "COMPLOCK 网页构建器",
+  "complock.builder_confirm_replace_title": "覆盖现有的{{kind}}？",
+  "complock.builder_confirm_install_title": "从网页构建器安装{{kind}}？",
+  "complock.builder_confirm_replace_body": "浏览器发送了新的构建包（{{size}}），匹配“{{name}}”（{{pak}}）。确认后将替换 addons 中的该 pak，并保留备份以便恢复上一版本。",
+  "complock.builder_confirm_install_body": "浏览器发送了新的{{kind}}构建包（{{size}}）。确认后将安装到 Deadlock 的 addons 文件夹。",
+  "complock.builder_confirm_replace_btn": "覆盖 pak",
+  "complock.builder_confirm_install_btn": "安装 pak",
+  "complock.builder_kind_hitsound": "命中音效",
+  "complock.builder_kind_hpbars": "血条样式"
 }

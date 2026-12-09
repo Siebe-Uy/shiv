@@ -967,5 +967,14 @@
   "browse.cat_count.one": "{{count}} категория",
   "browse.cat_count.few": "{{count}} категории",
   "browse.cat_count.many": "{{count}} категорий",
-  "browse.cat_count.other": "{{count}} категорий"
+  "browse.cat_count.other": "{{count}} категорий",
+  "complock.builder_confirm_kicker": "ВЕБ-КОНСТРУКТОР COMPLOCK",
+  "complock.builder_confirm_replace_title": "Перезаписать существующий {{kind}}?",
+  "complock.builder_confirm_install_title": "Установить {{kind}} из веб-конструктора?",
+  "complock.builder_confirm_replace_body": "Браузер отправил новую сборку ({{size}}), соответствующую «{{name}}» ({{pak}}). Установка заменит этот pak в addons и сохранит резервную копию для «Восстановить предыдущую».",
+  "complock.builder_confirm_install_body": "Браузер отправил новую сборку {{kind}} ({{size}}). Подтвердите установку в папку addons игры Deadlock.",
+  "complock.builder_confirm_replace_btn": "Перезаписать pak",
+  "complock.builder_confirm_install_btn": "Установить pak",
+  "complock.builder_kind_hitsound": "Звук попадания",
+  "complock.builder_kind_hpbars": "Полоски здоровья"
 }

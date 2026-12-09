@@ -8,6 +8,7 @@ use rune_kit::{
     Button, ButtonVariant, Collapsible, ControlSize, Divider, Kit, SegmentedControl, Switch,
 };
 use shiv_app::builder_bridge::BuilderKind;
+use shiv_app::format::fmt_bytes;
 use shiv_app::runtime::{open_system_link, spawn_open_link};
 use shiv_core::complock::{
     BuilderPak, Choice, DISCORD_URL, GameinfoCard, HOPPCX_URL, Hud, JCSTANI_URL, KOFI_URL,
@@ -688,7 +689,6 @@ fn option_card<S: 'static>(
     perf_hooks: performance::Hooks<S>,
 ) -> El {
     let lens = hooks.write;
-    let open_builder = hooks.open_builder;
     let installed_on_disk = option_installed_on_disk(&opt.id, perf);
     let enabled = state.enabled.contains(&opt.id) || installed_on_disk;
     let preview_open = state.expanded_preview.as_deref() == Some(opt.id.as_str());
@@ -719,28 +719,14 @@ fn option_card<S: 'static>(
         ));
 
     if opt.id == "hpbars" {
-        let mut hpbars_bar = row().w_full().gap(8.0).center_y();
-        if let Some(BuilderPak::HpBars { custom }) = perf.builder_hpbars {
-            hpbars_bar = hpbars_bar.child(status_chip(
-                if custom {
-                    i18n::complock_custom_build()
-                } else {
-                    i18n::installed_label()
-                },
-                true,
-                p,
-            ));
-        }
-        hpbars_bar = hpbars_bar.child(
-            el().key("cl-hpbar-builder").child(
-                Button::new(i18n::complock_open_hpbars_builder())
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut S| open_builder(s, BuilderKind::HpBars))
-                    .build(kit),
-            ),
-        );
-        card = card.child(hpbars_bar);
+        card = card.child(hpbars_action_bar(
+            perf,
+            &opt.title,
+            game_running,
+            p,
+            kit,
+            hooks,
+        ));
     }
 
     if let Some(warn) = opt.warn.as_deref() {
@@ -908,11 +894,13 @@ fn option_card_top<S: 'static>(
 
 pub(super) fn web_configurators_card<S: 'static>(
     perf: &PerfState,
+    game_running: bool,
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
 ) -> El {
     let open_builder = hooks.open_builder;
+    let restore_builder = hooks.restore_builder;
     let installed = perf.builder_hitsound;
     let mut header = row()
         .w_full()
@@ -935,7 +923,20 @@ pub(super) fn web_configurators_card<S: 'static>(
     if installed {
         header = header.child(status_chip(i18n::installed_label(), true, p));
     }
-    header = header.child(spacer()).child(
+    header = header.child(spacer());
+    if let Some(ref restore_id) = perf.builder_hitsound_restore_id {
+        let rid = restore_id.clone();
+        let fallback = i18n::complock_hitsound_title().to_owned();
+        let mut rbtn = Button::new(i18n::installed_restore_previous())
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| restore_builder(s, rid.clone(), fallback.clone()));
+        if game_running {
+            rbtn = rbtn.state(rune_kit::State::Disabled);
+        }
+        header = header.child(el().key("cl-hitsound-restore").child(rbtn.build(kit)));
+    }
+    header = header.child(
         el().key("cl-hitsound-open").child(
             Button::new(i18n::complock_hitsound_btn())
                 .variant(ButtonVariant::Outline)
@@ -979,6 +980,151 @@ pub(super) fn web_configurators_card<S: 'static>(
                         .wrap(),
                 ),
         )
+}
+
+fn hpbars_action_bar<S: 'static>(
+    perf: &PerfState,
+    opt_title: &str,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let open_builder = hooks.open_builder;
+    let mut hpbars_bar = row().w_full().gap(8.0).center_y();
+    if let Some(BuilderPak::HpBars { custom }) = perf.builder_hpbars {
+        hpbars_bar = hpbars_bar.child(status_chip(
+            if custom {
+                i18n::complock_custom_build()
+            } else {
+                i18n::installed_label()
+            },
+            true,
+            p,
+        ));
+    }
+    if let Some(ref restore_id) = perf.builder_hpbars_restore_id {
+        let rid = restore_id.clone();
+        let fallback = opt_title.to_owned();
+        let restore_builder = hooks.restore_builder;
+        let mut rbtn = Button::new(i18n::installed_restore_previous())
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| restore_builder(s, rid.clone(), fallback.clone()));
+        if game_running {
+            rbtn = rbtn.state(rune_kit::State::Disabled);
+        }
+        hpbars_bar = hpbars_bar.child(el().key("cl-hpbar-restore").child(rbtn.build(kit)));
+    }
+    hpbars_bar.child(
+        el().key("cl-hpbar-builder").child(
+            Button::new(i18n::complock_open_hpbars_builder())
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| open_builder(s, BuilderKind::HpBars))
+                .build(kit),
+        ),
+    )
+}
+
+/// Modal asking the user to confirm before installing or overwriting a builder `.vpk` sent from the browser.
+pub(crate) fn builder_confirm_dialog<S: 'static>(
+    modal: &crate::PendingBuilderModal,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    on_confirm: fn(&mut S),
+    on_cancel: fn(&mut S),
+) -> El {
+    let upload = &modal.upload;
+    let busy = modal.busy;
+    let error = modal.error.as_deref();
+    let kind_label = match upload.kind {
+        BuilderKind::Hitsound => i18n::complock_builder_kind_hitsound(),
+        BuilderKind::HpBars => i18n::complock_builder_kind_hpbars(),
+    };
+    let size_label = fmt_bytes(upload.byte_len as u64);
+    let is_replace = upload.existing_name.is_some() || upload.existing_pak.is_some();
+
+    let (title, body, confirm_label) = if is_replace {
+        let name = upload
+            .existing_name
+            .as_deref()
+            .unwrap_or_else(|| upload.detected.display_name());
+        let pak = upload.existing_pak.as_deref().unwrap_or("pakXX_dir.vpk");
+        (
+            i18n::complock_builder_confirm_replace_title(kind_label),
+            i18n::complock_builder_confirm_replace_body(name, pak, &size_label),
+            if busy {
+                i18n::updating_ellipsis()
+            } else {
+                i18n::complock_builder_confirm_replace_btn()
+            },
+        )
+    } else {
+        (
+            i18n::complock_builder_confirm_install_title(kind_label),
+            i18n::complock_builder_confirm_install_body(kind_label, &size_label),
+            if busy {
+                i18n::installing_ellipsis()
+            } else {
+                i18n::complock_builder_confirm_install_btn()
+            },
+        )
+    };
+
+    let mut cancel_btn = Button::new(i18n::cancel())
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| on_cancel(s));
+    if busy {
+        cancel_btn = cancel_btn.state(rune_kit::State::Disabled);
+    }
+
+    let mut apply_btn = Button::new(confirm_label)
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| on_confirm(s));
+    if busy || game_running {
+        apply_btn = apply_btn.state(rune_kit::State::Disabled);
+    }
+
+    let mut card = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(i18n::complock_builder_confirm_kicker())
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
+        .child(text(title).font(CARD_TITLE).color(p.text))
+        .child(
+            text(body)
+                .font(type_::LABEL)
+                .color(p.text_muted)
+                .w_full()
+                .wrap(),
+        );
+    if let Some(err) = error {
+        card = card.child(
+            text(err.to_owned())
+                .font(type_::LABEL)
+                .color(p.danger)
+                .w_full()
+                .wrap(),
+        );
+    }
+    card = card.child(ui_kit::modal_footer(vec![
+        cancel_btn.build(kit).key("builder-confirm-cancel"),
+        apply_btn.build(kit).key("builder-confirm-apply"),
+    ]));
+
+    let dismiss: Option<ui_kit::VoidCallback<S>> = if busy {
+        None
+    } else {
+        Some(Box::new(move |s: &mut S| on_cancel(s)))
+    };
+    ui_kit::modal_backdrop("builder-confirm-dlg", 500.0, p, card, dismiss)
 }
 
 fn option_preview_drawer<S: 'static>(

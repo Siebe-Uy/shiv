@@ -871,5 +871,14 @@
   "browse.cat.killstreak_music": "Musique de série",
   "browse.cat.misc": "Autre",
   "browse.cat_count.one": "{{count}} catégorie",
-  "browse.cat_count.other": "{{count}} catégories"
+  "browse.cat_count.other": "{{count}} catégories",
+  "complock.builder_confirm_kicker": "GÉNÉRATEUR WEB COMPLOCK",
+  "complock.builder_confirm_replace_title": "Écraser {{kind}} existant ?",
+  "complock.builder_confirm_install_title": "Installer {{kind}} depuis le générateur web ?",
+  "complock.builder_confirm_replace_body": "Votre navigateur a envoyé un nouveau pack ({{size}}) correspondant à « {{name}} » ({{pak}}). L'installation remplace ce pak dans addons et conserve une sauvegarde dans Restaurer la précédente.",
+  "complock.builder_confirm_install_body": "Votre navigateur a envoyé un nouveau pack {{kind}} ({{size}}). Confirmez pour l'installer dans le dossier addons de Deadlock.",
+  "complock.builder_confirm_replace_btn": "Écraser le pak",
+  "complock.builder_confirm_install_btn": "Installer le pak",
+  "complock.builder_kind_hitsound": "Son d'impact",
+  "complock.builder_kind_hpbars": "Barres de PV"
 }

@@ -871,5 +871,14 @@
   "browse.cat.killstreak_music": "Música de racha",
   "browse.cat.misc": "Otros",
   "browse.cat_count.one": "{{count}} categoría",
-  "browse.cat_count.other": "{{count}} categorías"
+  "browse.cat_count.other": "{{count}} categorías",
+  "complock.builder_confirm_kicker": "GENERADOR WEB COMPLOCK",
+  "complock.builder_confirm_replace_title": "¿Sobrescribir {{kind}} existente?",
+  "complock.builder_confirm_install_title": "¿Instalar {{kind}} desde el generador web?",
+  "complock.builder_confirm_replace_body": "Tu navegador envió una nueva compilación ({{size}}) que coincide con «{{name}}» ({{pak}}). Al instalarla se reemplaza ese pak en addons y se guarda una copia en Restaurar anterior.",
+  "complock.builder_confirm_install_body": "Tu navegador envió una nueva compilación de {{kind}} ({{size}}). Confirma para instalarla en la carpeta addons de Deadlock.",
+  "complock.builder_confirm_replace_btn": "Sobrescribir pak",
+  "complock.builder_confirm_install_btn": "Instalar pak",
+  "complock.builder_kind_hitsound": "Sonido de impacto",
+  "complock.builder_kind_hpbars": "Barras de vida"
 }

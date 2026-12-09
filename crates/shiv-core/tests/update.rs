@@ -649,3 +649,139 @@ fn dropped_hpbar_and_hitsound_paks_match_and_replace_cleanly() {
     .unwrap_err();
     assert!(matches!(err, InstallError::NotLocal), "{err:?}");
 }
+
+#[test]
+fn replace_local_and_legacy_backups_restore_previous_version() {
+    let e = env();
+    let hp_old = e.work.join("hp_old.vpk");
+    let hp_new = e.work.join("hp_new.vpk");
+    vpk(
+        &hp_old,
+        &["panorama/styles/unit_status_v2.vcss_c"],
+        "/* ---- HP Bar Builder style ---- */old{}",
+    );
+    vpk(
+        &hp_new,
+        &["panorama/styles/unit_status_v2.vcss_c"],
+        "/* ---- HP Bar Builder style ---- */new{}",
+    );
+    let old_bytes = fs::read(&hp_old).unwrap();
+
+    // Seed a legacy-like non-local `complock-hpbars` install.
+    fs::copy(&hp_old, e.paths.addons.join("pak05_dir.vpk")).unwrap();
+    sidecar::write(
+        &e.paths.addons,
+        &Sidecar {
+            mod_id: "complock-hpbars".into(),
+            name: "CompLock HP Bars".into(),
+            version: Some("crc:1".into()),
+            version_label: None,
+            thumbnail_url: None,
+            vpks: vec!["pak05_dir.vpk".into()],
+            nsfw: Some(false),
+            hero: None,
+            category: None,
+            notes: None,
+            source: None,
+            stamps: None,
+            unverified: None,
+            files: None,
+        },
+    )
+    .unwrap();
+
+    let mods = sidecar::group(&e.paths.addons);
+    let replaced = install::replace_local_with(
+        &hp_new,
+        by_file(&mods, "pak05_dir.vpk"),
+        &e.paths,
+        || false,
+        shiv_core::install::InstallGuard::acquire(&e.paths.addons)
+            .unwrap()
+            .permit(),
+    )
+    .unwrap();
+    assert!(sidecar::is_local(&replaced.sidecar.mod_id));
+    assert!(
+        shiv_core::reset::latest_backup(&e.paths.addons, &replaced.sidecar.mod_id).is_some(),
+        "adopted replace_local backup must be discoverable by latest_backup"
+    );
+
+    let restored = shiv_core::reset::restore_previous(
+        &e.paths,
+        &replaced.sidecar.mod_id,
+        || false,
+        shiv_core::install::InstallGuard::acquire(&e.paths.addons)
+            .unwrap()
+            .permit(),
+    )
+    .unwrap();
+    assert_eq!(restored.mod_id, "complock-hpbars");
+    assert_eq!(
+        fs::read(e.paths.addons.join("pak05_dir.vpk")).unwrap(),
+        old_bytes
+    );
+    assert!(
+        sidecar::read(&e.paths.addons, &replaced.sidecar.mod_id)
+            .unwrap()
+            .is_none(),
+        "stale promoted sidecar should be removed on restore"
+    );
+
+    // Legacy backup directory without manifest.json (like pre-fix replace_local backups)
+    // is also discoverable and restorable.
+    let leg_id = "local-1796027771-0";
+    let v1 = e.work.join("hit_v1.vpk");
+    let v2 = e.work.join("hit_v2.vpk");
+    vpk(&v1, &["soundevents/damage.vsndevts_c"], "v1");
+    vpk(&v2, &["soundevents/damage.vsndevts_c"], "v2");
+    let v1_bytes = fs::read(&v1).unwrap();
+    fs::copy(&v2, e.paths.addons.join("pak06_dir.vpk")).unwrap();
+    sidecar::write(
+        &e.paths.addons,
+        &Sidecar {
+            mod_id: leg_id.into(),
+            name: "CompLock Hitsound".into(),
+            version: None,
+            version_label: None,
+            thumbnail_url: None,
+            vpks: vec!["pak06_dir.vpk".into()],
+            nsfw: Some(false),
+            hero: None,
+            category: None,
+            notes: None,
+            source: Some("hitsounds.vpk".into()),
+            stamps: None,
+            unverified: None,
+            files: None,
+        },
+    )
+    .unwrap();
+    let leg_dir = e
+        .paths
+        .addons
+        .join(".shiv/backup")
+        .join(format!("1796804424-{leg_id}"));
+    fs::create_dir_all(&leg_dir).unwrap();
+    fs::write(leg_dir.join("pak06_dir.vpk"), &v1_bytes).unwrap();
+
+    let found_leg = shiv_core::reset::latest_backup(&e.paths.addons, leg_id)
+        .expect("legacy replace_local backup should be found");
+    assert_eq!(found_leg.dir, leg_dir);
+    assert_eq!(found_leg.sidecar.name, "CompLock Hitsound");
+
+    let restored_leg = shiv_core::reset::restore_previous(
+        &e.paths,
+        leg_id,
+        || false,
+        shiv_core::install::InstallGuard::acquire(&e.paths.addons)
+            .unwrap()
+            .permit(),
+    )
+    .unwrap();
+    assert_eq!(restored_leg.mod_id, leg_id);
+    assert_eq!(
+        fs::read(e.paths.addons.join("pak06_dir.vpk")).unwrap(),
+        v1_bytes
+    );
+}

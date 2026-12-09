@@ -871,5 +871,14 @@
   "browse.cat.killstreak_music": "Killstreak-muziek",
   "browse.cat.misc": "Overig",
   "browse.cat_count.one": "{{count}} categorie",
-  "browse.cat_count.other": "{{count}} categorieën"
+  "browse.cat_count.other": "{{count}} categorieën",
+  "complock.builder_confirm_kicker": "COMPLOCK WEBBUILDER",
+  "complock.builder_confirm_replace_title": "Bestaande {{kind}} overschrijven?",
+  "complock.builder_confirm_install_title": "{{kind}} vanuit webbuilder installeren?",
+  "complock.builder_confirm_replace_body": "Je browser heeft een nieuwe build ({{size}}) gestuurd die overeenkomt met \"{{name}}\" ({{pak}}). Installeren vervangt die pak in addons en bewaart een back-up onder Vorige herstellen.",
+  "complock.builder_confirm_install_body": "Je browser heeft een nieuwe {{kind}}-build ({{size}}) gestuurd. Bevestig om deze in Deadlocks addons-map te installeren.",
+  "complock.builder_confirm_replace_btn": "Pak overschrijven",
+  "complock.builder_confirm_install_btn": "Pak installeren",
+  "complock.builder_kind_hitsound": "Trefgeluid",
+  "complock.builder_kind_hpbars": "HP-balken"
 }
