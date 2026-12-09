@@ -45,29 +45,27 @@ jobs:
           else
             echo "pending=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Wait for this commit's CI and perf to go green
+      - name: Wait for this commit's CI (including perf) to go green
         if: steps.pending.outputs.pending == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for workflow in CI perf; do
-            # A workflow run may not exist the moment this job starts; look
-            # for two minutes, then fail closed.
-            run=""
-            for _ in $(seq 1 24); do
-              run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
-                --commit "$GITHUB_SHA" --json databaseId -q '.[0].databaseId // empty')
-              [ -n "$run" ] && break
-              sleep 5
-            done
-            if [ -z "$run" ]; then
-              echo "no $workflow run found for this commit; refusing to tag."
-              exit 1
-            fi
-            # Non-zero on a red or cancelled run: no tag on red.
-            gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status
+          # A workflow run may not exist the moment this job starts; look
+          # for two minutes, then fail closed.
+          run=""
+          for _ in $(seq 1 24); do
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI \
+              --commit "$GITHUB_SHA" --json databaseId -q '.[0].databaseId // empty')
+            [ -n "$run" ] && break
+            sleep 5
           done
+          if [ -z "$run" ]; then
+            echo "no CI run found for this commit; refusing to tag."
+            exit 1
+          fi
+          # Non-zero on a red or cancelled run: no tag on red.
+          gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status
       - name: Tag and dispatch the release
         if: steps.pending.outputs.pending == 'true'
         env:
