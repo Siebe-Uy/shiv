@@ -218,10 +218,6 @@ pub(crate) fn sort_label(sort: SortKey) -> &'static str {
     }
 }
 
-pub(crate) fn all_categories() -> &'static str {
-    tr(k!("browse.cat.all"))
-}
-
 pub(crate) fn source_all() -> &'static str {
     tr(k!("browse.source.all"))
 }
@@ -893,32 +889,197 @@ pub(crate) fn browse_no_download() -> &'static str {
     tr(k!("browse.no_download"))
 }
 
-pub(crate) fn browse_filter_hero() -> &'static str {
-    tr(k!("browse.filter_hero"))
-}
-
-pub(crate) fn browse_all_heroes_btn() -> &'static str {
-    tr(k!("browse.all_heroes_btn"))
-}
-
 pub(crate) fn browse_hero_count(count: usize) -> String {
     I18N.plural_format(p_k!("browse.hero_count"), count as u64, &[])
 }
 
+pub(crate) fn browse_cat_count(count: usize) -> String {
+    I18N.plural_format(p_k!("browse.cat_count"), count as u64, &[])
+}
+
+pub(crate) fn browse_subtitle() -> &'static str {
+    tr(k!("browse.subtitle"))
+}
+
+pub(crate) fn browse_tab_all() -> &'static str {
+    tr(k!("browse.tab.all"))
+}
+
+pub(crate) fn browse_tab_mods() -> &'static str {
+    tr(k!("browse.tab.mods"))
+}
+
+pub(crate) fn browse_tab_sounds() -> &'static str {
+    tr(k!("browse.tab.sounds"))
+}
+
+pub(crate) fn browse_tab_maps() -> &'static str {
+    tr(k!("browse.tab.maps"))
+}
+
+pub(crate) fn browse_all_heroes() -> &'static str {
+    tr(k!("browse.all_heroes"))
+}
+
+pub(crate) fn browse_all_categories() -> &'static str {
+    tr(k!("browse.all_categories"))
+}
+
+pub(crate) fn browse_hero_general() -> &'static str {
+    tr(k!("browse.hero.general"))
+}
+
+pub(crate) fn browse_search_heroes() -> &'static str {
+    tr(k!("browse.search_heroes"))
+}
+
+pub(crate) fn browse_search_categories() -> &'static str {
+    tr(k!("browse.search_categories"))
+}
+
+pub(crate) fn browse_no_heroes_found() -> &'static str {
+    tr(k!("browse.no_heroes_found"))
+}
+
+pub(crate) fn browse_no_categories_found() -> &'static str {
+    tr(k!("browse.no_categories_found"))
+}
+
+pub(crate) fn browse_filters_btn() -> &'static str {
+    tr(k!("browse.filters_btn"))
+}
+
+pub(crate) fn browse_filters_count(count: usize) -> String {
+    let count = count.to_string();
+    fmt(k!("browse.filters_count"), &[("count", &count)])
+}
+
+pub(crate) fn browse_filters_reset() -> &'static str {
+    tr(k!("browse.filters_reset"))
+}
+
+pub(crate) fn browse_filters_match() -> &'static str {
+    tr(k!("browse.filters_match"))
+}
+
+pub(crate) fn browse_filters_include() -> &'static str {
+    tr(k!("browse.filters_include"))
+}
+
+pub(crate) fn browse_filters_exclude() -> &'static str {
+    tr(k!("browse.filters_exclude"))
+}
+
+pub(crate) fn browse_filters_include_hint() -> &'static str {
+    tr(k!("browse.filters_include_hint"))
+}
+
+pub(crate) fn browse_filters_exclude_hint() -> &'static str {
+    tr(k!("browse.filters_exclude_hint"))
+}
+
+pub(crate) fn browse_filters_nsfw_only() -> &'static str {
+    tr(k!("browse.filters_nsfw_only"))
+}
+
+pub(crate) fn browse_filters_hide_outdated() -> &'static str {
+    tr(k!("browse.filters_hide_outdated"))
+}
+
+pub(crate) fn browse_favorites() -> &'static str {
+    tr(k!("browse.favorites"))
+}
+
+pub(crate) fn browse_including_filters() -> &'static str {
+    tr(k!("browse.including_filters"))
+}
+
+pub(crate) fn browse_excluding_filters() -> &'static str {
+    tr(k!("browse.excluding_filters"))
+}
+
+pub(crate) fn browse_clear_all() -> &'static str {
+    tr(k!("browse.clear_all"))
+}
+
+pub(crate) fn browse_chip_hero(name: &str) -> String {
+    fmt(k!("browse.chip_hero"), &[("name", &name)])
+}
+
+pub(crate) fn browse_chip_category(name: &str) -> String {
+    fmt(k!("browse.chip_category"), &[("name", &name)])
+}
+
+pub(crate) fn browse_by_author(author: &str) -> String {
+    fmt(k!("browse.by_author"), &[("author", &author)])
+}
+
+pub(crate) fn browse_view_grid() -> &'static str {
+    tr(k!("browse.view_grid"))
+}
+
+pub(crate) fn browse_view_list() -> &'static str {
+    tr(k!("browse.view_list"))
+}
+
+pub(crate) fn browse_refresh() -> &'static str {
+    tr(k!("browse.refresh"))
+}
+
+pub(crate) fn browse_map_badge() -> &'static str {
+    tr(k!("browse.map_badge"))
+}
+
+pub(crate) fn browse_cat_skins() -> &'static str {
+    tr(k!("browse.cat.skins"))
+}
+
+pub(crate) fn browse_cat_gameplay() -> &'static str {
+    tr(k!("browse.cat.gameplay"))
+}
+
+pub(crate) fn browse_cat_hud() -> &'static str {
+    tr(k!("browse.cat.hud"))
+}
+
+pub(crate) fn browse_cat_models() -> &'static str {
+    tr(k!("browse.cat.models"))
+}
+
+pub(crate) fn browse_cat_music() -> &'static str {
+    tr(k!("browse.cat.music"))
+}
+
+pub(crate) fn browse_cat_maps() -> &'static str {
+    tr(k!("browse.cat.maps"))
+}
+
+pub(crate) fn browse_cat_ability_sounds() -> &'static str {
+    tr(k!("browse.cat.ability_sounds"))
+}
+
+pub(crate) fn browse_cat_weapon_sounds() -> &'static str {
+    tr(k!("browse.cat.weapon_sounds"))
+}
+
+pub(crate) fn browse_cat_voice_lines() -> &'static str {
+    tr(k!("browse.cat.voice_lines"))
+}
+
+pub(crate) fn browse_cat_kill_sounds() -> &'static str {
+    tr(k!("browse.cat.kill_sounds"))
+}
+
+pub(crate) fn browse_cat_killstreak_music() -> &'static str {
+    tr(k!("browse.cat.killstreak_music"))
+}
+
+pub(crate) fn browse_cat_other() -> &'static str {
+    tr(k!("browse.cat.misc"))
+}
+
 pub(crate) fn browse_manage_registries() -> &'static str {
     tr(k!("browse.manage_registries"))
-}
-
-pub(crate) fn browse_more() -> &'static str {
-    tr(k!("browse.more"))
-}
-
-pub(crate) fn browse_cat_sounds() -> &'static str {
-    tr(k!("browse.cat.sounds"))
-}
-
-pub(crate) fn browse_categories() -> &'static str {
-    tr(k!("browse.categories"))
 }
 
 pub(crate) fn browse_no_sources_enabled() -> &'static str {

@@ -70,7 +70,8 @@ use shiv_core::steam_user::{TrackerSite, discover_accounts, parse_account_id};
 
 use crate::activity::{ActivityState, RetryTarget};
 use crate::browse::{
-    BrowseState, CatalogBundle, LoadStatus, build_catalog_bundle, native_listing_to_mod_dto,
+    BrowseState, BrowseViewMode, CatalogBundle, LoadStatus, build_catalog_bundle,
+    native_listing_to_mod_dto,
 };
 use crate::clipboard::{ClipboardState, ResolvedClipboard};
 use crate::complock::CompLockState;
@@ -273,6 +274,9 @@ impl State {
     fn set_screen(&mut self, next: Screen) {
         if self.screen == next {
             return;
+        }
+        if self.screen == Screen::Browse && next != Screen::Browse {
+            self.browse.close_menus();
         }
         if !self.is_sample && self.screen == Screen::CompLock {
             self.complock.trim_previews();
@@ -500,6 +504,26 @@ impl State {
 
     fn set_browse_nsfw(&mut self, show: bool) {
         self.browse.set_show_nsfw(show);
+    }
+
+    fn toggle_browse_favorite(&mut self, mod_id: String) {
+        if !self.app_settings.favorite_mods.remove(&mod_id) {
+            self.app_settings.favorite_mods.insert(mod_id);
+        }
+        self.browse.favorites = self.app_settings.favorite_mods.clone();
+        self.browse.apply_filter();
+        self.save_app_settings();
+    }
+
+    fn set_browse_view_mode(&mut self, mode: BrowseViewMode) {
+        self.browse.set_view_mode(mode);
+        let list_view = mode == BrowseViewMode::List;
+        if self.prefs.browse_list_view != list_view {
+            self.prefs.browse_list_view = list_view;
+            if !self.is_sample {
+                self.prefs_saver.schedule_save(self.prefs);
+            }
+        }
     }
 
     fn toggle_sidebar_collapsed(&mut self) {
@@ -1139,6 +1163,12 @@ impl State {
             }
         }
         let nsfw = boot.app_settings.show_nsfw_by_default;
+        self.browse.favorites = boot.app_settings.favorite_mods.clone();
+        self.browse.view_mode = if boot.prefs.browse_list_view {
+            BrowseViewMode::List
+        } else {
+            BrowseViewMode::Grid
+        };
         self.app_settings = boot.app_settings;
         self.omarchy_theme = boot.omarchy_theme;
         self.browse.gamebanana_enabled = boot.gb_enabled;
@@ -1584,6 +1614,8 @@ pub(crate) fn browse_hooks() -> browse::Hooks<State> {
         read_tabs: |s| &s.browse.detail_tabs,
         write_tabs: |s| &mut s.browse.detail_tabs,
         edit: |s| &mut s.browse.search,
+        edit_hero_search: |s| &mut s.browse.hero_search,
+        edit_category_search: |s| &mut s.browse.category_search,
         write_activity: |s| &mut s.activity,
         write_conflict: |s| &mut s.conflict,
         handle_of: |s| s.handle.clone(),
@@ -1591,6 +1623,8 @@ pub(crate) fn browse_hooks() -> browse::Hooks<State> {
         retry: State::retry_load,
         select_source: State::set_browse_source,
         toggle_nsfw: State::set_browse_nsfw,
+        toggle_favorite: State::toggle_browse_favorite,
+        set_view_mode: State::set_browse_view_mode,
         on_installed_changed: State::on_mods_changed,
     }
 }
@@ -1892,12 +1926,8 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
             st.settings_ui.lang_dropdown_open = false;
             return true;
         }
-        if st.browse.category_menu_open {
-            st.browse.category_menu_open = false;
-            return true;
-        }
-        if st.browse.hero_menu_open {
-            st.browse.hero_menu_open = false;
+        if st.browse.open_menu.is_some() {
+            st.browse.close_menus();
             return true;
         }
         if st.profiles.picker_open || st.profiles.has_modal() {
@@ -2049,7 +2079,7 @@ fn main() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::browse::{CategoryFilter, is_audio_mod};
+    use crate::browse::{BrowseContentTab, CanonicalCategory, is_audio_mod, is_map_mod};
     use crate::complock::{
         CompLockSection, estimate_fps_gain, format_signed_pct, fov_degrees, fov_stock_box_ratio,
         fov_stops, fov_zoom_scale, resolve_manifest,
@@ -2087,12 +2117,30 @@ pub(crate) mod tests {
         rt.frame(0.0);
 
         assert!(rt.find("browse-scroll").is_some());
-        assert!(rt.find("source-row").is_some());
+        assert!(rt.find("browse-tabs").is_some());
+        assert!(rt.find("browse-hero-btn").is_some());
+        assert!(rt.find("browse-cat-btn").is_some());
+        assert!(rt.find("browse-filters-btn").is_some());
+        assert!(rt.find("browse-favorites-btn").is_some());
         assert!(rt.find("mod-0").is_some());
         assert!(rt.find("mod-39").is_none());
         assert!(rt.find("tracker-deadlocklabs").is_some());
         assert!(rt.find("quick-theme").is_none());
         assert!(rt.find("quick-lang").is_none());
+
+        // Toggle Grid <-> List view.
+        let (lx, ly) = rt.find("browse-view-list").expect("list toggle");
+        rt.pointer_down(lx, ly);
+        rt.pointer_up(lx, ly);
+        rt.frame(0.05);
+        assert_eq!(rt.state.browse.view_mode, BrowseViewMode::List);
+        assert!(rt.find("mod-0").is_some());
+
+        let (gx, gy) = rt.find("browse-view-grid").expect("grid toggle");
+        rt.pointer_down(gx, gy);
+        rt.pointer_up(gx, gy);
+        rt.frame(0.08);
+        assert_eq!(rt.state.browse.view_mode, BrowseViewMode::Grid);
 
         rt.update(|s, _| {
             s.browse.search.text = "bebop".into();
@@ -2103,11 +2151,12 @@ pub(crate) mod tests {
         assert!(rt.find("mod-1").is_some());
         assert!(rt.find("mod-0").is_none());
 
-        rt.update(|s, _| {
-            s.browse.clear_filters();
-            s.browse.set_category(CategoryFilter::Sounds);
-        });
-        rt.frame(0.2);
+        rt.update(|s, _| s.browse.clear_filters());
+        let (sx, sy) = rt.find("tab-sounds").expect("sounds tab");
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(0.15);
+        assert_eq!(rt.state.browse.content_tab, BrowseContentTab::Sounds);
         assert!(!rt.state.browse.filtered.is_empty());
         assert!(
             rt.state
@@ -2117,57 +2166,74 @@ pub(crate) mod tests {
                 .all(|&idx| is_audio_mod(&rt.state.browse.bundle.mods[idx]))
         );
 
-        let (mx, my) = rt.find("cat-Model Replacement").expect("models quick pill");
-        rt.pointer_down(mx, my);
-        rt.pointer_up(mx, my);
-        rt.frame(0.22);
-        assert_eq!(
-            rt.state.browse.category,
-            CategoryFilter::Category("Model Replacement".into())
-        );
-        assert!(!rt.state.browse.filtered.is_empty());
+        let (mpx, mpy) = rt.find("tab-maps").expect("maps tab");
+        rt.pointer_down(mpx, mpy);
+        rt.pointer_up(mpx, mpy);
+        rt.frame(0.18);
+        assert_eq!(rt.state.browse.content_tab, BrowseContentTab::Maps);
         assert!(
             rt.state
                 .browse
                 .filtered
                 .iter()
-                .all(|&idx| rt.state.browse.bundle.mods[idx].category.as_deref()
-                    == Some("Model Replacement"))
+                .all(|&idx| is_map_mod(&rt.state.browse.bundle.mods[idx]))
         );
 
-        let (mobx, moby) = rt.find("cat-more-btn").expect("more categories button");
-        rt.pointer_down(mobx, moby);
-        rt.pointer_up(mobx, moby);
+        let (tax, tay) = rt.find("tab-all").expect("all tab");
+        rt.pointer_down(tax, tay);
+        rt.pointer_up(tax, tay);
+        rt.frame(0.2);
+        assert_eq!(rt.state.browse.content_tab, BrowseContentTab::All);
+
+        // Hero popover multi-select & active chip.
+        let (hx, hy) = rt.find("browse-hero-btn").expect("hero trigger");
+        rt.pointer_down(hx, hy);
+        rt.pointer_up(hx, hy);
+        rt.frame(0.22);
+        let (hox, hoy) = rt.find("hero-opt-Haze").expect("Haze hero option");
+        rt.pointer_down(hox, hoy);
+        rt.pointer_up(hox, hoy);
         rt.frame(0.24);
-        assert!(rt.state.browse.category_menu_open);
-        assert!(rt.find("cat-opt-VOs").is_some());
+        assert!(rt.state.browse.selected_heroes.contains("Haze"));
+        assert!(rt.find("chip-hero-Haze").is_some());
+
+        rt.update(|s, _| s.browse.clear_filters());
+        rt.frame(0.26);
+
+        // Category popover shows canonical categories only (never hero names).
+        let (cx, cy) = rt.find("browse-cat-btn").expect("category trigger");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.28);
+        assert!(rt.find("cat-opt-Haze").is_none());
+        let (mx, my) = rt.find("cat-opt-models").expect("models category option");
+        rt.pointer_down(mx, my);
+        rt.pointer_up(mx, my);
+        rt.frame(0.3);
+        assert!(
+            rt.state
+                .browse
+                .selected_categories
+                .contains(&CanonicalCategory::Models)
+        );
+        assert!(rt.find("chip-cat-models").is_some());
+        assert!(!rt.state.browse.filtered.is_empty());
+        assert!(rt.state.browse.filtered.iter().all(|&idx| {
+            rt.state.browse.bundle.row_meta[idx].canonical_category == CanonicalCategory::Models
+        }));
 
         rt.update(|s, _| {
-            s.browse.category_menu_open = false;
-            s.browse.set_category(CategoryFilter::All);
+            s.browse.close_menus();
+            s.browse.clear_filters();
             s.browse.set_sort(SortKey::Name);
         });
-        rt.frame(0.3);
+        rt.frame(0.32);
         assert_eq!(rt.state.browse.filtered.len(), 43);
         let first_idx = rt.state.browse.filtered[0];
         assert_eq!(
             rt.state.browse.bundle.mods[first_idx].name,
             "Bebop Brass Overhaul"
         );
-
-        let (cx, cy) = rt
-            .find("src-2-community-pack")
-            .expect("community source pill");
-        rt.pointer_down(cx, cy);
-        rt.pointer_up(cx, cy);
-        rt.frame(0.35);
-        assert_eq!(rt.state.browse.filtered.len(), 3);
-
-        let (ax, ay) = rt.find("src-all").expect("all sources pill");
-        rt.pointer_down(ax, ay);
-        rt.pointer_up(ax, ay);
-        rt.frame(0.38);
-        assert_eq!(rt.state.browse.filtered.len(), 43);
 
         let (rx, ry) = rt.find("mod-1").expect("row visible");
         rt.pointer_down(rx, ry);
@@ -2486,6 +2552,7 @@ pub(crate) mod tests {
             mode: ColorMode::Light,
             lang: LangPref::Fixed("zh-hans"),
             sidebar_collapsed: true,
+            browse_list_view: true,
         };
         let decoded = UiPrefs::decode(&prefs.encode());
         assert_eq!(decoded, prefs);
@@ -2496,6 +2563,7 @@ pub(crate) mod tests {
                 mode: ColorMode::Dark,
                 lang: LangPref::Auto,
                 sidebar_collapsed: false,
+                browse_list_view: false,
             }
         );
         assert_eq!(UiPrefs::decode("").theme, ThemeId::BrassNoir);
@@ -2550,6 +2618,7 @@ pub(crate) mod tests {
                 mode: ColorMode::Dark,
                 lang: LangPref::Fixed("en"),
                 sidebar_collapsed: false,
+                browse_list_view: false,
             };
             assert_eq!(UiPrefs::decode(&p.encode()).theme, theme);
             assert_eq!(ThemeId::from_id(id_str), theme);

@@ -305,3 +305,66 @@ pub(crate) static CUBE: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8 2L13 4.8V11.2L8 14L3 11.2V4.8Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M3 4.8L8 7.6L13 4.8M8 7.6V14" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#,
 };
+
+/// Search magnifying glass icon.
+pub(crate) static SEARCH: Icon = Icon {
+    name: "shiv-search",
+    view: 16.0,
+    body: r#"<circle cx="7" cy="7" r="4.25" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M10.2 10.2L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
+
+/// Category tag icon.
+pub(crate) static TAG: Icon = Icon {
+    name: "shiv-tag",
+    view: 16.0,
+    body: r#"<path d="M2.5 8.2V3.5A1 1 0 0 1 3.5 2.5H8.2L13.5 7.8A1 1 0 0 1 13.5 9.2L9.2 13.5A1 1 0 0 1 7.8 13.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><circle cx="5.5" cy="5.5" r="0.9" fill="currentColor"/>"#,
+};
+
+/// Filter funnel / bars icon.
+pub(crate) static FILTER: Icon = Icon {
+    name: "shiv-filter",
+    view: 16.0,
+    body: r#"<path d="M2.5 4H13.5M4.5 8H11.5M6.5 12H9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
+
+/// Outline star icon for favorites.
+pub(crate) static STAR: Icon = Icon {
+    name: "shiv-star",
+    view: 16.0,
+    body: r#"<path d="M8 2.25L9.75 5.85L13.75 6.4L10.85 9.2L11.55 13.2L8 11.3L4.45 13.2L5.15 9.2L2.25 6.4L6.25 5.85Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Filled star icon for active favorites.
+pub(crate) static STAR_FILLED: Icon = Icon {
+    name: "shiv-star-filled",
+    view: 16.0,
+    body: r#"<path d="M8 2.25L9.75 5.85L13.75 6.4L10.85 9.2L11.55 13.2L8 11.3L4.45 13.2L5.15 9.2L2.25 6.4L6.25 5.85Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="currentColor"/>"#,
+};
+
+/// Compact list rows icon.
+pub(crate) static LIST: Icon = Icon {
+    name: "shiv-list",
+    view: 16.0,
+    body: r#"<path d="M3 4.25H13M3 8H13M3 11.75H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
+
+/// Calendar date icon.
+pub(crate) static CALENDAR: Icon = Icon {
+    name: "shiv-calendar",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="3.5" width="11" height="10" rx="1.4" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M5.5 2V4.5M10.5 2V4.5M2.5 6.75H13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+};
+
+/// Musical note icon for sound mods.
+pub(crate) static MUSIC: Icon = Icon {
+    name: "shiv-music",
+    view: 16.0,
+    body: r#"<path d="M6.5 11.75V4L12.75 2.75V10.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="4.75" cy="11.75" r="1.75" stroke="currentColor" stroke-width="1.3" fill="none"/><circle cx="11" cy="10.5" r="1.75" stroke="currentColor" stroke-width="1.3" fill="none"/>"#,
+};
+
+/// Folded map icon for map mods.
+pub(crate) static MAP: Icon = Icon {
+    name: "shiv-map",
+    view: 16.0,
+    body: r#"<path d="M2.25 3.75L6 2.5L10 3.75L13.75 2.5V12.25L10 13.5L6 12.25L2.25 13.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M6 2.5V12.25M10 3.75V13.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#,
+};

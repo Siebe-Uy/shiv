@@ -67,6 +67,11 @@ impl<'a, S: 'static> InputSpec<'a, S> {
         self
     }
 
+    pub(crate) fn leading(mut self, icon: &'static Icon) -> Self {
+        self.leading = Some(icon);
+        self
+    }
+
     pub(crate) fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
         self

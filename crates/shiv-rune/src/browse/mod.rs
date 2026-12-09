@@ -1,8 +1,10 @@
-//! Complete Browse catalog, hero/category/NSFW/source/author filters, multi-file download picker,
-//! and Mod Detail view with 24-image gallery & lazy tabs.
+//! Complete Browse catalog, DMM-aligned hero/category/secondary filters, grid & list views,
+//! multi-file download picker, and Mod Detail view with 24-image gallery & lazy tabs.
 
+mod cards;
 mod detail_view;
 mod list_view;
+mod taxonomy;
 mod worker;
 
 use std::borrow::Cow;
@@ -12,14 +14,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
-use rune::tok::{TextStyle, radius};
-use rune::{AppHandle, Cursor, El, SurfaceFit, TextEdit, col, el, icon, row};
+use rune::tok::TextStyle;
+use rune::{AppHandle, El, TextEdit, col};
 use rune_kit::Kit;
 use shiv_api::{CatalogIndex, DownloadFile, ModDto, ModQueryRef, NativeListing, SortKey};
-use shiv_app::describe;
 use shiv_app::runtime::release_freed_memory;
 use shiv_app::source_filter::{self, SourceKey};
-use shiv_app::thumbs::{PixelBuffer, Shape, thumb_url};
+use shiv_app::thumbs::{PixelBuffer as _, Shape, thumb_url};
 use shiv_core::link::is_web_link;
 use shiv_core::registry::AddedSource;
 
@@ -27,90 +28,63 @@ use crate::activity::ActivityState;
 use crate::conflict::ConflictState;
 use crate::detail_tabs::{DetailTab, DetailTabsState, TabTarget};
 use crate::i18n;
-use crate::icons;
 use crate::theme::Palette;
 use crate::thumbs_pool::{PIXEL_CACHE_CAP, ThumbPixels, ThumbPool};
 use crate::ui_kit::{self, Tone};
 
-pub(crate) const ROW_HEIGHT: f32 = 116.0;
-pub(super) const SCROLL_SETTLE_MS: u64 = 140;
-pub(super) const BROWSE_BLURB_MAX_CHARS: usize = 200;
+#[cfg(test)]
+pub(crate) use taxonomy::is_map_mod;
+pub(crate) use taxonomy::{CanonicalCategory, DEADLOCK_HEROES, HERO_NONE, is_audio_mod};
 
-pub(super) const CARD_TITLE: TextStyle = TextStyle::new(14.0, 650.0);
+pub(super) const SCROLL_SETTLE_MS: u64 = 140;
+
+pub(super) const CARD_TITLE: TextStyle = TextStyle::new(13.5, 650.0);
 pub(super) const DETAIL_TITLE: TextStyle = TextStyle::new(20.0, 700.0);
-pub(super) const METRIC: TextStyle = TextStyle::new(12.5, 650.0).mono();
+pub(super) const METRIC: TextStyle = TextStyle::new(12.0, 650.0).mono();
 pub(super) const DETAIL_METRIC: TextStyle = TextStyle::new(18.0, 700.0).mono();
 
 pub(super) const SORTS: [SortKey; 5] = [
-    SortKey::Newest,
-    SortKey::Updated,
     SortKey::MostDownloaded,
+    SortKey::Updated,
     SortKey::MostLiked,
+    SortKey::Newest,
     SortKey::Name,
 ];
 
-/// Active category filter in Browse.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum CategoryFilter {
+/// Content-type tab in the Browse catalog header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BrowseContentTab {
     #[default]
     All,
-    /// All audio/sound mods (`ModDto::is_audio` on GameBanana, or audio/sound categories).
+    Mods,
     Sounds,
-    /// Case-insensitive exact match on `ModDto::category`.
-    Category(String),
+    Maps,
 }
 
-pub(super) const PRIORITY_CATEGORIES: [&str; 5] =
-    ["Skins", "HUD", "Model Replacement", "Models", "Maps"];
-
-pub(super) fn is_audio_category_name(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "audio"
-            | "sound"
-            | "sounds"
-            | "sound packs"
-            | "in-game music"
-            | "vos"
-            | "item sounds"
-            | "killsounds"
-            | "killstreak music"
-            | "music"
-    )
+/// Grid vs. compact row presentation in Browse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BrowseViewMode {
+    #[default]
+    Grid,
+    List,
 }
 
-pub(crate) fn is_audio_mod(m: &ModDto) -> bool {
-    m.is_audio || m.category.as_deref().is_some_and(is_audio_category_name)
+/// Include/exclude match semantics for active hero and category filters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FilterMode {
+    #[default]
+    Include,
+    Exclude,
 }
 
-fn summarize_categories_iter<'a>(
-    mods: impl Iterator<Item = &'a ModDto>,
-) -> (Vec<(String, usize)>, usize) {
-    let mut grouped: BTreeMap<String, (String, usize)> = BTreeMap::new();
-    let mut audio_count = 0_usize;
-    for m in mods {
-        if is_audio_mod(m) {
-            audio_count += 1;
-        }
-        if let Some(raw) = m
-            .category
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-        {
-            let key = raw.to_ascii_lowercase();
-            grouped
-                .entry(key)
-                .and_modify(|(_, count)| *count += 1)
-                .or_insert_with(|| (raw.to_owned(), 1));
-        }
-    }
-    let mut list: Vec<(String, usize)> = grouped.into_values().collect();
-    list.sort_by(|a, b| {
-        b.1.cmp(&a.1)
-            .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
-    });
-    (list, audio_count)
+/// Which toolbar popover/select is currently expanded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BrowseMenu {
+    Source,
+    Hero,
+    Category,
+    Filters,
+    Sort,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,19 +210,16 @@ pub(crate) struct SourceSpan {
     pub(crate) range: std::ops::Range<usize>,
 }
 
-/// Precomputed per-mod display metadata so catalog scroll frames never parse markup or rewrite URLs.
+/// Precomputed per-mod display and normalized facet metadata so scroll frames allocate minimally.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RowMeta {
-    pub(crate) blurb: Option<Box<str>>,
     pub(crate) thumb_url: Option<Box<str>>,
-}
-
-/// Cached quick-category pill descriptor rebuilt when active sources change.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct QuickCategoryPill {
-    pub(crate) key: Box<str>,
-    pub(crate) label: Option<Box<str>>,
-    pub(crate) filter: CategoryFilter,
+    pub(crate) canonical_hero: Option<&'static str>,
+    pub(crate) canonical_category: CanonicalCategory,
+    pub(crate) is_audio: bool,
+    pub(crate) is_map: bool,
+    pub(crate) is_outdated: bool,
+    pub(crate) date_label: Option<Box<str>>,
 }
 
 /// Shared catalog + custom-source backing vector and prebuilt index, built on a worker thread.
@@ -275,15 +246,19 @@ impl Default for CatalogBundle {
     }
 }
 
-fn compute_row_meta(m: &mut ModDto) -> RowMeta {
+fn compute_row_meta(m: &mut ModDto, is_native_source: bool) -> RowMeta {
     m.shrink_to_fit();
     RowMeta {
-        blurb: m
-            .description
-            .as_deref()
-            .and_then(|d| describe::compact_blurb(d, BROWSE_BLURB_MAX_CHARS))
-            .map(String::into_boxed_str),
         thumb_url: thumb_url(m).map(String::into_boxed_str),
+        canonical_hero: taxonomy::effective_hero(m),
+        canonical_category: taxonomy::mod_canonical_category(m),
+        is_audio: taxonomy::is_audio_mod(m),
+        is_map: taxonomy::is_map_mod(m),
+        is_outdated: taxonomy::is_outdated_mod(m, is_native_source),
+        date_label: m
+            .last_updated()
+            .and_then(taxonomy::format_short_date)
+            .map(String::into_boxed_str),
     }
 }
 
@@ -312,7 +287,7 @@ impl CatalogBundle {
         let mut row_meta = Vec::with_capacity(catalog.len());
         row_meta.extend(base_meta.iter().take(catalog_len).cloned());
         for m in &mut catalog[catalog_len..] {
-            row_meta.push(compute_row_meta(m));
+            row_meta.push(compute_row_meta(m, true));
         }
         let mut id_to_index: HashMap<Box<str>, usize> = HashMap::with_capacity(catalog.len());
         for (idx, m) in catalog.iter().enumerate() {
@@ -354,7 +329,8 @@ pub(crate) fn build_catalog_bundle(
     let mut row_meta = Vec::with_capacity(catalog.len());
     let mut id_to_index: HashMap<Box<str>, usize> = HashMap::with_capacity(catalog.len());
     for (idx, m) in catalog.iter_mut().enumerate() {
-        row_meta.push(compute_row_meta(m));
+        let is_native = idx >= catalog_len;
+        row_meta.push(compute_row_meta(m, is_native));
         id_to_index.entry(m.id.as_str().into()).or_insert(idx);
     }
     catalog.shrink_to_fit();
@@ -369,78 +345,6 @@ pub(crate) fn build_catalog_bundle(
     }
 }
 
-pub(super) fn build_quick_category_pills(
-    categories: &[(String, usize)],
-    audio_count: usize,
-) -> Vec<QuickCategoryPill> {
-    let mut out = vec![QuickCategoryPill {
-        key: "cat-All".into(),
-        label: None,
-        filter: CategoryFilter::All,
-    }];
-    let find_cat = |target: &str| {
-        categories
-            .iter()
-            .find(|(c, _)| c.eq_ignore_ascii_case(target))
-            .map(|(c, _)| c.clone())
-    };
-    let mut quick_names: Vec<String> = Vec::new();
-    for target in PRIORITY_CATEGORIES {
-        if quick_names.len() >= 4 {
-            break;
-        }
-        if let Some(canon) = find_cat(target) {
-            quick_names.push(canon);
-        }
-    }
-    if quick_names.len() < 4 {
-        for (cat, _) in categories {
-            if quick_names.len() >= 4 {
-                break;
-            }
-            if audio_count > 0 && is_audio_category_name(cat) {
-                continue;
-            }
-            if !quick_names.iter().any(|q| q.eq_ignore_ascii_case(cat)) {
-                quick_names.push(cat.clone());
-            }
-        }
-    }
-
-    let mut sounds_inserted = false;
-    for cat in &quick_names {
-        if !cat.eq_ignore_ascii_case("Skins") && audio_count > 0 && !sounds_inserted {
-            out.push(QuickCategoryPill {
-                key: "cat-Sounds".into(),
-                label: Some(i18n::browse_cat_sounds().into()),
-                filter: CategoryFilter::Sounds,
-            });
-            sounds_inserted = true;
-        }
-        out.push(QuickCategoryPill {
-            key: format!("cat-{cat}").into_boxed_str(),
-            label: Some(cat.as_str().into()),
-            filter: CategoryFilter::Category(cat.clone()),
-        });
-        if cat.eq_ignore_ascii_case("Skins") && audio_count > 0 && !sounds_inserted {
-            out.push(QuickCategoryPill {
-                key: "cat-Sounds".into(),
-                label: Some(i18n::browse_cat_sounds().into()),
-                filter: CategoryFilter::Sounds,
-            });
-            sounds_inserted = true;
-        }
-    }
-    if audio_count > 0 && !sounds_inserted {
-        out.push(QuickCategoryPill {
-            key: "cat-Sounds".into(),
-            label: Some(i18n::browse_cat_sounds().into()),
-            filter: CategoryFilter::Sounds,
-        });
-    }
-    out
-}
-
 /// Complete Browse & Mod Detail state.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct BrowseState {
@@ -451,18 +355,24 @@ pub(crate) struct BrowseState {
     pub(crate) gamebanana_enabled: bool,
     pub(crate) cached_source_options: source_filter::Options,
     pub(crate) cached_source_total: usize,
-    pub(crate) cached_quick_categories: Vec<QuickCategoryPill>,
+    pub(crate) content_tab: BrowseContentTab,
+    pub(crate) view_mode: BrowseViewMode,
+    pub(crate) filter_mode: FilterMode,
     pub(crate) filtered: Vec<usize>,
     pub(crate) list_version: u64,
     pub(crate) search: TextEdit,
+    pub(crate) hero_search: TextEdit,
+    pub(crate) category_search: TextEdit,
     pub(crate) sort: SortKey,
-    pub(crate) category: CategoryFilter,
-    pub(crate) categories: Vec<(String, usize)>,
-    pub(crate) audio_count: usize,
-    pub(crate) category_menu_open: bool,
-    pub(crate) heroes: Vec<String>,
+    pub(crate) selected_categories: BTreeSet<CanonicalCategory>,
+    pub(crate) category_counts: Vec<(CanonicalCategory, usize)>,
     pub(crate) selected_heroes: BTreeSet<String>,
-    pub(crate) hero_menu_open: bool,
+    pub(crate) hero_counts: Vec<(String, usize)>,
+    pub(crate) open_menu: Option<BrowseMenu>,
+    pub(crate) favorites: BTreeSet<String>,
+    pub(crate) favorites_only: bool,
+    pub(crate) nsfw_only: bool,
+    pub(crate) hide_outdated: bool,
     pub(crate) author_filter: Option<String>,
     pub(crate) show_nsfw: bool,
     pub(crate) status: LoadStatus,
@@ -495,18 +405,24 @@ impl BrowseState {
             gamebanana_enabled: true,
             cached_source_options: source_filter::Options::new(0, &[], &SourceKey::All, true),
             cached_source_total: 0,
-            cached_quick_categories: build_quick_category_pills(&[], 0),
+            content_tab: BrowseContentTab::All,
+            view_mode: BrowseViewMode::Grid,
+            filter_mode: FilterMode::Include,
             filtered: Vec::new(),
             list_version: 0,
             search: TextEdit::new(""),
-            sort: SortKey::Newest,
-            category: CategoryFilter::All,
-            categories: Vec::new(),
-            audio_count: 0,
-            category_menu_open: false,
-            heroes: Vec::new(),
+            hero_search: TextEdit::new(""),
+            category_search: TextEdit::new(""),
+            sort: SortKey::MostDownloaded,
+            selected_categories: BTreeSet::new(),
+            category_counts: Vec::new(),
             selected_heroes: BTreeSet::new(),
-            hero_menu_open: false,
+            hero_counts: Vec::new(),
+            open_menu: None,
+            favorites: BTreeSet::new(),
+            favorites_only: false,
+            nsfw_only: false,
+            hide_outdated: false,
             author_filter: None,
             show_nsfw: false,
             status: LoadStatus::Loading,
@@ -544,6 +460,32 @@ impl BrowseState {
         now_ms.saturating_sub(last) >= SCROLL_SETTLE_MS
     }
 
+    pub(crate) fn grid_columns(stage_width: f32) -> usize {
+        if stage_width >= 1480.0 {
+            5
+        } else if stage_width >= 1160.0 {
+            4
+        } else if stage_width >= 860.0 {
+            3
+        } else if stage_width >= 560.0 {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub(crate) fn virtual_version(&self, cols: usize) -> u64 {
+        let view_bit = match self.view_mode {
+            BrowseViewMode::Grid => 0_u64,
+            BrowseViewMode::List => 1_u64,
+        };
+        self.list_version
+            ^ ((cols as u64) << 32)
+            ^ (view_bit << 40)
+            ^ (u64::from(self.show_nsfw) << 41)
+            ^ ((self.favorites.len() as u64) << 42)
+    }
+
     fn index_visible(&self, idx: usize) -> bool {
         if idx < self.bundle.catalog_len {
             return self.gamebanana_enabled && self.active_source.shows_catalog();
@@ -555,52 +497,92 @@ impl BrowseState {
         })
     }
 
+    const fn matches_tab(tab: BrowseContentTab, rm: &RowMeta) -> bool {
+        match tab {
+            BrowseContentTab::All => true,
+            BrowseContentTab::Mods => !rm.is_audio,
+            BrowseContentTab::Sounds => rm.is_audio,
+            BrowseContentTab::Maps => rm.is_map,
+        }
+    }
+
+    pub(crate) fn close_menus(&mut self) {
+        self.open_menu = None;
+        self.hero_search.text.clear();
+        self.category_search.text.clear();
+    }
+
+    pub(crate) fn toggle_menu(&mut self, menu: BrowseMenu) {
+        if self.open_menu == Some(menu) {
+            self.close_menus();
+        } else {
+            self.hero_search.text.clear();
+            self.category_search.text.clear();
+            self.open_menu = Some(menu);
+        }
+    }
+
+    fn rebuild_facet_counts(&mut self) {
+        let show_gb = self.gamebanana_enabled && self.active_source.shows_catalog();
+        let meta = &self.bundle.row_meta;
+
+        let mut general_count = 0_usize;
+        let mut per_hero: HashMap<&'static str, usize> = HashMap::new();
+        let mut per_cat: BTreeMap<CanonicalCategory, usize> = BTreeMap::new();
+
+        let mut tally = |range: std::ops::Range<usize>| {
+            for idx in range {
+                let Some(rm) = meta.get(idx) else {
+                    continue;
+                };
+                if !Self::matches_tab(self.content_tab, rm) {
+                    continue;
+                }
+                if let Some(hero) = rm.canonical_hero {
+                    *per_hero.entry(hero).or_insert(0) += 1;
+                } else {
+                    general_count += 1;
+                }
+                *per_cat.entry(rm.canonical_category).or_insert(0) += 1;
+            }
+        };
+
+        if show_gb {
+            tally(0..self.bundle.catalog_len);
+        }
+        for span in &self.bundle.source_spans {
+            if span.source.enabled && self.active_source.shows_source(&span.source) {
+                tally(span.range.clone());
+            }
+        }
+
+        let mut heroes_out = Vec::with_capacity(DEADLOCK_HEROES.len() + 1);
+        if general_count > 0 || self.selected_heroes.contains(HERO_NONE) {
+            heroes_out.push((HERO_NONE.to_owned(), general_count));
+        }
+        for &hero in DEADLOCK_HEROES {
+            let n = per_hero.get(hero).copied().unwrap_or(0);
+            if n > 0 || self.selected_heroes.contains(hero) {
+                heroes_out.push((hero.to_owned(), n));
+            }
+        }
+        self.hero_counts = heroes_out;
+
+        self.category_counts = CanonicalCategory::ALL
+            .into_iter()
+            .filter_map(|cat| {
+                let n = per_cat.get(&cat).copied().unwrap_or(0);
+                (n > 0 || self.selected_categories.contains(&cat)).then_some((cat, n))
+            })
+            .collect();
+    }
+
     pub(crate) fn refresh_active_sources(&mut self) {
         if !self.gamebanana_enabled && matches!(self.active_source, SourceKey::Catalog) {
             self.active_source = SourceKey::All;
         }
-        let show_gb = self.gamebanana_enabled && self.active_source.shows_catalog();
-        let mods = &self.bundle.mods;
-        let visible_mods = || {
-            let gb_iter = if show_gb {
-                mods.get(..self.bundle.catalog_len).unwrap_or(&[]).iter()
-            } else {
-                [].iter()
-            };
-            let src_iter = self
-                .bundle
-                .source_spans
-                .iter()
-                .filter(|span| span.source.enabled && self.active_source.shows_source(&span.source))
-                .flat_map(|span| mods.get(span.range.clone()).unwrap_or(&[]).iter());
-            gb_iter.chain(src_iter)
-        };
-
-        let mut hero_set = BTreeSet::new();
-        for m in visible_mods() {
-            if let Some(h) = m.hero.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                hero_set.insert(h.to_owned());
-            }
-        }
-        self.heroes = hero_set.into_iter().collect();
-        let (cats, audio_count) = summarize_categories_iter(visible_mods());
-        self.categories = cats;
-        self.audio_count = audio_count;
-        match &self.category {
-            CategoryFilter::Sounds if self.audio_count == 0 => {
-                self.category = CategoryFilter::All;
-            }
-            CategoryFilter::Category(active)
-                if !self
-                    .categories
-                    .iter()
-                    .any(|(c, _)| c.eq_ignore_ascii_case(active)) =>
-            {
-                self.category = CategoryFilter::All;
-            }
-            CategoryFilter::All | CategoryFilter::Sounds | CategoryFilter::Category(_) => {}
-        }
         self.rebuild_cached_header_bars();
+        self.rebuild_facet_counts();
         self.apply_filter();
     }
 
@@ -624,8 +606,6 @@ impl BrowseState {
             &self.active_source,
             self.gamebanana_enabled,
         );
-        self.cached_quick_categories =
-            build_quick_category_pills(&self.categories, self.audio_count);
     }
 
     pub(crate) fn apply_loaded_bundle(
@@ -666,42 +646,70 @@ impl BrowseState {
     }
 
     pub(crate) fn apply_filter(&mut self) {
-        let cat_query = match &self.category {
-            CategoryFilter::All | CategoryFilter::Sounds => None,
-            CategoryFilter::Category(c) => Some(c.as_str()),
-        };
-        let heroes: Vec<String> = if self.selected_heroes.is_empty() {
-            Vec::new()
-        } else {
-            self.selected_heroes.iter().cloned().collect()
-        };
         let search = self.search.text.trim();
         let query = ModQueryRef {
             search: (!search.is_empty()).then_some(search),
             sort: self.sort,
-            category: cat_query,
-            heroes: &heroes,
+            category: None,
+            heroes: &[],
             author_id: None,
         };
         let mut hits = self.bundle.index.query_ref(&self.bundle.mods, &query);
         let all_gb_and_sources = self.gamebanana_enabled
             && matches!(self.active_source, SourceKey::All)
             && self.bundle.source_spans.iter().all(|s| s.source.enabled);
-        if !all_gb_and_sources {
-            hits.retain(|&idx| self.index_visible(idx));
-        }
-        if self.category == CategoryFilter::Sounds {
-            hits.retain(|&idx| self.bundle.mods.get(idx).is_some_and(is_audio_mod));
-        }
-        if let Some(author) = self.author_filter.as_deref() {
-            hits.retain(|&idx| {
-                self.bundle
-                    .mods
-                    .get(idx)
-                    .and_then(|m| m.author.as_deref())
+        let include = self.filter_mode == FilterMode::Include;
+        let has_hero_filter = !self.selected_heroes.is_empty();
+        let has_cat_filter = !self.selected_categories.is_empty();
+        let filter_nsfw_only = self.show_nsfw && self.nsfw_only;
+
+        hits.retain(|&idx| {
+            if !all_gb_and_sources && !self.index_visible(idx) {
+                return false;
+            }
+            let Some(m) = self.bundle.mods.get(idx) else {
+                return false;
+            };
+            let Some(rm) = self.bundle.row_meta.get(idx) else {
+                return false;
+            };
+            if !Self::matches_tab(self.content_tab, rm) {
+                return false;
+            }
+            if has_hero_filter {
+                let matched = rm.canonical_hero.map_or_else(
+                    || self.selected_heroes.contains(HERO_NONE),
+                    |h| self.selected_heroes.contains(h),
+                );
+                if matched != include {
+                    return false;
+                }
+            }
+            if has_cat_filter {
+                let matched = self.selected_categories.contains(&rm.canonical_category);
+                if matched != include {
+                    return false;
+                }
+            }
+            if self.favorites_only && !self.favorites.contains(&m.id) {
+                return false;
+            }
+            if filter_nsfw_only && !m.is_nsfw {
+                return false;
+            }
+            if self.hide_outdated && rm.is_outdated {
+                return false;
+            }
+            if let Some(author) = self.author_filter.as_deref()
+                && !m
+                    .author
+                    .as_deref()
                     .is_some_and(|a| a.eq_ignore_ascii_case(author))
-            });
-        }
+            {
+                return false;
+            }
+            true
+        });
         self.filtered = hits;
         self.list_version = self.list_version.wrapping_add(1);
     }
@@ -713,9 +721,33 @@ impl BrowseState {
         }
     }
 
-    pub(crate) fn set_category(&mut self, category: CategoryFilter) {
-        if self.category != category {
-            self.category = category;
+    pub(crate) fn set_content_tab(&mut self, tab: BrowseContentTab) {
+        if self.content_tab != tab {
+            self.content_tab = tab;
+            self.selected_categories.clear();
+            self.close_menus();
+            self.rebuild_facet_counts();
+            self.apply_filter();
+        }
+    }
+
+    pub(crate) fn set_view_mode(&mut self, mode: BrowseViewMode) {
+        if self.view_mode != mode {
+            self.view_mode = mode;
+            self.list_version = self.list_version.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn toggle_category(&mut self, cat: CanonicalCategory) {
+        if !self.selected_categories.remove(&cat) {
+            self.selected_categories.insert(cat);
+        }
+        self.apply_filter();
+    }
+
+    pub(crate) fn clear_categories(&mut self) {
+        if !self.selected_categories.is_empty() {
+            self.selected_categories.clear();
             self.apply_filter();
         }
     }
@@ -741,9 +773,58 @@ impl BrowseState {
         }
     }
 
+    pub(crate) fn set_filter_mode(&mut self, mode: FilterMode) {
+        if self.filter_mode != mode {
+            self.filter_mode = mode;
+            self.apply_filter();
+        }
+    }
+
+    pub(crate) fn set_favorites_only(&mut self, on: bool) {
+        if self.favorites_only != on {
+            self.favorites_only = on;
+            self.apply_filter();
+        }
+    }
+
+    pub(crate) fn set_nsfw_only(&mut self, on: bool) {
+        if self.nsfw_only != on {
+            self.nsfw_only = on;
+            self.apply_filter();
+        }
+    }
+
+    pub(crate) fn set_hide_outdated(&mut self, on: bool) {
+        if self.hide_outdated != on {
+            self.hide_outdated = on;
+            self.apply_filter();
+        }
+    }
+
+    pub(crate) fn reset_secondary_filters(&mut self) {
+        self.filter_mode = FilterMode::Include;
+        self.nsfw_only = false;
+        self.hide_outdated = false;
+        self.apply_filter();
+    }
+
+    pub(crate) fn secondary_filter_count(&self) -> usize {
+        usize::from(self.show_nsfw && self.nsfw_only) + usize::from(self.hide_outdated)
+    }
+
+    pub(crate) fn has_active_chips(&self) -> bool {
+        !self.selected_heroes.is_empty()
+            || !self.selected_categories.is_empty()
+            || self.favorites_only
+            || (self.show_nsfw && self.nsfw_only)
+            || self.hide_outdated
+            || self.author_filter.is_some()
+    }
+
     pub(crate) fn set_show_nsfw(&mut self, on: bool) {
         self.show_nsfw = on;
         if !on {
+            self.nsfw_only = false;
             let mods = &self.bundle.mods;
             let meta = &self.bundle.row_meta;
             self.thumb_pixels.ensure_obscured_matching(|url| {
@@ -756,16 +837,20 @@ impl BrowseState {
                     .any(|m| m.is_nsfw && m.images.iter().any(|img| img == url))
             });
         }
+        self.apply_filter();
     }
 
     pub(crate) fn clear_filters(&mut self) {
         self.search.text.clear();
-        self.category = CategoryFilter::All;
-        self.category_menu_open = false;
+        self.selected_categories.clear();
         self.selected_heroes.clear();
+        self.filter_mode = FilterMode::Include;
+        self.favorites_only = false;
+        self.nsfw_only = false;
+        self.hide_outdated = false;
         self.author_filter = None;
         self.active_source = SourceKey::All;
-        self.hero_menu_open = false;
+        self.close_menus();
         self.refresh_active_sources();
     }
 
@@ -813,6 +898,7 @@ impl BrowseState {
     }
 
     pub(crate) fn open_catalog_detail(&mut self, id: &str) {
+        self.close_menus();
         self.selected_id = Some(id.to_owned());
         let fallback_thumb = self.find_thumb_url(id).map(ToOwned::to_owned);
         let Some(m) = self.find_mod(id).cloned() else {
@@ -838,9 +924,7 @@ impl BrowseState {
                 listing: Box::new(listing.clone()),
             }
         } else {
-            let audio = m.category.as_deref().is_some_and(|c| {
-                c.eq_ignore_ascii_case("audio") || c.eq_ignore_ascii_case("sounds")
-            });
+            let audio = is_audio_mod(&m);
             TabTarget::GameBanana {
                 remote_id: m.remote_id.clone(),
                 audio,
@@ -867,6 +951,7 @@ impl BrowseState {
         vpks: Vec<(PathBuf, bool)>,
         _version: Option<String>,
     ) {
+        self.close_menus();
         let synthetic_id = format!("local-detail:{name}");
         self.selected_id = Some(synthetic_id.clone());
         self.detail_tabs.open_mod(
@@ -922,67 +1007,39 @@ impl BrowseState {
             .map_or(Cow::Borrowed("missing"), |m| Cow::Borrowed(m.id.as_str()))
     }
 
-    pub(crate) fn build_row<S: 'static>(
+    pub(crate) fn grid_row_key(&self, row_idx: usize, cols: usize) -> Cow<'_, str> {
+        let start = row_idx.saturating_mul(cols);
+        self.filtered
+            .get(start)
+            .and_then(|&idx| self.bundle.mods.get(idx))
+            .map_or_else(
+                || Cow::Owned(format!("grid-row-{row_idx}")),
+                |m| Cow::Owned(format!("grid-{cols}-{}", m.id)),
+            )
+    }
+
+    pub(crate) fn build_list_row<S: 'static>(
         &self,
         row_idx: usize,
+        stage_width: f32,
         p: &Palette,
         kit: &Kit,
         game_running: bool,
         hooks: Hooks<S>,
     ) -> El {
-        let Some(&idx) = self.filtered.get(row_idx) else {
-            return el().h(ROW_HEIGHT);
-        };
-        let Some(mod_dto) = self.bundle.mods.get(idx) else {
-            return el().h(ROW_HEIGHT);
-        };
-        let meta = self.bundle.row_meta.get(idx);
-        let id = mod_dto.id.clone();
-        let obscure = mod_dto.is_nsfw && !self.show_nsfw;
-        let write = hooks.write;
+        cards::build_list_row(self, row_idx, stage_width, p, kit, game_running, hooks)
+    }
 
-        let mut thumb = el()
-            .key("thumb")
-            .size(156.0, 88.0)
-            .clip_rounded(radius::SM)
-            .fill(p.sunken)
-            .border(1.0, p.border);
-        if let Some(url) = meta.and_then(|m| m.thumb_url.as_deref()) {
-            if let Some(px) = self.thumb_pixels.get_display(url, obscure) {
-                thumb = thumb.pixels_fit(px, SurfaceFit::Fill);
-            } else if self.is_scroll_settled() {
-                self.thumbs.request_with_blur(url, obscure);
-            } else {
-                self.deferred_thumb_fetch.store(true, Ordering::Relaxed);
-            }
-        }
-
-        let install_ctrl = list_view::install_control(self, mod_dto, game_running, p, kit, hooks);
-
-        row()
-            .w_full()
-            .h(ROW_HEIGHT - 8.0)
-            .px(14.0)
-            .py(8.0)
-            .gap(14.0)
-            .center_y()
-            .cursor(Cursor::Pointer)
-            .radius(radius::MD)
-            .fill(p.surface)
-            .border(1.0, p.border)
-            .hover_fill(p.surface_raised)
-            .hover_border(p.border_strong)
-            .press_scale(0.996)
-            .child(thumb)
-            .child(list_view::row_details(
-                mod_dto,
-                meta.and_then(|m| m.blurb.as_deref()),
-                p,
-            ))
-            .child(list_view::row_stats(mod_dto, p))
-            .child(install_ctrl)
-            .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(p.text_subtle))
-            .on_press(move |s: &mut S| write(s).open_catalog_detail(&id))
+    pub(crate) fn build_grid_row<S: 'static>(
+        &self,
+        row_idx: usize,
+        cols: usize,
+        p: &Palette,
+        kit: &Kit,
+        game_running: bool,
+        hooks: Hooks<S>,
+    ) -> El {
+        cards::build_grid_row(self, row_idx, cols, p, kit, game_running, hooks)
     }
 }
 
@@ -993,6 +1050,8 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) read_tabs: fn(&S) -> &DetailTabsState,
     pub(crate) write_tabs: fn(&mut S) -> &mut DetailTabsState,
     pub(crate) edit: fn(&mut S) -> &mut TextEdit,
+    pub(crate) edit_hero_search: fn(&mut S) -> &mut TextEdit,
+    pub(crate) edit_category_search: fn(&mut S) -> &mut TextEdit,
     pub(crate) write_activity: fn(&mut S) -> &mut ActivityState,
     pub(crate) write_conflict: fn(&mut S) -> &mut ConflictState,
     pub(crate) handle_of: fn(&S) -> Option<AppHandle<S>>,
@@ -1000,6 +1059,8 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) retry: fn(&mut S),
     pub(crate) select_source: fn(&mut S, SourceKey),
     pub(crate) toggle_nsfw: fn(&mut S, bool),
+    pub(crate) toggle_favorite: fn(&mut S, String),
+    pub(crate) set_view_mode: fn(&mut S, BrowseViewMode),
     pub(crate) on_installed_changed: fn(&mut S),
 }
 
@@ -1045,9 +1106,11 @@ pub(crate) fn native_listing_to_mod_dto(source: &AddedSource, listing: &NativeLi
 pub(crate) fn view<S: 'static>(
     state: &BrowseState,
     game_running: bool,
+    stage_width: f32,
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
+    overlay_layer: &mut Vec<El>,
 ) -> El {
     if state.selected_id.is_some() {
         return detail_view::detail_view(state, game_running, p, kit, hooks);
@@ -1060,7 +1123,14 @@ pub(crate) fn view<S: 'static>(
         .h_full()
         .padding(22.0)
         .gap(12.0)
-        .child(list_view::catalog_header(state, p, kit, hooks));
+        .child(list_view::catalog_header(
+            state,
+            stage_width,
+            p,
+            kit,
+            hooks,
+            overlay_layer,
+        ));
 
     if let Some((tone, msg)) = &state.banner {
         page = page.child(ui_kit::banner(
@@ -1094,7 +1164,14 @@ pub(crate) fn view<S: 'static>(
         ));
     }
 
-    page.child(list_view::catalog_body(state, game_running, p, kit, hooks))
+    page.child(list_view::catalog_body(
+        state,
+        game_running,
+        stage_width,
+        p,
+        kit,
+        hooks,
+    ))
 }
 
 pub(crate) use detail_view::{download_picker_modal, registries_modal};
@@ -1103,8 +1180,7 @@ pub(crate) use worker::{refresh_installed_ids, start_install};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::ThemeId;
-    use crate::theme::palette;
+    use crate::theme::{ThemeId, palette};
     use shiv_core::registry::AddedSource;
 
     fn stub_hooks() -> Hooks<BrowseState> {
@@ -1114,6 +1190,8 @@ mod tests {
             read_tabs: |s| &s.detail_tabs,
             write_tabs: |s| &mut s.detail_tabs,
             edit: |s| &mut s.search,
+            edit_hero_search: |s| &mut s.hero_search,
+            edit_category_search: |s| &mut s.category_search,
             write_activity: |_| unreachable!("not invoked"),
             write_conflict: |_| unreachable!("not invoked"),
             handle_of: |_| None,
@@ -1121,6 +1199,12 @@ mod tests {
             retry: |_| {},
             select_source: BrowseState::set_source,
             toggle_nsfw: |s, v| s.set_show_nsfw(v),
+            toggle_favorite: |s, id| {
+                if !s.favorites.remove(&id) {
+                    s.favorites.insert(id);
+                }
+            },
+            set_view_mode: BrowseState::set_view_mode,
             on_installed_changed: |_| {},
         }
     }
@@ -1180,10 +1264,78 @@ mod tests {
         assert!(Arc::ptr_eq(&initial_arc, &state.mods_arc()));
         state.gamebanana_enabled = true;
         state.set_source(SourceKey::All);
-        state.set_category(CategoryFilter::Category("Skins".into()));
+        state.toggle_category(CanonicalCategory::Skins);
+        assert_eq!(state.filtered.len(), 1);
         state.clear_filters();
         assert!(Arc::ptr_eq(&initial_arc, &state.mods_arc()));
         assert_eq!(state.filtered.len(), 3);
+    }
+
+    #[test]
+    fn canonical_filters_include_exclude_favorites_and_outdated_work() {
+        let mut state = BrowseState::new();
+        let mods = vec![
+            ModDto {
+                id: "m1".into(),
+                remote_id: "1".into(),
+                name: "Abrams Armstrong".into(),
+                category: Some("Model Replacement".into()),
+                hero: Some("Abrams".into()),
+                remote_updated_at: Some("2026-11-01T00:00:00Z".into()),
+                ..ModDto::default()
+            },
+            ModDto {
+                id: "m2".into(),
+                remote_id: "2".into(),
+                name: "Pocket Misfiled".into(),
+                category: Some("Pocket".into()),
+                hero: None,
+                remote_updated_at: Some("2026-09-01T00:00:00Z".into()),
+                ..ModDto::default()
+            },
+            ModDto {
+                id: "m3".into(),
+                remote_id: "3".into(),
+                name: "Sound Mod".into(),
+                category: Some("In-Game Music".into()),
+                is_audio: true,
+                is_nsfw: true,
+                remote_updated_at: Some("2026-11-02T00:00:00Z".into()),
+                ..ModDto::default()
+            },
+        ];
+        let bundle = build_catalog_bundle(mods, Vec::new());
+        state.apply_loaded_bundle(bundle, Vec::new());
+
+        // Hero names never appear as canonical categories.
+        assert!(state.category_counts.iter().all(|(cat, _)| matches!(
+            cat,
+            CanonicalCategory::Models | CanonicalCategory::Music | CanonicalCategory::Other
+        )));
+
+        // Misfiled Pocket mod is recovered under Pocket hero filter.
+        state.toggle_hero("Pocket");
+        assert_eq!(state.filtered.len(), 1);
+        assert_eq!(state.bundle.mods[state.filtered[0]].id, "m2");
+
+        // Exclude mode hides Pocket and keeps the other two.
+        state.set_filter_mode(FilterMode::Exclude);
+        assert_eq!(state.filtered.len(), 2);
+
+        state.clear_filters();
+        state.set_hide_outdated(true);
+        assert_eq!(state.filtered.len(), 2);
+
+        state.set_hide_outdated(false);
+        state.favorites.insert("m1".into());
+        state.set_favorites_only(true);
+        assert_eq!(state.filtered.len(), 1);
+        assert_eq!(state.bundle.mods[state.filtered[0]].id, "m1");
+
+        state.clear_filters();
+        state.set_content_tab(BrowseContentTab::Sounds);
+        assert_eq!(state.filtered.len(), 1);
+        assert_eq!(state.bundle.mods[state.filtered[0]].id, "m3");
     }
 
     #[test]
@@ -1211,7 +1363,7 @@ mod tests {
 
         let pal = palette(ThemeId::BrassNoir, true);
         let kit = crate::theme::kit_for(&pal);
-        let _row = state.build_row(0, &pal, &kit, false, stub_hooks());
+        let _row = state.build_grid_row(0, 3, &pal, &kit, false, stub_hooks());
         assert!(state.deferred_thumb_fetch.load(Ordering::Relaxed));
         assert_eq!(state.thumbs.pending_count(), 0);
 
@@ -1229,7 +1381,8 @@ mod tests {
                     name: "First".into(),
                     description: Some("<p>First <b>blurb</b></p><script>x()</script>".into()),
                     thumbnail_url: Some("https://cdn.example.invalid/thumb.png".into()),
-                    category: Some("Skins".into()),
+                    category: Some("Haze".into()),
+                    remote_updated_at: Some("2026-10-17T12:00:00Z".into()),
                     ..ModDto::default()
                 },
                 ModDto {
@@ -1249,13 +1402,23 @@ mod tests {
             state.find_mod("dup").map(|m| m.name.as_str()),
             Some("First")
         );
+        assert_eq!(state.bundle.row_meta[0].canonical_hero, Some("Haze"));
         assert_eq!(
-            state.bundle.row_meta[0].blurb.as_deref(),
-            Some("First blurb")
+            state.bundle.row_meta[0].canonical_category,
+            CanonicalCategory::Other
+        );
+        assert_eq!(
+            state.bundle.row_meta[0].date_label.as_deref(),
+            Some("Oct 17, 2026")
         );
         assert!(state.bundle.row_meta[0].thumb_url.is_some());
         assert_eq!(state.cached_source_total, 2);
-        assert!(!state.cached_quick_categories.is_empty());
+        assert!(!state.category_counts.is_empty());
+        assert_eq!(BrowseState::grid_columns(1600.0), 5);
+        assert_eq!(BrowseState::grid_columns(1200.0), 4);
+        assert_eq!(BrowseState::grid_columns(900.0), 3);
+        assert_eq!(BrowseState::grid_columns(600.0), 2);
+        assert_eq!(BrowseState::grid_columns(400.0), 1);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Persistent application settings stored in `<settings>/shiv/settings.json`.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -152,6 +153,7 @@ pub struct AppSettings {
     pub auto_fix_mods: bool,
     pub close_on_launch: bool,
     pub dismissed_update_tag: Option<String>,
+    pub favorite_mods: BTreeSet<String>,
 }
 
 impl Default for AppSettings {
@@ -167,6 +169,7 @@ impl Default for AppSettings {
             auto_fix_mods: false,
             close_on_launch: false,
             dismissed_update_tag: None,
+            favorite_mods: BTreeSet::new(),
         }
     }
 }
@@ -322,6 +325,7 @@ mod tests {
             auto_fix_mods: true,
             close_on_launch: true,
             dismissed_update_tag: Some("v0.19.0".into()),
+            favorite_mods: BTreeSet::from(["mod-1".into(), "mod-42".into()]),
         };
         save_to(&path, &custom).unwrap();
         assert_eq!(load_from(&path), custom);
