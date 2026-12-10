@@ -5,6 +5,127 @@ use rune_kit::{Kit, StateColors, SwitchLook};
 
 use crate::os_theme::OmarchyTheme;
 
+/// Default UI sans and monospace font stacks (with CJK fallbacks).
+pub(crate) const DEFAULT_SANS_FAMILY: &str =
+    "Inter, DejaVu Sans, Noto Sans CJK SC, Noto Sans CJK JP, Liberation Sans, sans-serif";
+pub(crate) const DEFAULT_MONO_FAMILY: &str = "JetBrains Mono, IBM Plex Mono, DejaVu Sans Mono, Noto Sans Mono CJK SC, Noto Sans Mono CJK JP, monospace";
+
+/// User-selected UI font family (`System` follows Omarchy's active font when available).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FontChoice {
+    #[default]
+    System,
+    Inter,
+    SystemSans,
+    IbmPlexSans,
+    Geist,
+    JetBrainsMono,
+    CommitMono,
+}
+
+impl FontChoice {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::System,
+        Self::Inter,
+        Self::SystemSans,
+        Self::IbmPlexSans,
+        Self::Geist,
+        Self::JetBrainsMono,
+        Self::CommitMono,
+    ];
+
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Inter => "inter",
+            Self::SystemSans => "system-sans",
+            Self::IbmPlexSans => "ibm-plex-sans",
+            Self::Geist => "geist",
+            Self::JetBrainsMono => "jetbrains-mono",
+            Self::CommitMono => "commit-mono",
+        }
+    }
+
+    pub(crate) fn from_id(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "inter" => Self::Inter,
+            "system-sans" | "os" => Self::SystemSans,
+            "ibm-plex-sans" | "plex" => Self::IbmPlexSans,
+            "geist" => Self::Geist,
+            "jetbrains-mono" | "jetbrains" => Self::JetBrainsMono,
+            "commit-mono" | "commit" => Self::CommitMono,
+            _ => Self::System,
+        }
+    }
+
+    pub(crate) const fn fixed_label(self) -> Option<&'static str> {
+        match self {
+            Self::System => None,
+            Self::Inter => Some("Inter"),
+            Self::SystemSans => Some("System UI"),
+            Self::IbmPlexSans => Some("IBM Plex Sans"),
+            Self::Geist => Some("Geist"),
+            Self::JetBrainsMono => Some("JetBrains Mono"),
+            Self::CommitMono => Some("Commit Mono"),
+        }
+    }
+}
+
+fn intern_font_stack(prefix: &str, fallback: &'static str) -> &'static str {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<BTreeMap<String, &'static str>>> = OnceLock::new();
+    let key = format!("{prefix}, {fallback}");
+    let map = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&existing) = guard.get(&key) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(key.clone().into_boxed_str());
+    guard.insert(key, leaked);
+    leaked
+}
+
+/// Resolves `(sans, mono)` font family stacks for `choice` and an optional Omarchy font name.
+pub(crate) fn resolve_font_families(
+    choice: FontChoice,
+    omarchy_font: Option<&str>,
+) -> (&'static str, &'static str) {
+    match choice {
+        FontChoice::System => {
+            if let Some(name) = omarchy_font.map(str::trim).filter(|s| !s.is_empty()) {
+                (
+                    intern_font_stack(name, DEFAULT_SANS_FAMILY),
+                    intern_font_stack(name, DEFAULT_MONO_FAMILY),
+                )
+            } else {
+                (DEFAULT_SANS_FAMILY, DEFAULT_MONO_FAMILY)
+            }
+        }
+        FontChoice::Inter => (DEFAULT_SANS_FAMILY, DEFAULT_MONO_FAMILY),
+        FontChoice::SystemSans => (
+            "system-ui, -apple-system, Segoe UI, Noto Sans, DejaVu Sans, Noto Sans CJK SC, Noto Sans CJK JP, sans-serif",
+            DEFAULT_MONO_FAMILY,
+        ),
+        FontChoice::IbmPlexSans => (
+            "IBM Plex Sans, Inter, DejaVu Sans, Noto Sans CJK SC, Noto Sans CJK JP, sans-serif",
+            DEFAULT_MONO_FAMILY,
+        ),
+        FontChoice::Geist => (
+            "Geist, Inter, DejaVu Sans, Noto Sans CJK SC, Noto Sans CJK JP, sans-serif",
+            DEFAULT_MONO_FAMILY,
+        ),
+        FontChoice::JetBrainsMono => (DEFAULT_MONO_FAMILY, DEFAULT_MONO_FAMILY),
+        FontChoice::CommitMono => (
+            "CommitMono, JetBrains Mono, DejaVu Sans Mono, Noto Sans Mono CJK SC, Noto Sans Mono CJK JP, monospace",
+            "CommitMono, JetBrains Mono, DejaVu Sans Mono, Noto Sans Mono CJK SC, Noto Sans Mono CJK JP, monospace",
+        ),
+    }
+}
+
 /// User-selected window color mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ColorMode {
@@ -50,7 +171,8 @@ impl ColorMode {
     }
 }
 
-/// Curated visual themes supported in both Dark and Light modes, plus `System` (OS / Omarchy).
+/// Curated visual themes supported in both Dark and Light modes, plus `System` (OS / Omarchy)
+/// and bundled `OpenCode` community palettes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ThemeId {
     System,
@@ -60,10 +182,332 @@ pub(crate) enum ThemeId {
     Deadchaps,
     Statlocker,
     CursedJade,
+    Community(u8),
 }
 
+/// Bundled 5-band community theme definition (adapted from `opencode-rune`).
+pub(crate) struct CommunityTheme {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) dark: [u32; 5],
+    pub(crate) light: [u32; 5],
+}
+
+/// Five proportional bands of a theme swatch (`sidebar | stage | surface | primary | accent`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ThemeSwatch {
+    pub(crate) sidebar: Color,
+    pub(crate) stage: Color,
+    pub(crate) surface: Color,
+    pub(crate) primary: Color,
+    pub(crate) accent: Color,
+}
+
+const fn band(sidebar: u32, stage: u32, surface: u32, primary: u32, accent: u32) -> [u32; 5] {
+    [sidebar, stage, surface, primary, accent]
+}
+
+const fn ct(
+    id: &'static str,
+    name: &'static str,
+    dark: [u32; 5],
+    light: [u32; 5],
+) -> CommunityTheme {
+    CommunityTheme {
+        id,
+        name,
+        dark,
+        light,
+    }
+}
+
+pub(crate) const COMMUNITY_THEMES: &[CommunityTheme] = &[
+    ct(
+        "oc-2",
+        "OpenCode",
+        band(0x16_1616, 0x24_2424, 0x2e_2e2e, 0xe4_e5e9, 0x3b_5cf6),
+        band(0xf2_f2f2, 0xff_ffff, 0xee_eeee, 0x03_4cff, 0x17_1717),
+    ),
+    ct(
+        "alabaster",
+        "Alabaster",
+        band(0x0e_1415, 0x1b_2122, 0x26_2d2e, 0x71_ade7, 0xcc_8bc9),
+        band(0xe7_e7e7, 0xf7_f7f7, 0xdf_dfdf, 0x32_5cc0, 0x7a_3e9d),
+    ),
+    ct(
+        "amoled",
+        "AMOLED",
+        band(0x00_0000, 0x0e_0e0e, 0x19_1919, 0xb3_88ff, 0xff_4081),
+        band(0xe0_e0e0, 0xf0_f0f0, 0xd8_d8d8, 0x62_00ff, 0xff_0080),
+    ),
+    ct(
+        "aura",
+        "Aura",
+        band(0x15_141b, 0x22_2129, 0x2e_2d35, 0xa2_77ff, 0xff_6767),
+        band(0xe6_dff2, 0xf5_f0ff, 0xde_d8ea, 0x99_6df5, 0xd9_4f4f),
+    ),
+    ct(
+        "ayu",
+        "Ayu",
+        band(0x0f_1419, 0x1c_2127, 0x27_2d32, 0x3f_b7e3, 0xf2_856f),
+        band(0xee_eae3, 0xfd_faf4, 0xe6_e2da, 0x37_97b7, 0xdb_6b60),
+    ),
+    ct(
+        "carbonfox",
+        "Carbonfox",
+        band(0x39_393a, 0x40_4041, 0x46_4647, 0x33_b1ff, 0xff_8389),
+        band(0xe4_e4e4, 0xf4_f4f4, 0xdc_dcdc, 0x00_72c3, 0xda_1e28),
+    ),
+    ct(
+        "catppuccin",
+        "Catppuccin",
+        band(0x1e_1e2e, 0x2a_2a3b, 0x33_3445, 0xb4_befe, 0xf3_8ba8),
+        band(0xdf_e1e6, 0xef_f1f5, 0xd7_d9de, 0x69_7cf1, 0xd2_0f39),
+    ),
+    ct(
+        "catppuccin-frappe",
+        "Catppuccin Frappé",
+        band(0x30_3446, 0x38_3c4e, 0x3e_4255, 0x8c_aaee, 0xf4_b8e4),
+        band(0xdf_e1e6, 0xef_f1f5, 0xd7_d9de, 0x69_7cf1, 0xd2_0f39),
+    ),
+    ct(
+        "catppuccin-macchiato",
+        "Catppuccin Macchiato",
+        band(0x24_273a, 0x2e_3145, 0x36_3a4e, 0x8a_adf4, 0xf5_bde6),
+        band(0xdf_e1e6, 0xef_f1f5, 0xd7_d9de, 0x69_7cf1, 0xd2_0f39),
+    ),
+    ct(
+        "cobalt2",
+        "Cobalt2",
+        band(0x19_3549, 0x22_3e52, 0x29_455a, 0x26_8af4, 0x2a_ffdf),
+        band(0xea_f0f5, 0xff_ffff, 0xe1_e8ee, 0x00_66cc, 0x1a_9eb0),
+    ),
+    ct(
+        "cursor",
+        "Cursor",
+        band(0x18_1818, 0x25_2525, 0x30_3030, 0x88_c0d0, 0x81_a1c1),
+        band(0xec_ecec, 0xfc_fcfc, 0xe4_e4e4, 0x69_949f, 0x3c_7cab),
+    ),
+    ct(
+        "cyberdream",
+        "Cyberdream",
+        band(0x16_181a, 0x23_2527, 0x2e_3033, 0x5e_a1ff, 0xbd_5eff),
+        band(0xee_eff0, 0xff_ffff, 0xe6_e7e8, 0x00_57d1, 0xa0_18ff),
+    ),
+    ct(
+        "dracula",
+        "Dracula",
+        band(0x1d_1e28, 0x29_2a34, 0x33_343f, 0xbd_93f9, 0xff_79c6),
+        band(0xe8_e8e1, 0xf8_f8f2, 0xe0_e0d9, 0x7c_6bf5, 0xd1_6090),
+    ),
+    ct(
+        "dune",
+        "Dune",
+        band(0x1b_1811, 0x28_251e, 0x33_3029, 0xe6_b450, 0xe8_835c),
+        band(0xe8_dbbc, 0xf6_ebd2, 0xe1_d3b3, 0x82_5600, 0x96_3919),
+    ),
+    ct(
+        "eink",
+        "E-Ink",
+        band(0x17_1716, 0x24_2423, 0x30_302f, 0xa8_a8ad, 0xc2_c2c7),
+        band(0xdc_d9d1, 0xeb_e9e2, 0xd4_d1c9, 0x3b_3b3e, 0x4d_4d52),
+    ),
+    ct(
+        "espresso",
+        "Espresso",
+        band(0x1e_1612, 0x2c_231f, 0x37_2e2a, 0xe0_9052, 0xd9_8ca3),
+        band(0xe4_d4bf, 0xf1_e4d3, 0xdc_ccb7, 0x96_4b18, 0x7a_354e),
+    ),
+    ct(
+        "everforest",
+        "Everforest",
+        band(0x2d_353b, 0x35_3d43, 0x3c_444a, 0xa7_c080, 0xd6_99b6),
+        band(0xef_e6cf, 0xfd_f6e3, 0xe7_dec6, 0x81_9214, 0xd4_5fb0),
+    ),
+    ct(
+        "flexoki",
+        "Flexoki",
+        band(0x10_0f0e, 0x1d_1c1b, 0x28_2726, 0xda_702c, 0x8b_7ec8),
+        band(0xf0_ecdd, 0xff_fcf0, 0xe8_e4d5, 0x20_5ea6, 0xbc_5215),
+    ),
+    ct(
+        "github",
+        "GitHub",
+        band(0x0d_1117, 0x1a_1e25, 0x25_2930, 0x58_a6ff, 0x39_c5cf),
+        band(0xed_eff2, 0xff_ffff, 0xe5_e7ea, 0x09_69da, 0x1b_7c83),
+    ),
+    ct(
+        "gruvbox",
+        "Gruvbox",
+        band(0x2a_2824, 0x34_322e, 0x3d_3b36, 0xfa_bd2f, 0xfb_4934),
+        band(0xee_e1ad, 0xfb_f1c7, 0xe6_d9a4, 0xb5_7614, 0x9d_0006),
+    ),
+    ct(
+        "kanagawa",
+        "Kanagawa",
+        band(0x1f_1f28, 0x2b_2b34, 0x35_353e, 0x7e_9cd8, 0xd2_7e99),
+        band(0xe4_d9cb, 0xf2_e9de, 0xdc_d1c3, 0x2d_4f67, 0xba_6984),
+    ),
+    ct(
+        "lucent-orng",
+        "Lucent Orng",
+        band(0x2a_1a15, 0x37_2621, 0x41_302b, 0xec_5b2b, 0xff_f7f1),
+        band(0xf1_e5de, 0xff_f5f0, 0xe9_ddd6, 0xec_5b2b, 0xc9_4d24),
+    ),
+    ct(
+        "material",
+        "Material",
+        band(0x26_3238, 0x2f_3b41, 0x36_4249, 0x82_aaff, 0x89_ddff),
+        band(0xe6_ebed, 0xf7_fbfd, 0xde_e3e6, 0x61_82b8, 0x1f_9ba4),
+    ),
+    ct(
+        "matrix",
+        "Matrix",
+        band(0x0a_0e0a, 0x17_1b17, 0x21_2621, 0x2e_ff6a, 0xc7_70ff),
+        band(0xdd_e4d9, 0xee_f3ea, 0xd6_dcd0, 0x22_9a3f, 0xb6_5eec),
+    ),
+    ct(
+        "mercury",
+        "Mercury",
+        band(0x17_1721, 0x24_242f, 0x2f_2f3a, 0x8d_a4f5, 0x77_becf),
+        band(0xee_eef4, 0xff_ffff, 0xe6_e6ec, 0x52_66eb, 0x77_8cdb),
+    ),
+    ct(
+        "modus",
+        "Modus",
+        band(0x00_0000, 0x0e_0e0e, 0x19_1919, 0x2f_afff, 0xb6_a0ff),
+        band(0xef_efef, 0xff_ffff, 0xe7_e7e7, 0x00_31a9, 0x53_1ab6),
+    ),
+    ct(
+        "monokai",
+        "Monokai",
+        band(0x27_2822, 0x31_332c, 0x3a_3b35, 0xa6_e22e, 0xf9_2672),
+        band(0xee_e8d9, 0xfd_f8ec, 0xe6_e0d1, 0x5e_8b00, 0xd9_1c5c),
+    ),
+    ct(
+        "nightowl",
+        "Night Owl",
+        band(0x01_1627, 0x0c_2436, 0x18_3042, 0x82_aaff, 0xf7_8c6c),
+        band(0xe0_dfe7, 0xef_eff5, 0xd8_d8df, 0x48_76d6, 0xaa_0982),
+    ),
+    ct(
+        "nord",
+        "Nord",
+        band(0x2e_3440, 0x36_3c48, 0x3d_434f, 0x88_c0d0, 0xd5_7780),
+        band(0xdc_dfe5, 0xec_eff4, 0xd4_d7de, 0x5e_81ac, 0xbf_616a),
+    ),
+    ct(
+        "one-dark",
+        "One Dark",
+        band(0x28_2c34, 0x32_363e, 0x39_3e46, 0x61_afef, 0x56_b6c2),
+        band(0xe9_eaed, 0xf9_fafd, 0xe1_e2e5, 0x40_78f2, 0x01_84bc),
+    ),
+    ct(
+        "onedarkpro",
+        "One Dark Pro",
+        band(0x1e_222a, 0x29_2d36, 0x33_3740, 0x61_afef, 0xe0_6c75),
+        band(0xe4_e6eb, 0xf4_f6fa, 0xdc_dee3, 0x4d_85f9, 0xd8_5462),
+    ),
+    ct(
+        "orng",
+        "Orng",
+        band(0x0a_0a0a, 0x17_1717, 0x21_2121, 0xec_5b2b, 0xff_f7f1),
+        band(0xef_efef, 0xff_ffff, 0xe7_e7e7, 0xec_5b2b, 0xc9_4d24),
+    ),
+    ct(
+        "osaka-jade",
+        "Osaka Jade",
+        band(0x11_1c18, 0x1e_2925, 0x28_3430, 0x2d_d5b7, 0x54_9e6a),
+        band(0xe7_e5c8, 0xf6_f5dd, 0xdf_debf, 0x23_9881, 0x3d_7a52),
+    ),
+    ct(
+        "oxocarbon",
+        "Oxocarbon",
+        band(0x16_1617, 0x23_2324, 0x2f_2f30, 0x33_b1ff, 0xbe_95ff),
+        band(0xef_efef, 0xff_ffff, 0xe7_e7e7, 0x0f_62fe, 0x67_3ab7),
+    ),
+    ct(
+        "palenight",
+        "Palenight",
+        band(0x29_2d3e, 0x32_3648, 0x3a_3e50, 0x82_aaff, 0x89_ddff),
+        band(0xe8_eaf1, 0xf8_faff, 0xe0_e2e9, 0x49_76eb, 0x13_9aad),
+    ),
+    ct(
+        "poimandres",
+        "Poimandres",
+        band(0x1b_1e28, 0x27_2a35, 0x31_343f, 0x5d_e4c7, 0xad_d7ff),
+        band(0xd7_e0ed, 0xe8_f0fa, 0xcf_d9e5, 0x1a_6fb5, 0xa8_3b72),
+    ),
+    ct(
+        "rosepine",
+        "Rosé Pine",
+        band(0x19_1724, 0x26_2432, 0x31_2f3d, 0xeb_bcba, 0x9c_cfd8),
+        band(0xeb_e4db, 0xfa_f4ed, 0xe3_dcd3, 0xb4_637a, 0x28_6983),
+    ),
+    ct(
+        "sakura",
+        "Sakura",
+        band(0x24_141f, 0x32_212c, 0x3d_2b37, 0xf2_6cb2, 0xd5_8cff),
+        band(0xf0_d7e1, 0xfd_e8f0, 0xe9_cfd9, 0xc2_2575, 0x8f_2d8c),
+    ),
+    ct(
+        "shadesofpurple",
+        "Shades of Purple",
+        band(0x1a_102b, 0x27_1e3a, 0x33_2946, 0xc7_92ff, 0xff_7ac6),
+        band(0xe9_daf2, 0xf7_ebff, 0xe1_d2eb, 0x7a_5af8, 0xdc_4ab5),
+    ),
+    ct(
+        "solarized",
+        "Solarized",
+        band(0x00_2b36, 0x0d_3641, 0x17_3f4b, 0x71_77ca, 0xdd_418a),
+        band(0xef_e6cf, 0xfd_f6e3, 0xe7_dec6, 0x26_8bd2, 0xd3_3682),
+    ),
+    ct(
+        "synthwave84",
+        "Synthwave '84",
+        band(0x26_2335, 0x31_2e40, 0x3a_374a, 0x36_f9f6, 0xb0_84eb),
+        band(0xea_e9f0, 0xfa_f9ff, 0xe2_e1e9, 0x20_99ac, 0x9c_27b0),
+    ),
+    ct(
+        "tokyonight",
+        "Tokyo Night",
+        band(0x1a_1b26, 0x26_2733, 0x31_323e, 0x7a_a2f7, 0xff_9e64),
+        band(0xd1_d2d8, 0xe1_e2e7, 0xc9_cbd1, 0x2b_7ae6, 0xb1_5c00),
+    ),
+    ct(
+        "vercel",
+        "Vercel",
+        band(0x00_0000, 0x0e_0e0e, 0x19_1919, 0x00_70f3, 0x8e_4ec6),
+        band(0xef_efef, 0xff_ffff, 0xe7_e7e7, 0x00_70f3, 0x8e_4ec6),
+    ),
+    ct(
+        "vesper",
+        "Vesper",
+        band(0x10_1010, 0x1d_1d1d, 0x28_2828, 0xff_c799, 0xff_8080),
+        band(0xe4_e4e4, 0xf4_f4f4, 0xdc_dcdc, 0x9c_5319, 0xb3_2424),
+    ),
+    ct(
+        "vscode",
+        "VS Code",
+        band(0x1f_1f1f, 0x2b_2b2b, 0x35_3535, 0x04_7ad6, 0xc5_86c0),
+        band(0xef_efef, 0xff_ffff, 0xe7_e7e7, 0x00_5fb8, 0xaf_00db),
+    ),
+    ct(
+        "witchhazel",
+        "Witch Hazel",
+        band(0x28_2236, 0x33_2d41, 0x3c_364b, 0xce_b1ff, 0xff_b8d1),
+        band(0xe3_d5ef, 0xf1_e6fb, 0xdb_cde7, 0x73_2bc4, 0xad_1f73),
+    ),
+    ct(
+        "zenburn",
+        "Zenburn",
+        band(0x3d_3d3a, 0x44_4441, 0x4a_4a47, 0xcc_9393, 0x7f_9f7f),
+        band(0xef_efdc, 0xff_ffef, 0xe7_e7d3, 0x9c_4f4f, 0x47_6b47),
+    ),
+];
+
 impl ThemeId {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const CURATED: [Self; 6] = [
         Self::System,
         Self::BrassNoir,
         Self::CompLock,
@@ -72,7 +516,20 @@ impl ThemeId {
         Self::CursedJade,
     ];
 
-    pub(crate) const fn id(self) -> &'static str {
+    pub(crate) fn all_themes() -> impl Iterator<Item = Self> {
+        let community =
+            (0..COMMUNITY_THEMES.len()).filter_map(|i| u8::try_from(i).ok().map(Self::Community));
+        Self::CURATED.into_iter().chain(community)
+    }
+
+    pub(crate) fn community(self) -> Option<&'static CommunityTheme> {
+        match self {
+            Self::Community(idx) => COMMUNITY_THEMES.get(usize::from(idx)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::System => "system",
             Self::BrassNoir => "brass-noir",
@@ -80,17 +537,26 @@ impl ThemeId {
             Self::Deadchaps => "deadchaps",
             Self::Statlocker => "statlocker",
             Self::CursedJade => "cursed-jade",
+            Self::Community(idx) => COMMUNITY_THEMES
+                .get(usize::from(idx))
+                .map_or("brass-noir", |t| t.id),
         }
     }
 
     pub(crate) fn from_id(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
+        let norm = s.trim().to_ascii_lowercase();
+        match norm.as_str() {
             "system" | "os" | "omarchy" => Self::System,
             "complock" | "manual" => Self::CompLock,
             "deadchaps" => Self::Deadchaps,
             "statlocker" => Self::Statlocker,
             "cursed-jade" | "jade" => Self::CursedJade,
-            _ => Self::BrassNoir,
+            "brass-noir" | "brass" => Self::BrassNoir,
+            other => COMMUNITY_THEMES
+                .iter()
+                .position(|t| t.id == other)
+                .and_then(|i| u8::try_from(i).ok())
+                .map_or(Self::BrassNoir, Self::Community),
         }
     }
 }
@@ -264,6 +730,41 @@ pub(crate) fn resolve_palette(
     palette(theme, mode.is_dark(sys.system_dark))
 }
 
+const fn hex_rgb(hex: u32) -> Color {
+    rgb(
+        ((hex >> 16) & 0xFF) as u8,
+        ((hex >> 8) & 0xFF) as u8,
+        (hex & 0xFF) as u8,
+    )
+}
+
+/// Resolves the 5-band proportional swatch for `theme` in the active color mode.
+pub(crate) fn theme_swatch(
+    theme: ThemeId,
+    mode: ColorMode,
+    sys: &SystemThemeCtx<'_>,
+) -> ThemeSwatch {
+    let dark = mode.is_dark(sys.system_dark);
+    if let Some(c) = theme.community() {
+        let b = if dark { c.dark } else { c.light };
+        return ThemeSwatch {
+            sidebar: hex_rgb(b[0]),
+            stage: hex_rgb(b[1]),
+            surface: hex_rgb(b[2]),
+            primary: hex_rgb(b[3]),
+            accent: hex_rgb(b[4]),
+        };
+    }
+    let p = resolve_palette(theme, mode, sys);
+    ThemeSwatch {
+        sidebar: p.sidebar,
+        stage: p.bg,
+        surface: p.surface,
+        primary: p.accent,
+        accent: p.ok,
+    }
+}
+
 /// Resolves the static [`Palette`] for `theme` and `dark`.
 pub(crate) fn palette(theme: ThemeId, dark: bool) -> Palette {
     match theme {
@@ -273,6 +774,77 @@ pub(crate) fn palette(theme: ThemeId, dark: bool) -> Palette {
         ThemeId::Deadchaps => deadchaps_palette(dark),
         ThemeId::Statlocker => statlocker_palette(dark),
         ThemeId::CursedJade => cursed_jade_palette(dark),
+        ThemeId::Community(idx) => COMMUNITY_THEMES
+            .get(usize::from(idx))
+            .map_or_else(|| brass_noir_palette(dark), |c| community_palette(c, dark)),
+    }
+}
+
+fn community_palette(c: &CommunityTheme, dark: bool) -> Palette {
+    let b = if dark { c.dark } else { c.light };
+    let sidebar = hex_rgb(b[0]);
+    let bg = hex_rgb(b[1]);
+    let surface = hex_rgb(b[2]);
+    let accent = hex_rgb(b[3]);
+    let highlight = hex_rgb(b[4]);
+
+    let base_ink = if dark {
+        rgb(0xF3, 0xF5, 0xF8)
+    } else {
+        rgb(0x14, 0x16, 0x1A)
+    };
+    let text = mix_color(base_ink, accent, 0.04);
+    let text_muted = mix_color(text, bg, 0.36);
+    let text_subtle = mix_color(text, bg, 0.56);
+    let surface_raised = mix_color(surface, text, if dark { 0.07 } else { 0.04 });
+    let sunken = mix_color(bg, sidebar, 0.55);
+    let pill = mix_color(surface, accent, 0.09);
+    let pill_hover = mix_color(surface, accent, 0.16);
+    let border = mix_color(surface, text, if dark { 0.16 } else { 0.15 });
+    let border_strong = mix_color(surface, text, if dark { 0.28 } else { 0.26 });
+
+    let ok = if dark {
+        rgb(0x4A, 0xDE, 0x80)
+    } else {
+        rgb(0x16, 0x80, 0x3C)
+    };
+    let warn = if dark {
+        rgb(0xF5, 0x9E, 0x0B)
+    } else {
+        rgb(0xB4, 0x53, 0x09)
+    };
+    let danger = if dark {
+        rgb(0xEF, 0x44, 0x44)
+    } else {
+        rgb(0xC8, 0x28, 0x29)
+    };
+
+    Palette {
+        is_dark: dark,
+        bg,
+        sidebar,
+        surface,
+        surface_raised,
+        sunken,
+        pill,
+        pill_hover,
+        border,
+        border_strong,
+        text,
+        text_muted,
+        text_subtle,
+        accent,
+        accent_soft: accent.alpha(if dark { 0.15 } else { 0.12 }),
+        accent_fg: contrast_fg(accent),
+        ok,
+        ok_soft: ok.alpha(if dark { 0.14 } else { 0.11 }),
+        warn,
+        warn_soft: warn.alpha(if dark { 0.14 } else { 0.11 }),
+        danger,
+        danger_soft: danger.alpha(if dark { 0.16 } else { 0.12 }),
+        logo_blade: text,
+        logo_bevel: mix_color(text_muted, highlight, 0.2),
+        logo_handle: accent,
     }
 }
 

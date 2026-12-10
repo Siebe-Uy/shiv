@@ -990,5 +990,9 @@
   "settings.rpc.status.idle": "Готово — включится автоматически при запуске Deadlock",
   "settings.rpc.status.waiting_log": "Ожидание console.log — запустите из Shiv или добавьте -condebug в Steam",
   "settings.rpc.status.connecting": "Ожидание Discord — {{summary}}",
-  "settings.rpc.status.connected": "Подключено — {{summary}}"
+  "settings.rpc.status.connected": "Подключено — {{summary}}",
+  "theme.community.desc": "Палитра сообщества из OpenCode для тёмной и светлой темы.",
+  "theme.search_placeholder": "Поиск тем (например, Catppuccin, Nord, Dracula, Tokyo Night)...",
+  "section.font": "Шрифт",
+  "font.system": "Система / Omarchy"
 }

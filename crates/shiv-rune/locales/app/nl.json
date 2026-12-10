@@ -894,5 +894,9 @@
   "settings.rpc.status.idle": "Klaar — wordt automatisch actief zodra Deadlock draait",
   "settings.rpc.status.waiting_log": "Wachten op console.log — start via Shiv of voeg -condebug toe in Steam",
   "settings.rpc.status.connecting": "Wachten op Discord — {{summary}}",
-  "settings.rpc.status.connected": "Verbonden — {{summary}}"
+  "settings.rpc.status.connected": "Verbonden — {{summary}}",
+  "theme.community.desc": "Community-kleurenpalet uit OpenCode voor donkere en lichte modus.",
+  "theme.search_placeholder": "Zoek thema's (bijv. Catppuccin, Nord, Dracula, Tokyo Night)...",
+  "section.font": "Lettertype",
+  "font.system": "Systeem / Omarchy"
 }

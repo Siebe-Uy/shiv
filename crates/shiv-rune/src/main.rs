@@ -91,7 +91,10 @@ use crate::probe::{ActiveProbe, FrameProbeMode, FrameRecorder, ScrollProbe, Sear
 use crate::profiles::ProfilesState;
 use crate::repair::RepairState;
 use crate::settings::{HiddenSection, SettingsUiState};
-use crate::theme::{CachedTheme, ColorMode, ThemeId};
+use crate::theme::{
+    CachedTheme, ColorMode, DEFAULT_MONO_FAMILY, DEFAULT_SANS_FAMILY, FontChoice, ThemeId,
+    resolve_font_families,
+};
 use crate::updater::UpdaterState;
 
 const DEFAULT_API_URL: &str = "https://api.deadlockmods.app/api";
@@ -672,6 +675,35 @@ impl State {
                 self.prefs_saver.schedule_save(self.prefs);
             }
         }
+    }
+
+    fn apply_fonts(&self, tx: &mut Tx) {
+        let omarchy_font = self.omarchy_theme.as_ref().and_then(|o| o.font.as_deref());
+        let (sans, mono) = resolve_font_families(self.prefs.font, omarchy_font);
+        tx.set_font_families(sans, mono);
+    }
+
+    fn set_font(&mut self, font: FontChoice, tx: &mut Tx) {
+        if self.prefs.font != font {
+            self.prefs.font = font;
+            self.apply_fonts(tx);
+            if !self.is_sample {
+                self.prefs_saver.schedule_save(self.prefs);
+            }
+        }
+    }
+
+    fn toggle_font_dropdown(&mut self) {
+        let next = !self.settings_ui.font_dropdown_open;
+        self.settings_ui.font_dropdown_open = next;
+        if next {
+            self.settings_ui.lang_dropdown_open = false;
+            self.settings_ui.startup_dropdown_open = false;
+        }
+    }
+
+    fn close_font_dropdown(&mut self) {
+        self.settings_ui.font_dropdown_open = false;
     }
 
     fn set_theme(&mut self, theme: ThemeId) {
@@ -1384,6 +1416,7 @@ impl State {
         };
         self.app_settings = boot.app_settings;
         self.omarchy_theme = boot.omarchy_theme;
+        self.apply_fonts(tx);
         self.browse.gamebanana_enabled = boot.gb_enabled;
         self.browse.set_source(boot.src_filter);
         self.browse.set_show_nsfw(nsfw);
@@ -1398,7 +1431,9 @@ impl State {
     fn refresh_omarchy_theme(&mut self) {
         if self.is_sample
             || self.omarchy_refreshing
-            || (self.prefs.theme != ThemeId::System && self.screen != Screen::Settings)
+            || (self.prefs.theme != ThemeId::System
+                && self.prefs.font != FontChoice::System
+                && self.screen != Screen::Settings)
         {
             return;
         }
@@ -1410,12 +1445,15 @@ impl State {
             "shiv-rune-omarchy",
             os_theme::load_omarchy_theme,
             move |res| {
-                handle.update(move |s, _| {
+                handle.update(move |s, tx| {
                     s.omarchy_refreshing = false;
                     if let Ok(next) = res
                         && s.omarchy_theme != next
                     {
                         s.omarchy_theme = next;
+                        if s.prefs.font == FontChoice::System {
+                            s.apply_fonts(tx);
+                        }
                     }
                 });
             },
@@ -2262,10 +2300,7 @@ fn main() {
 
     let spec = AppSpec {
         scenes: scenes::scene_table(),
-        families: (
-            "Inter, DejaVu Sans, Noto Sans CJK SC, Noto Sans CJK JP, Liberation Sans, sans-serif",
-            "JetBrains Mono, IBM Plex Mono, DejaVu Sans Mono, Noto Sans Mono CJK SC, Noto Sans Mono CJK JP, monospace",
-        ),
+        families: (DEFAULT_SANS_FAMILY, DEFAULT_MONO_FAMILY),
         setup: Some(setup_state),
         poll: Some(poll_state),
         ..AppSpec::new(

@@ -894,5 +894,9 @@
   "settings.rpc.status.idle": "Ready — activates automatically while Deadlock runs",
   "settings.rpc.status.waiting_log": "Waiting for console.log — launch from Shiv or add -condebug in Steam",
   "settings.rpc.status.connecting": "Waiting for Discord — {{summary}}",
-  "settings.rpc.status.connected": "Connected — {{summary}}"
+  "settings.rpc.status.connected": "Connected — {{summary}}",
+  "theme.community.desc": "Community color palette adapted from OpenCode for Dark and Light mode.",
+  "theme.search_placeholder": "Search themes (e.g. Catppuccin, Nord, Dracula, Tokyo Night)...",
+  "section.font": "Font",
+  "font.system": "System / Omarchy"
 }

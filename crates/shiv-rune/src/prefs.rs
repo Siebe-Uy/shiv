@@ -9,7 +9,7 @@ use shiv_app::runtime::SerialWriter;
 use shiv_core::settings::{self, AppSettings};
 
 use crate::i18n::LangPref;
-use crate::theme::{ColorMode, ThemeId};
+use crate::theme::{ColorMode, FontChoice, ThemeId};
 
 const MAX_PREFS_BYTES: u64 = 4096;
 const PREFS_FILE: &str = "rune-ui.prefs";
@@ -27,6 +27,7 @@ fn parse_bool(raw: &str) -> bool {
 pub(crate) struct UiPrefs {
     pub(crate) theme: ThemeId,
     pub(crate) mode: ColorMode,
+    pub(crate) font: FontChoice,
     pub(crate) lang: LangPref,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) browse_list_view: bool,
@@ -35,9 +36,10 @@ pub(crate) struct UiPrefs {
 impl UiPrefs {
     pub(crate) fn encode(self) -> String {
         format!(
-            "theme={}\nmode={}\nlang={}\nsidebar_collapsed={}\nbrowse_list_view={}\n",
+            "theme={}\nmode={}\nfont={}\nlang={}\nsidebar_collapsed={}\nbrowse_list_view={}\n",
             self.theme.id(),
             self.mode.id(),
+            self.font.id(),
             self.lang.encode_id(),
             u8::from(self.sidebar_collapsed),
             u8::from(self.browse_list_view),
@@ -53,6 +55,7 @@ impl UiPrefs {
             match k.trim() {
                 "theme" => out.theme = ThemeId::from_id(v),
                 "mode" => out.mode = ColorMode::from_id(v),
+                "font" => out.font = FontChoice::from_id(v),
                 "lang" => out.lang = LangPref::decode_id(v),
                 "sidebar_collapsed" => out.sidebar_collapsed = parse_bool(v),
                 "browse_list_view" => out.browse_list_view = parse_bool(v),
