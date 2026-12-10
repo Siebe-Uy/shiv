@@ -2047,31 +2047,19 @@ pub(crate) fn conflict_hooks() -> conflict::Hooks<State> {
 fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
     let paths = locate_game().map_err(|e| e.to_string())?;
     let detected = Some(paths.root.clone());
-    let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
-    let mut saved = reg.sources().to_vec();
+    let reg = Registry::load(&paths).map_err(|e| e.to_string())?;
+    let saved = reg.sources().to_vec();
     let client = NativeSourceClient::new();
     let mut loaded = Vec::new();
     let mut raw_listings = Vec::new();
     let mut counts = BTreeMap::new();
-    for src in &mut saved {
+    for src in &saved {
         if !src.enabled {
             continue;
         }
         let Ok(desc) = client.fetch_descriptor(&src.descriptor_url) else {
             continue;
         };
-        if desc.source_id == src.source_id {
-            let _ = reg.sync_descriptor(
-                &src.origin,
-                &src.source_id,
-                &desc.name,
-                &desc.api_origins,
-                &desc.download_origins,
-            );
-            src.name.clone_from(&desc.name);
-            src.api_origins.clone_from(&desc.api_origins);
-            src.download_origins.clone_from(&desc.download_origins);
-        }
         let Ok(listings) = client.fetch_catalog(&desc) else {
             continue;
         };
