@@ -147,11 +147,11 @@
     }
    ],
    "updated": {
-    "date": "2026-11-26",
-    "text": "26 Nov",
-    "long": "26 Nov 2026",
+    "date": "2026-12-10",
+    "text": "10 Dec",
+    "long": "10 Dec 2026",
     "new": true,
-    "href": "/docs/changelog/#cl-2026-11-26-hud"
+    "href": "/docs/changelog/#cl-2026-12-10-hud"
    }
   },
   {
@@ -285,11 +285,11 @@
    "after": "/docs/img/pack/lowdetailmap-after.webp?v=722d8eb139",
    "alt": "Broadway street stock, then with Low detail map: plain road without painted markings, dark billboards and simpler materials",
    "updated": {
-    "date": "2026-11-11",
-    "text": "11 Nov",
-    "long": "11 Nov 2026",
-    "new": false,
-    "href": "/docs/changelog/#cl-2026-11-11-lowdetailmap"
+    "date": "2026-12-10",
+    "text": "10 Dec",
+    "long": "10 Dec 2026",
+    "new": true,
+    "href": "/docs/changelog/#cl-2026-12-10-lowdetailmap"
    }
   },
   {
@@ -384,7 +384,7 @@
     "date": "2026-11-26",
     "text": "26 Nov",
     "long": "26 Nov 2026",
-    "new": true,
+    "new": false,
     "href": "/docs/changelog/#cl-2026-11-26-hpbars"
    }
   },
@@ -417,10 +417,10 @@
    "parts": [
     {
      "name": "pak01_dir.vpk",
-     "size": 5898600,
-     "crc": 1051024715,
-     "csize": 852212,
-     "url": "/dl/pack/hud.ce44e80c3b.z"
+     "size": 5910212,
+     "crc": 3323837160,
+     "csize": 854956,
+     "url": "/dl/pack/hud.8dd6e9da89.z"
     }
    ]
   },
@@ -430,10 +430,10 @@
    "parts": [
     {
      "name": "pak01_dir.vpk",
-     "size": 5899996,
-     "crc": 2344398369,
-     "csize": 852522,
-     "url": "/dl/pack/hud_nodamage.053c47d600.z"
+     "size": 5911608,
+     "crc": 2752477721,
+     "csize": 855288,
+     "url": "/dl/pack/hud_nodamage.23087529a5.z"
     }
    ]
   },
@@ -443,10 +443,10 @@
    "parts": [
     {
      "name": "pak01_dir.vpk",
-     "size": 5898914,
-     "crc": 2364015967,
-     "csize": 852342,
-     "url": "/dl/pack/hud_vanilla.890520082b.z"
+     "size": 5910526,
+     "crc": 621933317,
+     "csize": 855094,
+     "url": "/dl/pack/hud_vanilla.b2314d8541.z"
     }
    ]
   },
@@ -495,10 +495,10 @@
    "parts": [
     {
      "name": "pak06_dir.vpk",
-     "size": 35171928,
-     "crc": 2683326327,
-     "csize": 13443887,
-     "url": "/dl/pack/lowdetailmap.d783db56c1.z"
+     "size": 35179463,
+     "crc": 2283657608,
+     "csize": 13446660,
+     "url": "/dl/pack/lowdetailmap.11b8b58d73.z"
     }
    ]
   },
