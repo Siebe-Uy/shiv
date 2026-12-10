@@ -15,7 +15,7 @@ use crate::runtime::spawn_worker;
 
 const FAILURE_BACKOFF: Duration = Duration::from_secs(30);
 
-/// Fetches an artifact text file (`deadlockconfig.com/`, `meta.json`, or `pack-data.json`) by URL.
+/// Fetches an artifact text file (`meta.json`, `pack-data.json`, or `enhanced.json`) by URL.
 pub type PackFetch = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 /// Shared CompLock pack and release state read by UI controllers.
@@ -111,8 +111,8 @@ impl PackStore {
         self.busy.load(Ordering::Acquire)
     }
 
-    /// Whether the most recent live check could not reach `deadlockconfig.com`
-    /// or the fallback release artifact.
+    /// Whether the most recent live check could not reach the CompLock mirror
+    /// or its GitHub Releases fallback.
     #[must_use]
     pub fn is_offline(&self) -> bool {
         self.last_offline.load(Ordering::Acquire)
@@ -222,26 +222,35 @@ pub fn pack_needs_update(pack: &complock::PackLoad, latest_release: Option<&str>
     pack.needs_update(|min| latest_release.is_some_and(|tag| shiv_api::tag_is_at_least(tag, min)))
 }
 
-/// Fetches CompLock's live site page or fallback release artifact with origin
-/// pinning and explicit byte caps (called only inside [`PackStore::refresh`]
-/// worker threads).
+/// Fetches CompLock mirror or GitHub Releases metadata with origin pinning and
+/// explicit byte caps (called only inside [`PackStore::refresh`] worker threads).
 #[cfg(not(any(test, feature = "test-support")))]
 fn fetch_artifact(url: &str, user_agent: &str) -> Result<String, String> {
-    if url == complock::SITE_URL {
-        let cap = u64::try_from(complock::MAX_SITE_HTML_BYTES).unwrap_or(u64::MAX);
-        return shiv_api::complock_page_text(url, user_agent, cap).map_err(|e| e.to_string());
+    if url == complock::MIRROR_META_URL {
+        let cap = u64::try_from(complock::MAX_META_BYTES).unwrap_or(u64::MAX);
+        return shiv_api::complock_mirror_text(url, user_agent, cap).map_err(|e| e.to_string());
+    }
+    if url == complock::MIRROR_PACK_URL {
+        let cap = u64::try_from(complock::MAX_PACK_BYTES).unwrap_or(u64::MAX);
+        return shiv_api::complock_mirror_text(url, user_agent, cap).map_err(|e| e.to_string());
     }
     if url == complock::ENHANCED_HUD_URL {
         let cap = u64::try_from(complock::MAX_ENHANCED_BYTES).unwrap_or(u64::MAX);
         return shiv_api::complock_mirror_text(url, user_agent, cap).map_err(|e| e.to_string());
     }
-    let limit = if url == complock::ARTIFACT_META_URL {
-        complock::MAX_META_BYTES
-    } else {
-        complock::MAX_PACK_BYTES
-    };
-    let cap = u64::try_from(limit).unwrap_or(u64::MAX);
-    shiv_api::release_asset_text(url, user_agent, cap).map_err(|e| e.to_string())
+    if url == complock::ARTIFACT_META_URL {
+        let cap = u64::try_from(complock::MAX_META_BYTES).unwrap_or(u64::MAX);
+        return shiv_api::release_asset_text(url, user_agent, cap).map_err(|e| e.to_string());
+    }
+    if url == complock::ARTIFACT_PACK_URL {
+        let cap = u64::try_from(complock::MAX_PACK_BYTES).unwrap_or(u64::MAX);
+        return shiv_api::release_asset_text(url, user_agent, cap).map_err(|e| e.to_string());
+    }
+    if url == complock::ARTIFACT_ENHANCED_HUD_URL {
+        let cap = u64::try_from(complock::MAX_ENHANCED_BYTES).unwrap_or(u64::MAX);
+        return shiv_api::release_asset_text(url, user_agent, cap).map_err(|e| e.to_string());
+    }
+    Err(format!("refused unexpected CompLock artifact URL: {url}"))
 }
 
 #[cfg(test)]
@@ -254,7 +263,7 @@ mod tests {
     fn live_meta_and_pack() -> (String, String) {
         let pack_json = r#"{"game":"6860","gameinfo":"GameInfo { ConVars { fps_max \"1\" } }","files":{"soundcap":{"parts":[{"name":"pak10_dir.vpk","size":100,"crc":123456789,"csize":50,"url":["/dl/pack/soundcap-new.z"]}]}},"base":[],"option":[{"id":"soundcap","group":"perf","title":"Sound cap","pak":"soundcap","updated":{"date":"2026-12-01"}}]}"#.to_owned();
         let meta_json = format!(
-            r#"{{"schema":{},"model":{},"requires_shiv":null,"game":"6860","fetched":"2026-12-01","source":"https://deadlockconfig.com/","source_sha256":"96a3daca089a305fc2fd57be42acd89e7e18937971783fa1113d310c47f3f9e4"}}"#,
+            r#"{{"schema":{},"model":{},"requires_shiv":null,"game":"6860","fetched":"2026-12-01","source":"https://deadlockconfig.com/","source_sha256":"96a3daca089a305fc2fd57be42acd89e7e18937971783fa1113d310c47f3f9e4","release_tag":"packs-b6860-2ed68946"}}"#,
             complock::ARTIFACT_SCHEMA,
             complock::MODEL_LEVEL,
         );
@@ -262,22 +271,25 @@ mod tests {
     }
 
     #[test]
-    fn live_refresh_updates_pack_directly_from_site_and_notifies_callback() {
-        let (_, pack_json) = live_meta_and_pack();
-        let html = format!(
-            "<html><body><script id=\"pack-data\" type=\"application/json\">{pack_json}</script></body></html>"
-        );
+    fn live_refresh_updates_pack_from_mirror_worker_and_notifies_callback() {
+        let (meta_json, pack_json) = live_meta_and_pack();
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_in = calls.clone();
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(PackStore::new(
             Arc::new(move |url| {
                 calls_in.fetch_add(1, Ordering::SeqCst);
-                if url == complock::ENHANCED_HUD_URL {
-                    return Err("no enhanced".into());
+                if url == complock::MIRROR_META_URL {
+                    Ok(meta_json.clone())
+                } else if url == complock::MIRROR_PACK_URL {
+                    Ok(pack_json.clone())
+                } else if url == complock::ENHANCED_HUD_URL
+                    || url == complock::ARTIFACT_ENHANCED_HUD_URL
+                {
+                    Err("no enhanced".into())
+                } else {
+                    Err(format!("unexpected {url}"))
                 }
-                assert_eq!(url, complock::SITE_URL);
-                Ok(html.clone())
             }),
             Some(temp.path().to_path_buf()),
         ));
@@ -289,18 +301,19 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!store.is_busy());
         assert!(!store.is_offline());
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert_eq!(store.current().origin(), complock::PackOrigin::Live);
+        assert_eq!(store.current().release_tag(), Some("packs-b6860-2ed68946"));
     }
 
     #[test]
-    fn live_refresh_falls_back_to_artifact_when_site_fails() {
+    fn live_refresh_falls_back_to_github_release_when_mirror_worker_fails() {
         let (meta_json, pack_json) = live_meta_and_pack();
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(PackStore::new(
             Arc::new(move |url| {
-                if url == complock::SITE_URL {
-                    Err("site down".into())
+                if url == complock::MIRROR_META_URL {
+                    Err("worker down".into())
                 } else if url == complock::ARTIFACT_META_URL {
                     Ok(meta_json.clone())
                 } else if url == complock::ARTIFACT_PACK_URL {
@@ -371,14 +384,16 @@ mod tests {
         let store = Arc::new(PackStore::new(
             Arc::new(move |url| {
                 calls_in.fetch_add(1, Ordering::SeqCst);
-                if url == complock::SITE_URL {
+                if url == complock::MIRROR_META_URL {
                     let _ = entered_tx.send(());
                     let _ = release_rx.lock().unwrap().recv();
-                    Err("site down".into())
+                    Err("worker down".into())
                 } else if url == complock::ARTIFACT_META_URL {
                     Ok(meta_json.clone())
-                } else {
+                } else if url == complock::ARTIFACT_PACK_URL {
                     Ok(pack_json.clone())
+                } else {
+                    Err("no enhanced".into())
                 }
             }),
             None,
@@ -402,7 +417,7 @@ mod tests {
         done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!store.is_busy());
         assert!(!second_called.load(Ordering::SeqCst));
-        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
     }
 
     #[test]
@@ -415,8 +430,8 @@ mod tests {
         );
         let load = complock::load_pack(
             |url| {
-                if url == complock::SITE_URL {
-                    Err("site down".into())
+                if url == complock::MIRROR_META_URL {
+                    Err("worker down".into())
                 } else if url == complock::ARTIFACT_META_URL {
                     Ok(meta.clone())
                 } else {

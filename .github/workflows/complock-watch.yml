@@ -1,14 +1,12 @@
 name: CompLock watch
 
-# Daily: fetch deadlockconfig.com's pack-data and validate it with Shiv's typed
-# model (`complock_watch`: parse, every named pak present, every part
-# downloaded/unpacked/CRC-checked). Valid compatible updates refresh the
-# rolling `complock-data` prerelease (`pack-data.json`, `meta.json`,
-# `SHA256SUMS`) and commit `crates/shiv-core/assets/` when `model <= HEAD MODEL_LEVEL`.
-# Updates that introduce or drop keys/options bump `model` in `meta.json` and
-# publish to `complock-data` without touching `assets/` or bumping the Shiv app
-# version. An issue opens when `model` awaits a supporting Shiv release or when
-# hard validation fails.
+# Daily: fetch the latest verified CompLock release from `baxter-society/complock`
+# and validate it with Shiv's typed model (`complock_watch`: parse, every named
+# pak present, every part unpacked/CRC-checked, gameinfo sections mapped).
+# Compatible updates open or refresh a PR updating the embedded fallback seed in
+# `crates/shiv-core/assets/` without bumping the Shiv app version or pushing
+# directly to `main`. Incompatible model changes or hard validation failures
+# open or update a `complock-watch` issue.
 on:
   schedule:
     - cron: "17 6 * * *"
@@ -27,6 +25,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
   issues: write
 
 concurrency:
@@ -35,6 +34,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  MIRROR_REPO: baxter-society/complock
+  ASSETS_BRANCH: chore/complock-assets
   ISSUE_TITLE: "complock watch: the upstream update does not apply"
   ISSUE_LABEL: complock-watch
 
@@ -43,28 +44,39 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
+      - name: Mint GitHub App token (optional)
+        id: app-token
+        if: vars.RELEASE_PLZ_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_PLZ_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Fetch the site's pack-data and its parts
+          persist-credentials: true
+          token: ${{ steps.app-token.outputs.token || github.token }}
+      - name: Fetch latest CompLock mirror release
         env:
+          GH_TOKEN: ${{ github.token }}
           SIMULATE: ${{ inputs.simulate || 'none' }}
         run: |
-          mkdir -p "$RUNNER_TEMP/complock/parts"
+          set -euo pipefail
+          t="$RUNNER_TEMP/complock"
+          mkdir -p "$t/release" "$t/parts"
+          gh release download --repo "$MIRROR_REPO" \
+            -p pack-data.json -p meta.json -p '*.z' \
+            -D "$t/release"
+          mv "$t/release"/*.z "$t/parts/"
           python3 - << 'PY'
-          import json, os, pathlib, re, urllib.error, urllib.request
+          import json, os, pathlib
 
           out = pathlib.Path(os.environ["RUNNER_TEMP"], "complock")
-          agent = {"User-Agent": "shiv-complock-watch"}
-          html = urllib.request.urlopen(
-              urllib.request.Request("https://deadlockconfig.com/", headers=agent), timeout=30
-          ).read().decode()
-          m = re.search(r'<script[^>]*id="pack-data"[^>]*>(.*?)</script>', html, re.S)
-          assert m, "the site carries no pack-data script"
-          raw_pack = m.group(1)
+          raw_pack = (out / "release" / "pack-data.json").read_text(encoding="utf-8")
+          meta = json.loads((out / "release" / "meta.json").read_text(encoding="utf-8"))
           data = json.loads(raw_pack)
           game = str(data.get("game", ""))
-          assert game.isdigit(), "the site names no game build"
+          assert game.isdigit(), "mirror pack-data names no game build"
 
           simulate = os.environ["SIMULATE"]
           if simulate == "needs-shiv":
@@ -85,10 +97,11 @@ jobs:
           (out / "gameinfo.gi").write_text(data.get("gameinfo", ""), encoding="utf-8")
           (out / "options.json").write_text(json.dumps(options, indent=1) + "\n", encoding="utf-8")
           (out / "game").write_text(game, encoding="utf-8")
+          (out / "release_tag").write_text(str(meta.get("release_tag", "")), encoding="utf-8")
+          (out / "fetched").write_text(str(meta.get("fetched", "")), encoding="utf-8")
 
           failed = []
           seen = set()
-          seen_names = set()
           for pak in options.get("files", {}).values():
               for part in pak.get("parts", []):
                   urls = part.get("url") or []
@@ -100,40 +113,17 @@ jobs:
                           failed.append(f"- `{url}`: refused non-relative part URL")
                           continue
                       name = url.rsplit("/", 1)[-1]
-                      if not name or name in (".", "..") or "\\" in name or name in seen_names:
-                          failed.append(f"- `{url}`: refused unsafe or duplicate part filename")
+                      if not name or name in (".", "..") or "\\" in name:
+                          failed.append(f"- `{url}`: refused unsafe part filename")
                           continue
-                      seen_names.add(name)
-                      dest = out / "parts" / name
-                      try:
-                          req = urllib.request.Request("https://deadlockconfig.com" + url, headers=agent)
-                          dest.write_bytes(urllib.request.urlopen(req, timeout=120).read())
-                      except (urllib.error.URLError, OSError) as e:
-                          failed.append(f"- `{url}`: {e}")
+                      if not (out / "parts" / name).is_file():
+                          failed.append(f"- `{url}`: missing `{name}` in mirror release assets")
           (out / "downloads.md").write_text("\n".join(failed) + ("\n" if failed else ""), encoding="utf-8")
-          print(f"pack-data build {game}, {len(options.get('option', []))} options, {len(seen)} part urls, {len(failed)} failed")
+          print(
+              f"mirror {meta.get('release_tag', '?')} build {game}, "
+              f"{len(options.get('option', []))} options, {len(seen)} part urls, {len(failed)} missing"
+          )
           PY
-      - name: Download previous complock-data baseline
-        id: baseline
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          t="$RUNNER_TEMP/complock"
-          mkdir -p "$t/prev"
-          if gh release download complock-data -p meta.json -p pack-data.json -D "$t/prev" 2>/dev/null \
-              && [ -f "$t/prev/pack-data.json" ]; then
-            python3 scripts/complock_artifact.py extract-options \
-              "$t/prev/pack-data.json" "$t/prev/options.json"
-            python3 scripts/complock_artifact.py extract-gameinfo \
-              "$t/prev/pack-data.json" "$t/prev/gameinfo.gi"
-            echo "options=$t/prev/options.json" >> "$GITHUB_OUTPUT"
-            echo "gameinfo=$t/prev/gameinfo.gi" >> "$GITHUB_OUTPUT"
-            echo "prev_meta=$t/prev/meta.json" >> "$GITHUB_OUTPUT"
-          else
-            echo "options=crates/shiv-core/assets/complock-options.json" >> "$GITHUB_OUTPUT"
-            echo "gameinfo=crates/shiv-core/assets/complock-gameinfo.gi" >> "$GITHUB_OUTPUT"
-            echo "prev_meta=" >> "$GITHUB_OUTPUT"
-          fi
       - name: Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -141,15 +131,12 @@ jobs:
           cache-on-failure: true
       - name: Check with Shiv's own model
         id: check
-        env:
-          BASELINE_OPTIONS: ${{ steps.baseline.outputs.options }}
-          BASELINE_GAMEINFO: ${{ steps.baseline.outputs.gameinfo }}
         run: |
           t="$RUNNER_TEMP/complock"
           set +e
           cargo run --release --locked -p shiv-core --example complock_watch -- \
-            "$t/options.json" "$t/gameinfo.gi" "$BASELINE_OPTIONS" \
-            "$t/parts" "$t/report.md" "$BASELINE_GAMEINFO"
+            "$t/options.json" "$t/gameinfo.gi" "crates/shiv-core/assets/complock-options.json" \
+            "$t/parts" "$t/report.md" "crates/shiv-core/assets/complock-gameinfo.gi"
           code=$?
           set -e
           cat "$t/downloads.md" >> "$t/report.md" 2>/dev/null || true
@@ -171,79 +158,44 @@ jobs:
           else
             exit "$code"
           fi
-      - name: Assemble artifact
+      - name: Assemble compatibility metadata
         id: assemble
         if: steps.check.outputs.valid == 'true'
         env:
           MODEL_BUMPED: ${{ steps.check.outputs.model_bumped }}
-          PREV_META: ${{ steps.baseline.outputs.prev_meta }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP/complock"
-          args=(
-            --pack-data "$t/pack-data.json"
-            --game "$(tr -d '[:space:]' < "$t/game")"
-            --fetched "$(date -u +%F)"
-            --head-complock crates/shiv-core/src/complock.rs
-            --repo .
-            --model-bumped "$MODEL_BUMPED"
-            --out-dir "$t/artifact"
-            --assets-meta crates/shiv-core/assets/complock.json
-          )
-          if [ -n "$PREV_META" ] && [ -f "$PREV_META" ]; then
-            args+=(--prev-meta "$PREV_META")
+          fetched=$(tr -d '[:space:]' < "$t/fetched")
+          if [ -z "$fetched" ]; then
+            fetched=$(date -u +%F)
           fi
-          python3 scripts/complock_artifact.py assemble "${args[@]}" >> "$GITHUB_OUTPUT"
+          python3 scripts/complock_artifact.py assemble \
+            --pack-data "$t/pack-data.json" \
+            --game "$(tr -d '[:space:]' < "$t/game")" \
+            --fetched "$fetched" \
+            --head-complock crates/shiv-core/src/complock.rs \
+            --repo . \
+            --model-bumped "$MODEL_BUMPED" \
+            --out-dir "$t/artifact" \
+            --assets-meta crates/shiv-core/assets/complock.json >> "$GITHUB_OUTPUT"
       - name: Upload workflow artifact
         if: steps.check.outputs.valid == 'true' && ((inputs.simulate || 'none') != 'none' || github.ref != 'refs/heads/main')
         uses: actions/upload-artifact@v7
         with:
           name: complock-artifact
           path: ${{ runner.temp }}/complock/artifact
-      - name: Publish complock-data prerelease
-        id: publish
-        if: steps.check.outputs.valid == 'true' && (inputs.simulate || 'none') == 'none' && github.ref == 'refs/heads/main' && steps.assemble.outputs.publish_needed == 'true'
+      - name: Open or update embedded assets PR
+        id: embed_pr
+        if: steps.check.outputs.valid == 'true' && (inputs.simulate || 'none') == 'none' && github.ref == 'refs/heads/main'
         env:
-          GH_TOKEN: ${{ github.token }}
-          MODEL: ${{ steps.assemble.outputs.model }}
-          REQUIRES_SHIV: ${{ steps.assemble.outputs.requires_shiv }}
-          SOURCE_SHA256: ${{ steps.assemble.outputs.source_sha256 }}
-        run: |
-          set -euo pipefail
-          t="$RUNNER_TEMP/complock"
-          game=$(tr -d '[:space:]' < "$t/game")
-          notes="CompLock pack-data build ${game}, model ${MODEL}"
-          if [ -n "$REQUIRES_SHIV" ]; then
-            notes="${notes}, requires Shiv >= ${REQUIRES_SHIV}"
-          else
-            notes="${notes}, requires unreleased Shiv support"
-          fi
-          notes="${notes} (source_sha256: ${SOURCE_SHA256})."
-          if gh release view complock-data >/dev/null 2>&1; then
-            gh release edit complock-data --prerelease --latest=false --notes "$notes"
-            gh release upload complock-data --clobber \
-              "$t/artifact/pack-data.json" \
-              "$t/artifact/meta.json" \
-              "$t/artifact/SHA256SUMS"
-          else
-            gh release create complock-data \
-              --prerelease \
-              --latest=false \
-              --title "CompLock Pack Data" \
-              --notes "$notes" \
-              "$t/artifact/pack-data.json" \
-              "$t/artifact/meta.json" \
-              "$t/artifact/SHA256SUMS"
-          fi
-      - name: Embed compatible assets
-        id: embed
-        if: steps.check.outputs.valid == 'true' && (inputs.simulate || 'none') == 'none'
-        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           ASSETS_COMPATIBLE: ${{ steps.assemble.outputs.assets_compatible }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP/complock"
           game=$(tr -d '[:space:]' < "$t/game")
+          release_tag=$(tr -d '[:space:]' < "$t/release_tag")
           pack_changed=false
           if [ "$ASSETS_COMPATIBLE" = "true" ]; then
             cp "$t/gameinfo.gi" crates/shiv-core/assets/complock-gameinfo.gi
@@ -272,14 +224,29 @@ jobs:
             echo "The embedded CompLock assets are current."
             exit 0
           fi
-          subject="chore(complock): gameinfo build ${game} (deadlockconfig.com)"
+          subject="chore(complock): gameinfo build ${game} (${MIRROR_REPO})"
+          body="Updates the embedded CompLock offline seed in \`crates/shiv-core/assets/\` from \`${MIRROR_REPO}\` release \`${release_tag}\` (build ${game})."
           git config user.name "shiv-complock-watch"
           git config user.email "actions@users.noreply.github.com"
+          git checkout -B "$ASSETS_BRANCH"
           git add crates/shiv-core/assets
           git commit -m "$subject"
-          git push
+          if git ls-remote --exit-code --heads origin "$ASSETS_BRANCH" >/dev/null 2>&1; then
+            git fetch origin "$ASSETS_BRANCH"
+            if git diff --quiet "origin/${ASSETS_BRANCH}" HEAD -- crates/shiv-core/assets; then
+              echo "PR branch ${ASSETS_BRANCH} already carries these exact embedded assets."
+              exit 0
+            fi
+          fi
+          git push --force-with-lease origin "HEAD:refs/heads/${ASSETS_BRANCH}"
+          existing=$(gh pr list --head "$ASSETS_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "$subject" --body "$body"
+          else
+            gh pr create --base main --head "$ASSETS_BRANCH" --title "$subject" --body "$body"
+          fi
       - name: Open, update or close the watch issue
-        if: always() && steps.check.outputs.valid != '' && steps.publish.outcome != 'failure' && steps.embed.outcome != 'failure'
+        if: always() && steps.check.outputs.valid != '' && steps.embed_pr.outcome != 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           VALID: ${{ steps.check.outputs.valid }}
@@ -292,7 +259,7 @@ jobs:
           open=$(gh issue list --label "$ISSUE_LABEL" --state open --json number --jq '.[0].number // empty')
           if [ "$VALID" = "true" ] && [ -z "$REQUIRES_SHIV" ] && [ "${MODEL:-0}" -gt "${HEAD_MODEL:-0}" ]; then
             digest=$(printf '%s\n%s' "$MODEL" "$(cat "$t/report.md" 2>/dev/null || true)" | sha256sum | cut -c1-16)
-            body=$(printf '%s\n\nmodel %s needs Shiv support (build %s). The watch published the artifact without embedding incompatible assets.\n\n%s\n\nRun: %s\n' \
+            body=$(printf '%s\n\nmodel %s needs Shiv support (build %s). Embedded fallback assets were left untouched.\n\n%s\n\nRun: %s\n' \
               "<!-- complock-watch:$digest -->" "$MODEL" "$(cat "$t/game")" "$(cat "$t/report.md" 2>/dev/null || true)" "$run")
             if [ -z "$open" ]; then
               gh label create "$ISSUE_LABEL" --color d93f0b --description "The CompLock watch could not apply an upstream update" 2>/dev/null || true
@@ -314,7 +281,7 @@ jobs:
             exit 0
           fi
           digest=$(sha256sum "$t/report.md" | cut -c1-16)
-          body=$(printf '%s\n\nThe daily watch did not publish the site'"'"'s update (build %s). What failed:\n\n%s\n\nRun: %s\n' \
+          body=$(printf '%s\n\nThe daily watch could not validate the mirror update (build %s). What failed:\n\n%s\n\nRun: %s\n' \
             "<!-- complock-watch:$digest -->" "$(cat "$t/game")" "$(cat "$t/report.md")" "$run")
           if [ -z "$open" ]; then
             gh label create "$ISSUE_LABEL" --color d93f0b --description "The CompLock watch could not apply an upstream update" 2>/dev/null || true

@@ -28,10 +28,7 @@ pub const ASSET_ORIGINS: &[&str] = &[
     "https://release-assets.githubusercontent.com",
 ];
 
-/// The origin CompLock's live pack page is fetched from.
-pub const COMPLOCK_SITE_ORIGIN: &str = "https://deadlockconfig.com";
-
-/// The origin CompLock's enhanced mirror worker is fetched from.
+/// The origin CompLock's Cloudflare Worker mirror is fetched from.
 pub const COMPLOCK_MIRROR_ORIGIN: &str = "https://complock-mirror.luxus-1e2.workers.dev";
 
 /// A release answer with its asset list stays far under this.
@@ -163,22 +160,9 @@ pub fn release_asset_text(url: &str, user_agent: &str, limit: u64) -> Result<Str
     pinned_text(url, &asset_origins(), user_agent, limit)
 }
 
-/// Download CompLock's live site HTML page, pinned to
-/// [`COMPLOCK_SITE_ORIGIN`] on every hop and capped at `limit` bytes.
-///
-/// # Errors
-///
-/// [`ApiError::Http`] for a non-2xx answer; [`ApiError::Network`] for a
-/// transport failure or a body exceeding `limit`;
-/// [`ApiError::RedirectRefused`] when `url` or any redirect target sits
-/// outside [`COMPLOCK_SITE_ORIGIN`]; [`ApiError::Parse`] when the body is
-/// not valid UTF-8.
-pub fn complock_page_text(url: &str, user_agent: &str, limit: u64) -> Result<String, ApiError> {
-    pinned_text(url, &[COMPLOCK_SITE_ORIGIN.to_owned()], user_agent, limit)
-}
-
-/// Download CompLock mirror JSON metadata (`enhanced.json`), pinned to
-/// [`COMPLOCK_MIRROR_ORIGIN`] on every hop and capped at `limit` bytes.
+/// Download CompLock mirror JSON metadata (`meta.json`, `pack-data.json`, or
+/// `enhanced.json`), pinned to [`COMPLOCK_MIRROR_ORIGIN`] on every hop and
+/// capped at `limit` bytes.
 ///
 /// # Errors
 ///
@@ -348,24 +332,6 @@ mod tests {
         assert!(matches!(err, ApiError::RedirectRefused(_)), "{err:?}");
         assert!(!err.to_string().contains("could not parse"), "{err}");
 
-        let page_err = complock_page_text("https://evil.example/", "shiv", 1024).unwrap_err();
-        assert!(
-            matches!(page_err, ApiError::RedirectRefused(_)),
-            "{page_err:?}"
-        );
-        let http_err = complock_page_text("http://deadlockconfig.com/", "shiv", 1024).unwrap_err();
-        assert!(
-            matches!(http_err, ApiError::RedirectRefused(_)),
-            "{http_err:?}"
-        );
-        let userinfo_err =
-            complock_page_text("https://deadlockconfig.com@evil.example/", "shiv", 1024)
-                .unwrap_err();
-        assert!(
-            matches!(userinfo_err, ApiError::RedirectRefused(_)),
-            "{userinfo_err:?}"
-        );
-
         let mirror_http_err = complock_mirror_text(
             "http://complock-mirror.luxus-1e2.workers.dev/enhanced.json",
             "shiv",
@@ -375,6 +341,16 @@ mod tests {
         assert!(
             matches!(mirror_http_err, ApiError::RedirectRefused(_)),
             "{mirror_http_err:?}"
+        );
+        let mirror_userinfo_err = complock_mirror_text(
+            "https://complock-mirror.luxus-1e2.workers.dev@evil.example/meta.json",
+            "shiv",
+            1024,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(mirror_userinfo_err, ApiError::RedirectRefused(_)),
+            "{mirror_userinfo_err:?}"
         );
         let mirror_evil_err =
             complock_mirror_text("https://evil.example/enhanced.json", "shiv", 1024).unwrap_err();

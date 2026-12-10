@@ -68,9 +68,10 @@ fn options_carry_ids_groups_and_unique_pak_urls() {
             assert!(part.size > 0, "{} names no size", option.id);
             for url in &part.urls {
                 assert!(
-                    complock::part_url(url)
-                        .is_some_and(|full| full.starts_with("https://deadlockconfig.com/")),
-                    "{}'s url {url} does not resolve on the site",
+                    complock::part_url(url).is_some_and(
+                        |full| full.starts_with(&format!("{}/", complock::MIRROR_SITE))
+                    ),
+                    "{}'s url {url} does not resolve on the mirror",
                     option.id
                 );
                 assert!(urls.insert(url.as_str()), "{} repeats {url}", option.id);
@@ -378,10 +379,10 @@ fn unpack_pak_stops_when_the_output_or_the_download_does_not_match() {
 }
 
 #[test]
-fn part_urls_resolve_only_on_the_site() {
+fn part_urls_resolve_on_mirror_and_compute_github_release_fallback() {
     assert_eq!(
         complock::part_url("/dl/pack/hud.z").as_deref(),
-        Some("https://deadlockconfig.com/dl/pack/hud.z")
+        Some("https://complock-mirror.luxus-1e2.workers.dev/dl/pack/hud.z")
     );
     assert_eq!(
         complock::part_url("https://example.com/x.z").as_deref(),
@@ -396,6 +397,44 @@ fn part_urls_resolve_only_on_the_site() {
     assert_eq!(complock::part_url("//evil.com/x.z"), None);
     assert_eq!(complock::part_url("dl/pack/hud.z"), None);
     assert_eq!(complock::part_url(""), None);
+
+    assert_eq!(
+        complock::part_fallback_url("/dl/pack/hud.24feaf7f4a.z", Some("packs-b6860-2ed68946"))
+            .as_deref(),
+        Some(
+            "https://github.com/baxter-society/complock/releases/download/packs-b6860-2ed68946/hud.24feaf7f4a.z"
+        )
+    );
+    assert_eq!(
+        complock::part_fallback_url(
+            "https://complock-mirror.luxus-1e2.workers.dev/dl/pack/hud_enhanced.c16279b7b3.z",
+            Some("packs-b6860-2ed68946")
+        )
+        .as_deref(),
+        Some(
+            "https://github.com/baxter-society/complock/releases/download/packs-b6860-2ed68946/hud_enhanced.c16279b7b3.z"
+        )
+    );
+    assert_eq!(
+        complock::part_fallback_url("/dl/pack/hud.24feaf7f4a.z", None).as_deref(),
+        Some(
+            "https://github.com/baxter-society/complock/releases/latest/download/hud.24feaf7f4a.z"
+        )
+    );
+    assert_eq!(
+        complock::part_fallback_url("/dl/pack/hud.24feaf7f4a.z", Some("../evil")).as_deref(),
+        Some(
+            "https://github.com/baxter-society/complock/releases/latest/download/hud.24feaf7f4a.z"
+        )
+    );
+    assert_eq!(
+        complock::part_fallback_url("/dl/pack/../secret.z", None),
+        None
+    );
+    assert_eq!(
+        complock::part_fallback_url("http://127.0.0.1:8080/x.z", None),
+        None
+    );
 }
 
 /// Every pak the embedded pack data names: the options', their choices',
@@ -613,8 +652,8 @@ fn live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy() {
     let loaded = complock::load_pack(
         |url| {
             requested.push(url.to_owned());
-            if url == complock::SITE_URL {
-                Err("site offline".into())
+            if url == complock::MIRROR_META_URL {
+                Err("worker offline".into())
             } else if url == complock::ARTIFACT_META_URL {
                 Ok(live_meta.clone())
             } else if url == complock::ARTIFACT_PACK_URL {
@@ -628,7 +667,7 @@ fn live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy() {
     assert_eq!(
         requested,
         [
-            complock::SITE_URL,
+            complock::MIRROR_META_URL,
             complock::ARTIFACT_META_URL,
             complock::ARTIFACT_PACK_URL
         ]
@@ -665,8 +704,8 @@ fn live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy() {
     let cached_hit = complock::load_pack(
         |url| {
             hit_urls.push(url.to_owned());
-            if url == complock::SITE_URL {
-                Err("site offline".into())
+            if url == complock::MIRROR_META_URL {
+                Err("worker offline".into())
             } else {
                 assert_eq!(url, complock::ARTIFACT_META_URL);
                 Ok(live_meta.clone())
@@ -674,7 +713,10 @@ fn live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy() {
         },
         Some(dir.path()),
     );
-    assert_eq!(hit_urls, [complock::SITE_URL, complock::ARTIFACT_META_URL]);
+    assert_eq!(
+        hit_urls,
+        [complock::MIRROR_META_URL, complock::ARTIFACT_META_URL]
+    );
     assert_eq!(cached_hit.origin(), complock::PackOrigin::Live);
     assert_eq!(cached_hit.fetched(), "2026-12-01");
 
@@ -812,8 +854,8 @@ fn newer_model_or_schema_refuses_without_clobbering_cache() {
     );
     let unreleased = complock::load_pack(
         |url| {
-            if url == complock::SITE_URL {
-                return Err("site offline".into());
+            if url == complock::MIRROR_META_URL {
+                return Err("worker offline".into());
             }
             assert_eq!(
                 url,
@@ -850,8 +892,8 @@ fn newer_model_or_schema_refuses_without_clobbering_cache() {
     );
     let waiting = complock::load_pack(
         |url| {
-            if url == complock::SITE_URL {
-                return Err("site offline".into());
+            if url == complock::MIRROR_META_URL {
+                return Err("worker offline".into());
             }
             assert_eq!(url, complock::ARTIFACT_META_URL);
             Ok(released_meta.clone())
@@ -883,8 +925,8 @@ fn newer_model_or_schema_refuses_without_clobbering_cache() {
     );
     let schema_wait = complock::load_pack(
         |url| {
-            if url == complock::SITE_URL {
-                return Err("site offline".into());
+            if url == complock::MIRROR_META_URL {
+                return Err("worker offline".into());
             }
             assert_eq!(url, complock::ARTIFACT_META_URL);
             Ok(newer_schema_meta.clone())
@@ -1198,12 +1240,23 @@ fn artifact_meta(
     .to_string()
 }
 
+fn serve_mirror<'a>(
+    meta: &'a str,
+    pack: &'a str,
+) -> impl FnMut(&str) -> Result<String, String> + 'a {
+    move |url| match url {
+        u if u == complock::MIRROR_META_URL => Ok(meta.to_owned()),
+        u if u == complock::MIRROR_PACK_URL => Ok(pack.to_owned()),
+        other => Err(format!("unexpected url {other}")),
+    }
+}
+
 fn serve_artifact<'a>(
     meta: &'a str,
     pack: &'a str,
 ) -> impl FnMut(&str) -> Result<String, String> + 'a {
     move |url| match url {
-        u if u == complock::SITE_URL => Err("site offline".into()),
+        u if u == complock::MIRROR_META_URL => Err("worker offline".into()),
         u if u == complock::ARTIFACT_META_URL => Ok(meta.to_owned()),
         u if u == complock::ARTIFACT_PACK_URL => Ok(pack.to_owned()),
         other => Err(format!("unexpected url {other}")),
@@ -1302,13 +1355,25 @@ fn pack_load_exposes_card_updated_dates_and_releases() {
     assert_eq!(loaded.last_slot(), complock::last_slot());
 }
 
-fn site_html_with_pack(pack_json: &str) -> String {
-    format!(
-        "<!doctype html><html><head></head><body><script id=\"pack-data\" type=\"application/json\">{pack_json}</script></body></html>"
-    )
+fn mirror_meta_without_model(
+    game: &str,
+    fetched: &str,
+    release_tag: &str,
+    pack_json: &str,
+) -> String {
+    serde_json::json!({
+        "schema": complock::ARTIFACT_SCHEMA,
+        "game": game,
+        "fetched": fetched,
+        "source": "https://deadlockconfig.com/",
+        "source_sha256": sha256_hex(pack_json.as_bytes()),
+        "mirror_repo": complock::MIRROR_REPO,
+        "release_tag": release_tag,
+    })
+    .to_string()
 }
 
-fn live_site_pack_json(game: &str, option_date: &str) -> String {
+fn live_mirror_pack_json(game: &str, option_date: &str) -> String {
     let mut doc = asset_value();
     let gameinfo =
         std::fs::read_to_string(manifest("assets/complock-gameinfo.gi")).expect("gameinfo");
@@ -1319,48 +1384,33 @@ fn live_site_pack_json(game: &str, option_date: &str) -> String {
 }
 
 #[test]
-fn extract_pack_data_json_handles_attribute_order_quotes_and_rejects_bad_tags() {
-    let html_reversed =
-        "<html><SCRIPT type='application/json' id='pack-data'>\n  {\"ok\":1} \n</SCRIPT></html>";
-    assert_eq!(
-        complock::extract_pack_data_json(html_reversed),
-        Some("{\"ok\":1}")
-    );
-
-    let html_other = "<html><script data-id=\"pack-data\">{\"fake\":1}</script><script id=\"pack-data-old\">{\"old\":1}</script><script id=\"pack-data\">{\"real\":2}</script></html>";
-    assert_eq!(
-        complock::extract_pack_data_json(html_other),
-        Some("{\"real\":2}")
-    );
-
-    assert_eq!(complock::extract_pack_data_json("<html></html>"), None);
-    assert_eq!(
-        complock::extract_pack_data_json("<script id=\"pack-data\">   </script>"),
-        None
-    );
-}
-
-#[test]
-fn live_pack_data_loads_directly_from_site_caches_and_skips_rewrite_when_unchanged() {
+fn live_pack_data_loads_from_mirror_worker_caches_and_skips_rewrite_when_unchanged() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let pack_json = live_site_pack_json("6865", "2026-12-03");
-    let html = site_html_with_pack(&pack_json);
+    let pack_json = live_mirror_pack_json("6865", "2026-12-03");
+    let meta_json =
+        mirror_meta_without_model("6865", "2026-12-03", "packs-b6865-abcdef12", &pack_json);
     let expected_sha = sha256_hex(pack_json.as_bytes());
 
     let mut urls = Vec::new();
     let loaded = complock::load_pack(
         |url| {
             urls.push(url.to_owned());
-            assert_eq!(url, complock::SITE_URL);
-            Ok(html.clone())
+            if url == complock::MIRROR_META_URL {
+                Ok(meta_json.clone())
+            } else if url == complock::MIRROR_PACK_URL {
+                Ok(pack_json.clone())
+            } else {
+                Err(format!("unexpected url {url}"))
+            }
         },
         Some(dir.path()),
     );
-    assert_eq!(urls, [complock::SITE_URL]);
+    assert_eq!(urls, [complock::MIRROR_META_URL, complock::MIRROR_PACK_URL]);
     assert_eq!(loaded.origin(), complock::PackOrigin::Live);
     assert_eq!(loaded.game(), "6865");
     assert_eq!(loaded.fetched(), "2026-12-03");
     assert_eq!(loaded.source_sha256(), expected_sha);
+    assert_eq!(loaded.release_tag(), Some("packs-b6865-abcdef12"));
     assert!(!loaded.too_old());
     assert!(!loaded.waiting());
 
@@ -1369,33 +1419,53 @@ fn live_pack_data_loads_directly_from_site_caches_and_skips_rewrite_when_unchang
     assert_eq!(std::fs::read_to_string(&cache_path).unwrap(), pack_json);
     let meta_val: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
-    assert_eq!(meta_val["source"], complock::SITE_URL);
     assert_eq!(meta_val["source_sha256"], expected_sha);
     assert_eq!(meta_val["game"], "6865");
+    assert_eq!(meta_val["release_tag"], "packs-b6865-abcdef12");
 
-    // Re-loading the identical site payload does not rewrite the cache file.
-    let mtime_before = std::fs::metadata(&cache_path).unwrap().modified().unwrap();
+    // Re-loading the identical mirror payload only fetches meta.json and skips cache rewrites.
+    let pack_mtime_before = std::fs::metadata(&cache_path).unwrap().modified().unwrap();
+    let meta_mtime_before = std::fs::metadata(&meta_path).unwrap().modified().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let second = complock::load_pack(|_| Ok(html.clone()), Some(dir.path()));
+    let mut second_urls = Vec::new();
+    let second = complock::load_pack(
+        |url| {
+            second_urls.push(url.to_owned());
+            assert_eq!(url, complock::MIRROR_META_URL);
+            Ok(meta_json.clone())
+        },
+        Some(dir.path()),
+    );
+    assert_eq!(second_urls, [complock::MIRROR_META_URL]);
     assert_eq!(second.origin(), complock::PackOrigin::Live);
-    let mtime_after = std::fs::metadata(&cache_path).unwrap().modified().unwrap();
-    assert_eq!(mtime_before, mtime_after);
+    assert_eq!(second.release_tag(), Some("packs-b6865-abcdef12"));
+    assert_eq!(
+        std::fs::metadata(&cache_path).unwrap().modified().unwrap(),
+        pack_mtime_before
+    );
+    assert_eq!(
+        std::fs::metadata(&meta_path).unwrap().modified().unwrap(),
+        meta_mtime_before
+    );
 }
 
 #[test]
-fn site_app_min_above_pack_app_version_refuses_without_clobbering_cache() {
+fn mirror_app_min_above_pack_app_version_refuses_without_clobbering_cache() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let valid_json = live_site_pack_json("6860", "2026-12-01");
-    let valid_html = site_html_with_pack(&valid_json);
-    let primed = complock::load_pack(|_| Ok(valid_html.clone()), Some(dir.path()));
+    let valid_json = live_mirror_pack_json("6860", "2026-12-01");
+    let valid_meta =
+        mirror_meta_without_model("6860", "2026-12-01", "packs-b6860-11111111", &valid_json);
+    let primed = complock::load_pack(serve_mirror(&valid_meta, &valid_json), Some(dir.path()));
     assert_eq!(primed.origin(), complock::PackOrigin::Live);
 
     let mut newer_doc: serde_json::Value = serde_json::from_str(&valid_json).unwrap();
     newer_doc["game"] = serde_json::json!("6900");
     newer_doc["app_min"] = serde_json::json!(complock::PACK_APP_VERSION + 1);
-    let newer_html = site_html_with_pack(&newer_doc.to_string());
+    let newer_json = newer_doc.to_string();
+    let newer_meta =
+        mirror_meta_without_model("6900", "2026-12-10", "packs-b6900-22222222", &newer_json);
 
-    let loaded = complock::load_pack(|_| Ok(newer_html.clone()), Some(dir.path()));
+    let loaded = complock::load_pack(serve_mirror(&newer_meta, &newer_json), Some(dir.path()));
     assert!(loaded.too_old());
     assert!(loaded.needs_update(|_| false));
     assert_eq!(loaded.origin(), complock::PackOrigin::Cache);
@@ -1407,45 +1477,63 @@ fn site_app_min_above_pack_app_version_refuses_without_clobbering_cache() {
 }
 
 #[test]
-fn artifact_fallback_does_not_downgrade_newer_site_cache() {
+fn github_fallback_does_not_downgrade_newer_cache_and_overrides_stale_mirror() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let newer_site = live_site_pack_json("6865", "2026-12-03");
-    let primed = complock::load_pack(|_| Ok(site_html_with_pack(&newer_site)), Some(dir.path()));
+    let newer_pack = live_mirror_pack_json("6865", "2026-12-03");
+    let newer_meta =
+        mirror_meta_without_model("6865", "2026-12-03", "packs-b6865-33333333", &newer_pack);
+    let primed = complock::load_pack(serve_mirror(&newer_meta, &newer_pack), Some(dir.path()));
     assert_eq!(primed.origin(), complock::PackOrigin::Live);
     assert_eq!(primed.game(), "6865");
 
-    let older_artifact = live_site_pack_json("6860", "2026-12-01");
+    let older_pack = live_mirror_pack_json("6860", "2026-12-01");
     let older_meta = artifact_meta(
         complock::ARTIFACT_SCHEMA,
         complock::MODEL_LEVEL,
         None,
         "6860",
         "2026-12-01",
-        &older_artifact,
+        &older_pack,
     );
-    let fallback = complock::load_pack(
-        serve_artifact(&older_meta, &older_artifact),
-        Some(dir.path()),
-    );
+    let fallback = complock::load_pack(serve_artifact(&older_meta, &older_pack), Some(dir.path()));
     assert_eq!(fallback.origin(), complock::PackOrigin::Cache);
     assert_eq!(fallback.game(), "6865");
     assert_eq!(fallback.fetched(), "2026-12-03");
     assert_eq!(
         std::fs::read_to_string(dir.path().join(complock::PACK_CACHE_FILE)).unwrap(),
-        newer_site
+        newer_pack
     );
+
+    // When the mirror worker lags behind cache but GitHub Releases has a newer build, GitHub wins.
+    let newest_pack = live_mirror_pack_json("6870", "2026-12-10");
+    let newest_meta =
+        mirror_meta_without_model("6870", "2026-12-10", "packs-b6870-44444444", &newest_pack);
+    let upgraded = complock::load_pack(
+        |url| match url {
+            u if u == complock::MIRROR_META_URL => Ok(older_meta.clone()),
+            u if u == complock::ARTIFACT_META_URL => Ok(newest_meta.clone()),
+            u if u == complock::ARTIFACT_PACK_URL => Ok(newest_pack.clone()),
+            other => Err(format!("unexpected url {other}")),
+        },
+        Some(dir.path()),
+    );
+    assert_eq!(upgraded.origin(), complock::PackOrigin::Live);
+    assert_eq!(upgraded.game(), "6870");
+    assert_eq!(upgraded.release_tag(), Some("packs-b6870-44444444"));
 }
 
 #[test]
-fn malformed_site_html_falls_back_without_clobbering_cache() {
+fn malformed_mirror_payload_falls_back_without_clobbering_cache() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let valid_json = live_site_pack_json("6860", "2026-12-01");
-    let primed = complock::load_pack(|_| Ok(site_html_with_pack(&valid_json)), Some(dir.path()));
+    let valid_json = live_mirror_pack_json("6860", "2026-12-01");
+    let valid_meta =
+        mirror_meta_without_model("6860", "2026-12-01", "packs-b6860-11111111", &valid_json);
+    let primed = complock::load_pack(serve_mirror(&valid_meta, &valid_json), Some(dir.path()));
     assert_eq!(primed.origin(), complock::PackOrigin::Live);
 
     let fallback = complock::load_pack(
         |url| {
-            if url == complock::SITE_URL {
+            if url == complock::MIRROR_META_URL {
                 Ok("<html><body>502 Bad Gateway</body></html>".into())
             } else {
                 Err("artifact offline".into())
@@ -1500,7 +1588,9 @@ fn v3_pack_fields_paks_multi_flag_variants_and_included_parse_cleanly() {
         ]
     })
     .to_string();
-    let loaded = complock::load_pack(|_| Ok(site_html_with_pack(&pack_json)), None);
+    let meta_json =
+        mirror_meta_without_model("6865", "2026-12-03", "packs-b6865-55555555", &pack_json);
+    let loaded = complock::load_pack(serve_mirror(&meta_json, &pack_json), None);
     assert_eq!(loaded.origin(), complock::PackOrigin::Live);
     let hud = loaded.hud().expect("hud");
     assert_eq!(hud.pak_for_flags(1, &[]).unwrap().title, "HUD++ A");
@@ -1563,6 +1653,7 @@ fn enhanced_hud_parses_resolves_caches_and_integrates_with_pack_load() {
         "schema": 1,
         "game": "6860",
         "fetched": "2026-12-06",
+        "release_tag": "packs-b6860-2ed68946",
         "patches_sha256": "abc123",
         "enhancements": [
             {"id": "noZiplineBuff", "title": "Hide Zipline Boost Buff", "desc": "Hides boost buff."}
@@ -1624,11 +1715,35 @@ fn enhanced_hud_parses_resolves_caches_and_integrates_with_pack_load() {
     let oversized = " ".repeat(complock::MAX_ENHANCED_BYTES + 1);
     assert!(complock::EnhancedHud::parse(&oversized).is_none());
 
-    // Live load caches to disk, then offline fallback reads cache.
+    // Live load caches to disk (with GitHub Releases fallback), then offline fallback reads cache.
     let dir = tempfile::tempdir().expect("tempdir");
-    let loaded_live = complock::load_enhanced_hud(|_| Ok(enhanced_json.clone()), Some(dir.path()))
-        .expect("live enhanced");
+    let mut enh_urls = Vec::new();
+    let loaded_live = complock::load_enhanced_hud(
+        |url| {
+            enh_urls.push(url.to_owned());
+            if url == complock::ENHANCED_HUD_URL {
+                Err("worker offline".into())
+            } else if url == complock::ARTIFACT_ENHANCED_HUD_URL {
+                Ok(enhanced_json.clone())
+            } else {
+                Err(format!("unexpected url {url}"))
+            }
+        },
+        Some(dir.path()),
+    )
+    .expect("live enhanced via github fallback");
+    assert_eq!(
+        enh_urls,
+        [
+            complock::ENHANCED_HUD_URL,
+            complock::ARTIFACT_ENHANCED_HUD_URL
+        ]
+    );
     assert_eq!(loaded_live, parsed);
+    assert_eq!(
+        loaded_live.release_tag.as_deref(),
+        Some("packs-b6860-2ed68946")
+    );
     assert!(dir.path().join(complock::ENHANCED_CACHE_FILE).is_file());
 
     let loaded_cached = complock::load_enhanced_hud(|_| Err("offline".into()), Some(dir.path()))

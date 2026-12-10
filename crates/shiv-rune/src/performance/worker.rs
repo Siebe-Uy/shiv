@@ -12,8 +12,8 @@ use shiv_api::Client;
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
 use shiv_core::complock::{
-    self, BuilderPak, PackLoad, Pak, adopt_reused, claim_reusable, locate_reusable, part_url,
-    revision, unpack_pak,
+    self, BuilderPak, PackLoad, Pak, adopt_reused, claim_reusable, locate_reusable,
+    part_fallback_url, part_url, revision, unpack_pak,
 };
 use shiv_core::drift;
 use shiv_core::game;
@@ -329,10 +329,115 @@ pub(crate) struct PackInstallRequest {
 
 type StagedPackParts = (Vec<PathBuf>, Vec<(usize, shiv_core::complock::Part)>);
 
+fn allowed_origins_for(url: &str) -> Option<Vec<String>> {
+    let origin = shiv_api::origin_of(url)?;
+    if origin == "https://github.com" {
+        return Some(
+            shiv_api::ASSET_ORIGINS
+                .iter()
+                .map(|o| (*o).to_owned())
+                .collect(),
+        );
+    }
+    Some(vec![origin])
+}
+
+/// Worker body: downloads one CompLock `.z` piece with mirror-to-GitHub-Release fallback.
+#[allow(clippy::too_many_arguments)]
+fn download_piece_with_fallback_blocking<S: 'static>(
+    client: &Client,
+    raw_url: &str,
+    release_tag: Option<&str>,
+    piece_file: &Path,
+    base_done: u64,
+    total_csize: u64,
+    mod_id: &str,
+    transfer_key: &str,
+    title: &str,
+    cancel: &Arc<AtomicBool>,
+    handle: &AppHandle<S>,
+    hooks: Hooks<S>,
+) -> Result<(), String> {
+    let write = hooks.write;
+    let write_act = hooks.write_activity;
+    let full_url = part_url(raw_url).ok_or_else(|| i18n::performance_invalid_piece_url(raw_url))?;
+    let mut candidates = vec![full_url];
+    if let Some(fallback) = part_fallback_url(raw_url, release_tag)
+        && !candidates.contains(&fallback)
+    {
+        candidates.push(fallback);
+    }
+    let mut last_err = String::new();
+    for candidate_url in &candidates {
+        let h = handle.clone();
+        let mid = mod_id.to_owned();
+        let tkey = transfer_key.to_owned();
+        let ttl = title.to_owned();
+        let mut last_pct: Option<u8> = None;
+        let mut last_emit: Option<Instant> = None;
+        let allowed = allowed_origins_for(candidate_url);
+        match client.fetch_cancellable(
+            candidate_url,
+            piece_file,
+            cancel,
+            move |done, _| {
+                let sum = base_done.saturating_add(done);
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_precision_loss,
+                    clippy::cast_sign_loss
+                )]
+                let pct = if total_csize > 0 {
+                    ((sum as f64 / total_csize as f64) * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u8
+                } else {
+                    0
+                };
+                let finished = total_csize > 0 && sum >= total_csize;
+                if last_pct == Some(pct)
+                    && !finished
+                    && last_emit.is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+                {
+                    return;
+                }
+                last_pct = Some(pct);
+                last_emit = Some(Instant::now());
+                let m2 = mid.clone();
+                let tk2 = tkey.clone();
+                let tt2 = ttl.clone();
+                h.update(move |app, _| {
+                    if let Some(tr) = write(app).pack_transfers.get_mut(&m2) {
+                        tr.pct = pct;
+                        tr.label = i18n::performance_downloading_pct(&tt2, pct);
+                    }
+                    write_act(app).update_progress(
+                        &tk2,
+                        sum,
+                        (total_csize > 0).then_some(total_csize),
+                    );
+                });
+            },
+            allowed.as_deref(),
+        ) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let _ = fs::remove_file(piece_file);
+                last_err = e.to_string();
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
 /// Worker body: downloads and unpacks CompLock pack parts into `staging_dir`.
 #[allow(clippy::too_many_arguments)]
 fn download_pack_parts_blocking<S: 'static>(
     req: &PackInstallRequest,
+    release_tag: Option<&str>,
     mod_id: &str,
     transfer_key: &str,
     total_csize: u64,
@@ -342,8 +447,6 @@ fn download_pack_parts_blocking<S: 'static>(
     handle: &AppHandle<S>,
     hooks: Hooks<S>,
 ) -> Result<StagedPackParts, String> {
-    let write = hooks.write;
-    let write_act = hooks.write_activity;
     let client = Client::new(API_BASE);
     let mut final_paths = Vec::with_capacity(req.pak.parts.len());
     let mut reused_records = Vec::new();
@@ -362,62 +465,21 @@ fn download_pack_parts_blocking<S: 'static>(
         let staged_vpk = staging_dir.join(&part.name);
         let mut piece_paths = Vec::with_capacity(part.urls.len());
         for (u_idx, raw_url) in part.urls.iter().enumerate() {
-            let full_url =
-                part_url(raw_url).ok_or_else(|| i18n::performance_invalid_piece_url(raw_url))?;
             let piece_file = staging_dir.join(format!("{part_idx}_{u_idx}.z"));
-            let h = handle.clone();
-            let mid = mod_id.to_owned();
-            let tkey = transfer_key.to_owned();
-            let ttl = req.title.clone();
-            let mut last_pct: Option<u8> = None;
-            let mut last_emit: Option<Instant> = None;
-            let allowed = shiv_api::origin_of(&full_url).map(|o| vec![o]);
-            client
-                .fetch_cancellable(
-                    &full_url,
-                    &piece_file,
-                    cancel,
-                    move |done, _| {
-                        let sum = base_done.saturating_add(done);
-                        #[allow(
-                            clippy::cast_possible_truncation,
-                            clippy::cast_precision_loss,
-                            clippy::cast_sign_loss
-                        )]
-                        let pct = if total_csize > 0 {
-                            ((sum as f64 / total_csize as f64) * 100.0)
-                                .round()
-                                .clamp(0.0, 100.0) as u8
-                        } else {
-                            0
-                        };
-                        let finished = total_csize > 0 && sum >= total_csize;
-                        if last_pct == Some(pct)
-                            && !finished
-                            && last_emit.is_some_and(|t| t.elapsed() < Duration::from_millis(100))
-                        {
-                            return;
-                        }
-                        last_pct = Some(pct);
-                        last_emit = Some(Instant::now());
-                        let m2 = mid.clone();
-                        let tk2 = tkey.clone();
-                        let tt2 = ttl.clone();
-                        h.update(move |app, _| {
-                            if let Some(tr) = write(app).pack_transfers.get_mut(&m2) {
-                                tr.pct = pct;
-                                tr.label = i18n::performance_downloading_pct(&tt2, pct);
-                            }
-                            write_act(app).update_progress(
-                                &tk2,
-                                sum,
-                                (total_csize > 0).then_some(total_csize),
-                            );
-                        });
-                    },
-                    allowed.as_deref(),
-                )
-                .map_err(|e| e.to_string())?;
+            download_piece_with_fallback_blocking(
+                &client,
+                raw_url,
+                release_tag,
+                &piece_file,
+                base_done,
+                total_csize,
+                mod_id,
+                transfer_key,
+                &req.title,
+                cancel,
+                handle,
+                hooks,
+            )?;
             base_done = base_done.saturating_add(fs::metadata(&piece_file).map_or(0, |m| m.len()));
             piece_paths.push(piece_file);
         }
@@ -454,8 +516,15 @@ fn download_and_install_pack_blocking<S: 'static>(
         return Err(i18n::performance_err_close_game_packs().to_owned());
     }
     let tempdir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let pak_rev = revision(&req.pak);
+    let release_tag = pack_snapshot
+        .enhanced_hud()
+        .filter(|e| e.contains_revision(&pak_rev))
+        .and_then(|e| e.release_tag.as_deref())
+        .or_else(|| pack_snapshot.release_tag());
     let (final_paths, reused_records) = download_pack_parts_blocking(
         req,
+        release_tag,
         mod_id,
         transfer_key,
         total_csize,
