@@ -23,6 +23,7 @@ mod i18n;
 mod icons;
 mod installed;
 mod launch;
+mod mod_cards;
 mod os_theme;
 mod performance;
 mod prefs;
@@ -1897,7 +1898,8 @@ pub(crate) fn installed_hooks() -> installed::Hooks<State> {
     installed::Hooks {
         read: |s| &s.installed,
         write: |s| &mut s.installed,
-        read_thumbs: |s| (&s.browse.thumbs, &s.browse.thumb_pixels),
+        read_browse: |s| &s.browse,
+        set_view_mode: State::set_browse_view_mode,
         write_activity: |s| &mut s.activity,
         write_conflict: |s| &mut s.conflict,
         handle_of: |s| s.handle.clone(),
@@ -2226,8 +2228,7 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
             st.repair.confirm = None;
             return true;
         }
-        if st.installed.conflicts_modal_open {
-            st.installed.conflicts_modal_open = false;
+        if st.installed.close_active_modal() {
             return true;
         }
     }

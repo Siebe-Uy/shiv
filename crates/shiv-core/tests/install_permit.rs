@@ -158,6 +158,13 @@ fn public_pak_entrypoints_require_install_permit() {
     ) -> Result<(), SidecarError> = sidecar::renumber;
     let _: fn(
         &Path,
+        &[InstalledMod],
+        &[usize],
+        &std::collections::BTreeSet<usize>,
+        InstallPermit<'_>,
+    ) -> Result<Vec<sidecar::PakRenamePreview>, SidecarError> = sidecar::apply_reorder;
+    let _: fn(
+        &Path,
         &complock::Part,
         InstallPermit<'_>,
     ) -> std::io::Result<Option<complock::ReusedPart>> = complock::claim_reusable;

@@ -45,6 +45,12 @@ pub enum SidecarError {
     DuplicatePak(u32),
     #[error("pak {0} is still named by a sidecar whose file is gone")]
     StalePak(u32),
+    #[error("mod {0:?} is already linked to another installed mod")]
+    AlreadyLinked(String),
+    #[error("only unmanaged or local mods can be linked")]
+    NotLinkable,
+    #[error("reorder list does not match the movable mods on disk")]
+    InvalidReorder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +101,11 @@ pub struct Sidecar {
     /// adopted mods; not written when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<String>>,
+    /// User override locking this mod's pak load-order slot during reorders.
+    /// `None` defers to the mod's default (`CompLock` mods default locked;
+    /// other mods default unlocked). Not written when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_locked: Option<bool>,
 }
 
 /// One installed VPK as it lay on disk: the bytes of the dir VPK and its
@@ -407,7 +418,109 @@ pub fn adopt(
         stamps: None,
         unverified: None,
         files: None,
+        position_locked: None,
     };
+    write(addons, &sidecar)?;
+    Ok(sidecar)
+}
+
+/// Catalog or `GameBanana` metadata used to link an unmanaged or local mod in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkMeta {
+    pub mod_id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub version_label: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub nsfw: Option<bool>,
+    pub hero: Option<String>,
+    pub category: Option<String>,
+}
+
+/// Link an unmanaged or local (`local-*`) mod to a catalog/`GameBanana` mod
+/// without moving or modifying its VPK files on disk.
+///
+/// Preserves existing notes, source, stamps, file records, and position lock
+/// when migrating a `local-*` sidecar. Refuses before touching disk when
+/// `meta.mod_id` is invalid, the mod has no VPKs, the mod is already linked to
+/// a non-local id, or another installed mod already owns `meta.mod_id`.
+///
+/// # Errors
+///
+/// [`SidecarError::InvalidModId`], [`SidecarError::NotLinkable`],
+/// [`SidecarError::AlreadyLinked`], or I/O/parse errors from reading or writing
+/// sidecars.
+pub fn link_mod(addons: &Path, m: &InstalledMod, meta: LinkMeta) -> Result<Sidecar, SidecarError> {
+    validate(&meta.mod_id)?;
+    let mut vpks: Vec<String> = m.vpks.iter().filter_map(enabled_name).collect();
+    vpks.sort();
+    vpks.dedup();
+    if vpks.is_empty() {
+        return Err(SidecarError::NotLinkable);
+    }
+    if let Some(existing) = &m.sidecar
+        && !is_local(&existing.mod_id)
+    {
+        return Err(SidecarError::NotLinkable);
+    }
+    if read(addons, &meta.mod_id)?.is_some()
+        || addons::overflow_shards(addons)
+            .into_iter()
+            .any(|(_, dir)| matches!(read(&dir, &meta.mod_id), Ok(Some(_))))
+    {
+        return Err(SidecarError::AlreadyLinked(meta.mod_id));
+    }
+
+    let shard_dir = shard_dir_of(addons, m);
+    let prev = m.sidecar.as_ref();
+    let trimmed_name = meta.name.trim();
+    let name = if trimmed_name.is_empty() {
+        prev.map(|s| s.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| meta.mod_id.clone())
+    } else {
+        trimmed_name.to_owned()
+    };
+    let sidecar = Sidecar {
+        mod_id: meta.mod_id,
+        name,
+        version: meta.version,
+        version_label: meta.version_label,
+        thumbnail_url: meta.thumbnail_url,
+        vpks,
+        nsfw: meta.nsfw,
+        hero: meta.hero,
+        category: meta.category,
+        notes: prev.and_then(|s| s.notes.clone()),
+        source: prev.and_then(|s| s.source.clone()),
+        stamps: prev.and_then(|s| s.stamps.clone()),
+        unverified: prev.and_then(|s| s.unverified),
+        files: prev.and_then(|s| s.files.clone()),
+        position_locked: prev.and_then(|s| s.position_locked),
+    };
+    write(&shard_dir, &sidecar)?;
+    if let Some(old) = prev {
+        let _ = remove(&shard_dir, &old.mod_id);
+    }
+    Ok(sidecar)
+}
+
+/// Persist or clear the load-order position lock for `mod_id` in its sidecar.
+///
+/// # Errors
+///
+/// [`SidecarError::NotAdoptable`] when no sidecar exists for `mod_id`;
+/// otherwise read/write errors as for [`read`] and [`write`].
+pub fn set_position_locked(
+    addons: &Path,
+    mod_id: &str,
+    locked: Option<bool>,
+) -> Result<Sidecar, SidecarError> {
+    let mut sidecar = read(addons, mod_id)?.ok_or(SidecarError::NotAdoptable)?;
+    if sidecar.position_locked == locked {
+        return Ok(sidecar);
+    }
+    sidecar.position_locked = locked;
     write(addons, &sidecar)?;
     Ok(sidecar)
 }
@@ -834,6 +947,242 @@ pub fn renumber(
     apply_plan(addons, &order, &plan)
 }
 
+/// One planned pak file rename produced by [`plan_reorder_mods`] or [`apply_reorder`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PakRenamePreview {
+    /// Index of the owning mod in the `mods` slice passed to the planner.
+    pub mod_index: usize,
+    pub mod_id: String,
+    pub mod_name: String,
+    /// Current dir VPK file name on disk (preserving `.disabled` when disabled).
+    pub from_name: String,
+    /// Resulting dir VPK file name on disk (preserving `.disabled` when disabled).
+    pub to_name: String,
+    pub from_pak: u32,
+    pub to_pak: u32,
+    pub disabled: bool,
+    pub chunk_count: usize,
+}
+
+struct ShardReorderPlan<'a> {
+    shard_dir: PathBuf,
+    order: Vec<&'a InstalledMod>,
+    plan: addons::ReorderPlan,
+    held: BTreeSet<u32>,
+    targets: Vec<u32>,
+}
+
+fn mod_display_key(m: &InstalledMod) -> (String, String) {
+    if let Some(sc) = &m.sidecar {
+        let name = if sc.name.trim().is_empty() {
+            sc.mod_id.clone()
+        } else {
+            sc.name.clone()
+        };
+        return (sc.mod_id.clone(), name);
+    }
+    let file_name = m
+        .vpks
+        .first()
+        .and_then(|v| v.file.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("unmanaged");
+    let stem = m
+        .vpks
+        .first()
+        .and_then(|v| v.file.file_stem())
+        .and_then(|n| n.to_str())
+        .unwrap_or(file_name);
+    (format!("file:{file_name}"), stem.to_owned())
+}
+
+fn build_single_shard_reorder_plan<'a>(
+    shard_dir: PathBuf,
+    mods: &'a [InstalledMod],
+    indices: &[usize],
+    locked_indices: &BTreeSet<usize>,
+    previews: &mut Vec<PakRenamePreview>,
+) -> Result<ShardReorderPlan<'a>, SidecarError> {
+    let mut locked_paks = BTreeSet::new();
+    let mut unlocked_ranked: Vec<(usize, &InstalledVpk)> = Vec::new();
+    let mut unlocked_pool: Vec<u32> = Vec::new();
+    let mut order_refs: Vec<&InstalledMod> = Vec::with_capacity(indices.len());
+
+    for &idx in indices {
+        let m = &mods[idx];
+        order_refs.push(m);
+        let mut vpks: Vec<&InstalledVpk> = m.vpks.iter().filter(|v| v.pak.is_some()).collect();
+        vpks.sort_by_key(|v| v.pak);
+        if locked_indices.contains(&idx) {
+            for v in vpks {
+                let n = pak_of(v);
+                if !locked_paks.insert(n) {
+                    return Err(SidecarError::DuplicatePak(n));
+                }
+            }
+        } else {
+            for v in vpks {
+                let n = pak_of(v);
+                unlocked_pool.push(n);
+                unlocked_ranked.push((idx, v));
+            }
+        }
+    }
+
+    unlocked_pool.sort_unstable();
+    for w in unlocked_pool.windows(2) {
+        if w[0] == w[1] {
+            return Err(SidecarError::DuplicatePak(w[0]));
+        }
+    }
+    if let Some(&dup) = unlocked_pool.iter().find(|n| locked_paks.contains(n)) {
+        return Err(SidecarError::DuplicatePak(dup));
+    }
+
+    let mut ranked_refs: Vec<&InstalledVpk> = Vec::with_capacity(unlocked_ranked.len());
+    for ((idx, vpk), &to_pak) in unlocked_ranked.iter().zip(&unlocked_pool) {
+        ranked_refs.push(*vpk);
+        let from_pak = pak_of(vpk);
+        if from_pak != to_pak {
+            let from_name = vpk
+                .file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            let to_name = format!("pak{to_pak:02}{}", from_name.get(5..).unwrap_or("_dir.vpk"));
+            let (mod_id, mod_name) = mod_display_key(&mods[*idx]);
+            previews.push(PakRenamePreview {
+                mod_index: *idx,
+                mod_id,
+                mod_name,
+                from_name,
+                to_name,
+                from_pak,
+                to_pak,
+                disabled: !vpk.enabled,
+                chunk_count: vpk.chunks.len(),
+            });
+        }
+    }
+
+    let plan = addons::plan_renumber(&ranked_refs, &unlocked_pool)?;
+    let held: BTreeSet<u32> = unlocked_pool.iter().copied().collect();
+    Ok(ShardReorderPlan {
+        shard_dir,
+        order: order_refs,
+        plan,
+        held,
+        targets: unlocked_pool,
+    })
+}
+
+fn build_shard_reorder_plans<'a>(
+    addons: &Path,
+    mods: &'a [InstalledMod],
+    desired_indices: &[usize],
+    locked_indices: &BTreeSet<usize>,
+) -> Result<(Vec<ShardReorderPlan<'a>>, Vec<PakRenamePreview>), SidecarError> {
+    let movable: BTreeSet<usize> = mods
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, m)| (m.load_position() != u32::MAX).then_some(idx))
+        .collect();
+    let mut seen_indices = BTreeSet::new();
+    for &idx in desired_indices {
+        if !movable.contains(&idx) || !seen_indices.insert(idx) {
+            return Err(SidecarError::InvalidReorder);
+        }
+    }
+    if seen_indices.len() != movable.len() {
+        return Err(SidecarError::InvalidReorder);
+    }
+
+    let mut shard_order: Vec<PathBuf> = Vec::new();
+    let mut by_shard: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    for &idx in desired_indices {
+        let dir = shard_dir_of(addons, &mods[idx]);
+        if !by_shard.contains_key(&dir) {
+            shard_order.push(dir.clone());
+        }
+        by_shard.entry(dir).or_default().push(idx);
+    }
+
+    let mut plans = Vec::with_capacity(shard_order.len());
+    let mut previews = Vec::new();
+    for shard_dir in shard_order {
+        if let Some(indices) = by_shard.remove(&shard_dir) {
+            plans.push(build_single_shard_reorder_plan(
+                shard_dir,
+                mods,
+                &indices,
+                locked_indices,
+                &mut previews,
+            )?);
+        }
+    }
+    Ok((plans, previews))
+}
+
+/// Preview the exact pak file renames that [`apply_reorder`] will perform for
+/// `desired_indices` while keeping every mod in `locked_indices` pinned at its
+/// existing pak number(s). Does not touch the filesystem.
+///
+/// # Errors
+///
+/// [`SidecarError::InvalidReorder`] when `desired_indices` is not a permutation
+/// of the movable mods in `mods`; [`SidecarError::DuplicatePak`] when two VPKs
+/// share a pak number; [`SidecarError::Addons`] when a rename cannot be planned.
+pub fn plan_reorder_mods(
+    addons: &Path,
+    mods: &[InstalledMod],
+    desired_indices: &[usize],
+    locked_indices: &BTreeSet<usize>,
+) -> Result<Vec<PakRenamePreview>, SidecarError> {
+    let (_, previews) = build_shard_reorder_plans(addons, mods, desired_indices, locked_indices)?;
+    Ok(previews)
+}
+
+/// Apply a full load-order permutation (`desired_indices`) while keeping every
+/// mod in `locked_indices` pinned at its current pak number(s). Validates every
+/// shard against [`crate::pak_slot::occupied`] before renaming the first file
+/// and rolls back on failure.
+///
+/// # Errors
+///
+/// As [`plan_reorder_mods`], plus [`SidecarError::StalePak`] when a target slot
+/// is held by an orphaned sidecar, and rename/sidecar I/O errors as for
+/// [`move_mod`].
+pub fn apply_reorder(
+    addons: &Path,
+    mods: &[InstalledMod],
+    desired_indices: &[usize],
+    locked_indices: &BTreeSet<usize>,
+    _permit: InstallPermit<'_>,
+) -> Result<Vec<PakRenamePreview>, SidecarError> {
+    let (plans, previews) =
+        build_shard_reorder_plans(addons, mods, desired_indices, locked_indices)?;
+    for shard in &plans {
+        if shard.plan.moves.is_empty() {
+            continue;
+        }
+        let occupied = crate::pak_slot::occupied(&shard.shard_dir)?;
+        if let Some(&n) = shard
+            .targets
+            .iter()
+            .find(|n| occupied.contains(n) && !shard.held.contains(n))
+        {
+            return Err(SidecarError::StalePak(n));
+        }
+    }
+    for shard in &plans {
+        if !shard.plan.moves.is_empty() {
+            apply_plan(&shard.shard_dir, &shard.order, &shard.plan)?;
+        }
+    }
+    Ok(previews)
+}
+
 /// The pak number of a ranked VPK. `ranked` only holds pak-numbered VPKs
 /// (the loop that builds it filters `pak.is_some()`), so this cannot fail;
 /// a panic here would mean the plan is built on a broken invariant.
@@ -872,6 +1221,8 @@ struct SidecarRef<'a> {
     unverified: &'a Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files: &'a Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position_locked: &'a Option<bool>,
 }
 
 fn write_with_vpks_buf(
@@ -901,6 +1252,7 @@ fn write_with_vpks_buf(
         stamps: &s.stamps,
         unverified: &s.unverified,
         files: &s.files,
+        position_locked: &s.position_locked,
     };
     serde_json::to_writer_pretty(&mut *json_buf, &view).map_err(|source| SidecarError::Parse {
         path: dir.to_path_buf(),

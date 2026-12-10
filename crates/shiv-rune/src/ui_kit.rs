@@ -25,7 +25,6 @@ pub(crate) struct InputSpec<'a, S: 'static> {
     pub(crate) leading: Option<&'static Icon>,
     pub(crate) clear_button: bool,
     pub(crate) invalid: bool,
-    pub(crate) read_only: bool,
     pub(crate) height: f32,
     pub(crate) on_edit: EditCallback<S>,
     pub(crate) on_change: Option<TxCallback<S>>,
@@ -48,7 +47,6 @@ impl<'a, S: 'static> InputSpec<'a, S> {
             leading: None,
             clear_button: false,
             invalid: false,
-            read_only: false,
             height: 36.0,
             on_edit: Box::new(on_edit),
             on_change: None,
@@ -74,11 +72,6 @@ impl<'a, S: 'static> InputSpec<'a, S> {
 
     pub(crate) fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
-        self
-    }
-
-    pub(crate) fn read_only(mut self, read_only: bool) -> Self {
-        self.read_only = read_only;
         self
     }
 
@@ -113,7 +106,6 @@ impl<'a, S: 'static> InputSpec<'a, S> {
             .placeholder(self.placeholder)
             .label(self.a11y_label)
             .invalid(self.invalid)
-            .read_only(self.read_only)
             .on_edit(move |s: &mut S| edit_cb(s));
         if let Some(icon_ref) = self.leading {
             field = field.leading_icon(icon_ref);

@@ -18,6 +18,7 @@ fn sc(id: &str, vpks: &[&str]) -> Sidecar {
         stamps: None,
         unverified: None,
         files: None,
+        position_locked: None,
     }
 }
 
@@ -1147,4 +1148,320 @@ fn sidecar_version_label_round_trips_and_defaults_to_none_on_legacy_json() {
     std::fs::write(d.path().join(".shiv/legacy.json"), legacy).unwrap();
     let parsed = sidecar::read(d.path(), "legacy").unwrap().unwrap();
     assert_eq!(parsed.version_label, None);
+    assert_eq!(parsed.position_locked, None);
+}
+
+#[test]
+fn set_position_locked_persists_and_omits_when_none() {
+    let d = tempdir().unwrap();
+    sidecar::write(d.path(), &sc("m1", &["pak01_dir.vpk"])).unwrap();
+    let raw = fs::read_to_string(d.path().join(".shiv/m1.json")).unwrap();
+    assert!(!raw.contains("position_locked"));
+
+    let locked = sidecar::set_position_locked(d.path(), "m1", Some(true)).unwrap();
+    assert_eq!(locked.position_locked, Some(true));
+    assert_eq!(
+        sidecar::read(d.path(), "m1")
+            .unwrap()
+            .unwrap()
+            .position_locked,
+        Some(true)
+    );
+
+    let unlocked = sidecar::set_position_locked(d.path(), "m1", Some(false)).unwrap();
+    assert_eq!(unlocked.position_locked, Some(false));
+    let cleared = sidecar::set_position_locked(d.path(), "m1", None).unwrap();
+    assert_eq!(cleared.position_locked, None);
+    let raw = fs::read_to_string(d.path().join(".shiv/m1.json")).unwrap();
+    assert!(!raw.contains("position_locked"));
+
+    assert!(matches!(
+        sidecar::set_position_locked(d.path(), "missing", Some(true)),
+        Err(SidecarError::NotAdoptable)
+    ));
+}
+
+#[test]
+fn plan_and_apply_reorder_respect_locked_slots_and_match_preview() {
+    use std::collections::BTreeSet;
+
+    let d = tempdir().unwrap();
+    touch(
+        d.path(),
+        &[
+            "pak01_dir.vpk",
+            "pak02_dir.vpk",
+            "pak03_dir.vpk",
+            "pak04_dir.vpk.disabled",
+            "pak05_dir.vpk",
+        ],
+    );
+    sidecar::write(d.path(), &sc("hud", &["pak01_dir.vpk"])).unwrap();
+    sidecar::write(d.path(), &sc("a", &["pak02_dir.vpk"])).unwrap();
+    sidecar::write(d.path(), &sc("b", &["pak03_dir.vpk"])).unwrap();
+    sidecar::write(d.path(), &sc("c", &["pak04_dir.vpk"])).unwrap();
+    sidecar::write(d.path(), &sc("d", &["pak05_dir.vpk"])).unwrap();
+
+    let mods = sidecar::group(d.path());
+    // Lock index 0 (hud at pak01) and index 2 (b at pak03); move d (4) before a (1) and c (3).
+    let locked: BTreeSet<usize> = [0, 2].into_iter().collect();
+    let desired = [0, 4, 2, 1, 3];
+
+    let before = snapshot(d.path());
+    let preview = sidecar::plan_reorder_mods(d.path(), &mods, &desired, &locked).unwrap();
+    assert_eq!(snapshot(d.path()), before, "planning must never touch disk");
+    let summary: Vec<(&str, &str, &str)> = preview
+        .iter()
+        .map(|p| (p.mod_id.as_str(), p.from_name.as_str(), p.to_name.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("d", "pak05_dir.vpk", "pak02_dir.vpk"),
+            ("a", "pak02_dir.vpk", "pak04_dir.vpk"),
+            ("c", "pak04_dir.vpk.disabled", "pak05_dir.vpk.disabled"),
+        ]
+    );
+
+    let applied = sidecar::apply_reorder(
+        d.path(),
+        &mods,
+        &desired,
+        &locked,
+        shiv_core::install::InstallGuard::acquire(d.path())
+            .unwrap()
+            .permit(),
+    )
+    .unwrap();
+    assert_eq!(applied, preview);
+    assert_eq!(ids(d.path()), ["hud", "d", "b", "a", "c"]);
+    assert_eq!(
+        fs::read(d.path().join("pak01_dir.vpk")).unwrap(),
+        b"pak01_dir.vpk"
+    );
+    assert_eq!(
+        fs::read(d.path().join("pak03_dir.vpk")).unwrap(),
+        b"pak03_dir.vpk"
+    );
+    assert_eq!(
+        fs::read(d.path().join("pak02_dir.vpk")).unwrap(),
+        b"pak05_dir.vpk"
+    );
+    assert_eq!(
+        fs::read(d.path().join("pak05_dir.vpk.disabled")).unwrap(),
+        b"pak04_dir.vpk.disabled"
+    );
+}
+
+#[test]
+fn apply_reorder_invariants_hold_across_random_locked_permutations() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut rng = Lcg(0x9a1c_7731);
+    for case in 0..80 {
+        let d = tempdir().unwrap();
+        let n_mods = 2 + rng.below(5) as usize;
+        let mut pool: Vec<u32> = (1..=99).collect();
+        for m in 0..n_mods {
+            let count = 1 + rng.below(2) as usize;
+            let mut paks = Vec::new();
+            for _ in 0..count {
+                paks.push(pool.remove(rng.below(pool.len() as u64) as usize));
+            }
+            paks.sort_unstable();
+            let disabled = rng.below(3) == 0;
+            for &p in &paks {
+                let name = format!("pak{p:02}_dir.vpk");
+                let file = if disabled {
+                    format!("{name}.disabled")
+                } else {
+                    name
+                };
+                fs::write(d.path().join(&file), format!("m{m}:{p}").as_bytes()).unwrap();
+            }
+            let names: Vec<String> = paks.iter().map(|p| format!("pak{p:02}_dir.vpk")).collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            let mut s = sc(&format!("m{m}"), &refs);
+            if rng.below(3) == 0 {
+                s.position_locked = Some(true);
+            }
+            sidecar::write(d.path(), &s).unwrap();
+        }
+        let mods = sidecar::group(d.path());
+        let locked: BTreeSet<usize> = mods
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                (m.sidecar.as_ref().and_then(|s| s.position_locked) == Some(true)).then_some(i)
+            })
+            .collect();
+        let locked_before: BTreeMap<String, Vec<u32>> = locked
+            .iter()
+            .map(|&i| {
+                let id = mods[i].sidecar.as_ref().unwrap().mod_id.clone();
+                let mut paks: Vec<u32> = mods[i].vpks.iter().filter_map(|v| v.pak).collect();
+                paks.sort_unstable();
+                (id, paks)
+            })
+            .collect();
+
+        // Fisher-Yates shuffle of all movable indices.
+        let mut desired: Vec<usize> = (0..mods.len()).collect();
+        for i in (1..desired.len()).rev() {
+            let j = rng.below((i + 1) as u64) as usize;
+            desired.swap(i, j);
+        }
+
+        let preview = sidecar::plan_reorder_mods(d.path(), &mods, &desired, &locked).unwrap();
+        let applied = sidecar::apply_reorder(
+            d.path(),
+            &mods,
+            &desired,
+            &locked,
+            shiv_core::install::InstallGuard::acquire(d.path())
+                .unwrap()
+                .permit(),
+        )
+        .unwrap();
+        assert_eq!(applied, preview, "case {case}");
+
+        let after = sidecar::group(d.path());
+        for (id, expected_paks) in &locked_before {
+            let m = after
+                .iter()
+                .find(|m| m.sidecar.as_ref().is_some_and(|s| &s.mod_id == id))
+                .unwrap();
+            let mut got: Vec<u32> = m.vpks.iter().filter_map(|v| v.pak).collect();
+            got.sort_unstable();
+            assert_eq!(
+                &got, expected_paks,
+                "case {case}: locked mod {id} changed pak numbers"
+            );
+            assert!(
+                !preview.iter().any(|p| &p.mod_id == id),
+                "case {case}: locked mod {id} appeared in rename preview"
+            );
+        }
+        // Unlocked relative order matches the unlocked subsequence of `desired`.
+        let expected_unlocked: Vec<String> = desired
+            .iter()
+            .filter(|i| !locked.contains(i))
+            .map(|&i| mods[i].sidecar.as_ref().unwrap().mod_id.clone())
+            .collect();
+        let got_unlocked: Vec<String> = after
+            .iter()
+            .filter_map(|m| m.sidecar.as_ref())
+            .filter(|s| !locked_before.contains_key(&s.mod_id))
+            .map(|s| s.mod_id.clone())
+            .collect();
+        assert_eq!(
+            got_unlocked, expected_unlocked,
+            "case {case}: unlocked relative order mismatch"
+        );
+    }
+}
+
+#[test]
+fn link_mod_links_unmanaged_and_local_mods_and_refuses_conflicts() {
+    let d = tempdir().unwrap();
+    touch(
+        d.path(),
+        &["pak01_dir.vpk", "pak02_dir.vpk", "pak03_dir.vpk"],
+    );
+    let mut local = sc("local-100-0", &["pak02_dir.vpk"]);
+    local.notes = Some("keep my note".into());
+    local.position_locked = Some(true);
+    sidecar::write(d.path(), &local).unwrap();
+    sidecar::write(d.path(), &sc("gb-999", &["pak03_dir.vpk"])).unwrap();
+
+    let mods = sidecar::group(d.path());
+    // Index 0: unmanaged pak01_dir.vpk.
+    let linked_unmanaged = sidecar::link_mod(
+        d.path(),
+        &mods[0],
+        sidecar::LinkMeta {
+            mod_id: "gb-123".into(),
+            name: "Cool Haze Skin".into(),
+            version: None,
+            version_label: None,
+            thumbnail_url: Some("https://images.gamebanana.com/img/ss/mods/1.jpg".into()),
+            nsfw: Some(false),
+            hero: Some("Haze".into()),
+            category: Some("Skins".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(linked_unmanaged.mod_id, "gb-123");
+    assert_eq!(linked_unmanaged.vpks, ["pak01_dir.vpk"]);
+    assert_eq!(
+        sidecar::read(d.path(), "gb-123").unwrap().unwrap().name,
+        "Cool Haze Skin"
+    );
+
+    // Index 1: local-100-0 -> migrates sidecar, preserves notes & lock, removes local sidecar.
+    let linked_local = sidecar::link_mod(
+        d.path(),
+        &mods[1],
+        sidecar::LinkMeta {
+            mod_id: "gb-456".into(),
+            name: "Linked Local".into(),
+            version: None,
+            version_label: None,
+            thumbnail_url: None,
+            nsfw: Some(true),
+            hero: None,
+            category: Some("Sounds".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(linked_local.notes.as_deref(), Some("keep my note"));
+    assert_eq!(linked_local.position_locked, Some(true));
+    assert_eq!(sidecar::read(d.path(), "local-100-0").unwrap(), None);
+    assert!(sidecar::read(d.path(), "gb-456").unwrap().is_some());
+
+    // Refuses already-owned mod_id and already-linked non-local mod without touching disk.
+    let refreshed = sidecar::group(d.path());
+    let before = snapshot(d.path());
+    assert!(matches!(
+        sidecar::link_mod(
+            d.path(),
+            &refreshed[0],
+            sidecar::LinkMeta {
+                mod_id: "gb-888".into(),
+                name: "Dup".into(),
+                version: None,
+                version_label: None,
+                thumbnail_url: None,
+                nsfw: None,
+                hero: None,
+                category: None,
+            },
+        ),
+        Err(SidecarError::NotLinkable)
+    ));
+    touch(d.path(), &["pak04_dir.vpk"]);
+    let refreshed2 = sidecar::group(d.path());
+    let unmanaged_4 = refreshed2.iter().find(|m| m.sidecar.is_none()).unwrap();
+    assert!(matches!(
+        sidecar::link_mod(
+            d.path(),
+            unmanaged_4,
+            sidecar::LinkMeta {
+                mod_id: "gb-999".into(),
+                name: "Collision".into(),
+                version: None,
+                version_label: None,
+                thumbnail_url: None,
+                nsfw: None,
+                hero: None,
+                category: None,
+            },
+        ),
+        Err(SidecarError::AlreadyLinked(id)) if id == "gb-999"
+    ));
+    assert_eq!(
+        sidecar::read(d.path(), "gb-999").unwrap().unwrap().vpks,
+        ["pak03_dir.vpk"]
+    );
+    let _ = before;
 }

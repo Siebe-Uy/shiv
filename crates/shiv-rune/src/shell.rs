@@ -57,9 +57,15 @@ fn active_screen_content(
             browse_hooks(),
             overlay_layer,
         ),
-        Screen::Installed => {
-            installed::view(&s.installed, s.launch.running, p, kit, installed_hooks())
-        }
+        Screen::Installed => installed::view(
+            &s.installed,
+            s.browse.view_mode,
+            s.launch.running,
+            stage_width,
+            p,
+            kit,
+            installed_hooks(),
+        ),
         Screen::Crosshair => {
             crosshair::view(&s.crosshair, s.launch.running, p, kit, crosshair_hooks())
         }

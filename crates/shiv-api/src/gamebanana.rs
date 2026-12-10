@@ -141,6 +141,38 @@ struct ProfileWire {
 }
 
 #[derive(Deserialize)]
+struct ProfileSummaryWire {
+    #[serde(rename = "_sName", default)]
+    name: Option<String>,
+    #[serde(rename = "_sProfileUrl", default)]
+    profile_url: Option<String>,
+    #[serde(rename = "_aCategory", default)]
+    category: Option<NamedWire>,
+    #[serde(rename = "_aRootCategory", default)]
+    root_category: Option<NamedWire>,
+    #[serde(rename = "_aSubmitter", default)]
+    submitter: Option<NamedWire>,
+    #[serde(rename = "_nLikeCount", default)]
+    like_count: Option<u64>,
+    #[serde(rename = "_nDownloadCount", default)]
+    download_count: Option<u64>,
+    #[serde(
+        rename = "_bIsNsfw",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    is_nsfw: bool,
+    #[serde(rename = "_aPreviewMedia", default)]
+    preview_media: Option<PreviewMediaWire>,
+    #[serde(rename = "_tsDateAdded", default)]
+    date_added: Option<i64>,
+    #[serde(rename = "_tsDateModified", default)]
+    date_modified: Option<i64>,
+    #[serde(rename = "_aFiles", default)]
+    files: Option<Vec<FileWire>>,
+}
+
+#[derive(Deserialize)]
 struct CollectionWire {
     #[serde(rename = "_sName", default)]
     name: Option<String>,
@@ -432,6 +464,74 @@ impl GameBananaClient {
             .collect();
         files.sort_by_key(|f| std::cmp::Reverse(f.added));
         Ok(files)
+    }
+
+    /// Fetch basic mod or sound metadata from GameBanana's `ProfilePage` endpoint
+    /// (used when linking a local/unmanaged mod whose submission is not in the
+    /// local catalog snapshot).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Parse`] when `remote_id` is invalid or the response lacks a
+    /// non-empty submission name; [`ApiError::Http`] or [`ApiError::Network`] on
+    /// server or transport failures.
+    pub fn mod_summary(&self, remote_id: &str, audio: bool) -> Result<ModDto, ApiError> {
+        let url = format!("{}/ProfilePage", self.item(remote_id, audio)?);
+        let wire: ProfileSummaryWire = self.get(&url)?;
+        let name = wire
+            .name
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| ApiError::Parse("GameBanana profile is missing a mod name".into()))?;
+        let images: Vec<String> = wire
+            .preview_media
+            .and_then(|pm| pm.images)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|img| {
+                let base = img.base_url?;
+                let file = img.file?;
+                if base.is_empty() || file.is_empty() {
+                    return None;
+                }
+                Some(format!("{}/{file}", base.trim_end_matches('/')))
+            })
+            .collect();
+        let thumbnail_url = images.first().cloned();
+        let category = wire
+            .category
+            .and_then(|c| c.name)
+            .or_else(|| wire.root_category.and_then(|c| c.name))
+            .filter(|c| !c.trim().is_empty());
+        let downloadable = wire
+            .files
+            .is_some_and(|fs| fs.iter().any(|f| !f.archived && f.download_url.is_some()));
+        let remote_id_owned = remote_id.to_owned();
+        Ok(ModDto {
+            id: format!("gb-{remote_id_owned}"),
+            remote_id: remote_id_owned,
+            name,
+            description: None,
+            remote_url: wire.profile_url,
+            category,
+            author: wire
+                .submitter
+                .and_then(|s| s.name)
+                .filter(|a| !a.trim().is_empty()),
+            likes: wire.like_count.unwrap_or(0),
+            download_count: wire.download_count.unwrap_or(0),
+            downloadable,
+            images,
+            thumbnail_url,
+            hero: None,
+            is_audio: audio,
+            is_nsfw: wire.is_nsfw,
+            remote_added_at: wire.date_added.and_then(unix_secs_to_iso8601),
+            remote_updated_at: wire.date_modified.and_then(unix_secs_to_iso8601),
+            files_updated_at: None,
+            mod_author_id: None,
+            metadata: None,
+        })
     }
 
     /// Downloadable non-archived files with direct download URLs from GameBanana's `ProfilePage`.

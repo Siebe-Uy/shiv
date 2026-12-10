@@ -299,6 +299,7 @@ fn latest_legacy_backup(addons: &Path, mod_id: &str) -> Option<Backup> {
             stamps: None,
             unverified: None,
             files: None,
+            position_locked: None,
         },
     };
     Some(Backup {

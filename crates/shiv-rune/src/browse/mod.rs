@@ -492,17 +492,7 @@ impl BrowseState {
     }
 
     pub(crate) fn grid_columns(stage_width: f32) -> usize {
-        if stage_width >= 1480.0 {
-            5
-        } else if stage_width >= 1160.0 {
-            4
-        } else if stage_width >= 860.0 {
-            3
-        } else if stage_width >= 560.0 {
-            2
-        } else {
-            1
-        }
+        crate::mod_cards::grid_columns(stage_width)
     }
 
     pub(crate) fn virtual_version(&self, cols: usize) -> u64 {

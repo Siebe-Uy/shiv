@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use rune::tok::{radius, type_};
-use rune::{Color, Cursor, El, Pixels, SurfaceFit, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, El, col, el, icon, row, spacer, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Progress,
     State as KitState,
@@ -15,16 +15,14 @@ use super::worker::{start_add_files, start_install};
 use super::{BrowseState, CARD_TITLE, Hooks, METRIC, RowMeta};
 use crate::i18n;
 use crate::icons;
+use crate::mod_cards::{
+    GRID_CARD_HEIGHT, GRID_COVER_HEIGHT, GRID_ROW_GAP, LIST_ROW_GAP, LIST_ROW_HEIGHT,
+    LIST_ROW_PITCH, LIST_THUMB_WIDTH, cover_box, grid_card_frame, hero_head_box, list_row_frame,
+};
 use crate::theme::Palette;
 use crate::ui_kit::{self, MICRO_MONO};
 
-pub(super) const GRID_CARD_HEIGHT: f32 = 282.0;
-pub(super) const GRID_ROW_GAP: f32 = 14.0;
-pub(super) const GRID_ROW_PITCH: f32 = GRID_CARD_HEIGHT + GRID_ROW_GAP;
-
-pub(super) const LIST_ROW_HEIGHT: f32 = 64.0;
-pub(super) const LIST_ROW_GAP: f32 = 8.0;
-pub(super) const LIST_ROW_PITCH: f32 = LIST_ROW_HEIGHT + LIST_ROW_GAP;
+pub(super) use crate::mod_cards::{GRID_ROW_PITCH, LIST_ROW_PITCH as BROWSE_LIST_ROW_PITCH};
 
 /// Full install button / progress / files control used on the Mod Detail screen.
 pub(super) fn install_control<S: 'static>(
@@ -211,52 +209,18 @@ fn cover_surface(
 ) -> El {
     let obscure = mod_dto.is_nsfw && !state.show_nsfw;
     let is_audio = meta.map_or(mod_dto.is_audio, |rm| rm.is_audio);
-    let mut box_el = el()
-        .key("thumb")
-        .h(height)
-        .fill(p.sunken)
-        .clip_rounded(radius::SM);
-    if let Some(w) = width {
-        box_el = box_el.w(w);
-    } else {
-        box_el = box_el.w_full();
-    }
-
-    if let Some(url) = meta.and_then(|m| m.thumb_url.as_deref()) {
-        if let Some(px) = state.thumb_pixels.get_display(url, obscure) {
-            box_el = box_el.pixels_fit(px, SurfaceFit::Fill);
-        } else {
+    let pixels = meta.and_then(|m| m.thumb_url.as_deref()).and_then(|url| {
+        let px = state.thumb_pixels.get_display(url, obscure);
+        if px.is_none() {
             if state.is_scroll_settled() {
                 state.thumbs.request_with_blur(url, obscure);
             } else {
                 state.deferred_thumb_fetch.store(true, Ordering::Relaxed);
             }
-            box_el = box_el.center().child(
-                icon(
-                    if is_audio {
-                        &icons::MUSIC
-                    } else {
-                        &icons::CUBE
-                    },
-                    22.0,
-                )
-                .color(p.text_subtle),
-            );
         }
-    } else {
-        box_el = box_el.center().child(
-            icon(
-                if is_audio {
-                    &icons::MUSIC
-                } else {
-                    &icons::CUBE
-                },
-                24.0,
-            )
-            .color(p.text_subtle),
-        );
-    }
-    box_el
+        px
+    });
+    cover_box(pixels, is_audio, width, height, p)
 }
 
 fn favorite_overlay_button<S: 'static>(
@@ -351,8 +315,12 @@ fn card_cover<S: 'static>(
             .child(row().w_full().child(spacer()).child(overlay_badges));
     }
 
-    cover_surface(state, mod_dto, meta, None, 152.0, p)
-        .child(el().absolute(0.0, 0.0).w_full().h(152.0).child(overlay_col))
+    cover_surface(state, mod_dto, meta, None, GRID_COVER_HEIGHT, p).child(
+        el().absolute(0.0, 0.0)
+            .w_full()
+            .h(GRID_COVER_HEIGHT)
+            .child(overlay_col),
+    )
 }
 
 fn card_stats_col(mod_dto: &ModDto, date_label: Option<&str>, p: &Palette) -> El {
@@ -399,19 +367,6 @@ fn card_stats_col(mod_dto: &ModDto, date_label: Option<&str>, p: &Palette) -> El
         );
     }
     stats_col
-}
-
-fn hero_head_box(key: impl Into<String>, edge: f32, pixels: Option<&Pixels>, p: &Palette) -> El {
-    let mut box_el = el()
-        .key(key.into())
-        .size(edge, edge)
-        .clip_rounded(radius::SM);
-    if let Some(px) = pixels {
-        box_el = box_el.pixels_fit(px, SurfaceFit::Fit);
-    } else {
-        box_el = box_el.fill(p.sunken).border(1.0, p.border);
-    }
-    box_el
 }
 
 fn hero_card_badge(state: &BrowseState, hero: &str, p: &Palette) -> El {
@@ -481,19 +436,7 @@ fn mod_card<S: 'static>(
             hooks,
         ));
 
-    col()
-        .key(mod_dto.id.clone())
-        .grow(1.0)
-        .min_w(0.0)
-        .shrink()
-        .h(GRID_CARD_HEIGHT)
-        .cursor(Cursor::Pointer)
-        .radius(radius::MD)
-        .fill(p.surface)
-        .border(1.0, p.border)
-        .hover_fill(p.surface_raised)
-        .hover_border(p.border_strong)
-        .press_scale(0.996)
+    grid_card_frame(mod_dto.id.clone(), false, p)
         .child(cover)
         .child(
             col()
@@ -691,21 +634,15 @@ pub(super) fn build_list_row<S: 'static>(
     let is_installed = state.installed_ids.contains(&mod_dto.id);
     let date_label = meta.and_then(|rm| rm.date_label.as_deref());
 
-    let thumb = cover_surface(state, mod_dto, meta, Some(102.0), LIST_ROW_HEIGHT, p);
-    let row_el = row()
-        .key(mod_dto.id.clone())
-        .w_full()
-        .h(LIST_ROW_HEIGHT)
-        .pr(10.0)
-        .gap(12.0)
-        .center_y()
-        .cursor(Cursor::Pointer)
-        .radius(radius::MD)
-        .fill(p.surface)
-        .border(1.0, p.border)
-        .hover_fill(p.surface_raised)
-        .hover_border(p.border_strong)
-        .press_scale(0.997)
+    let thumb = cover_surface(
+        state,
+        mod_dto,
+        meta,
+        Some(LIST_THUMB_WIDTH),
+        LIST_ROW_HEIGHT,
+        p,
+    );
+    let row_el = list_row_frame(mod_dto.id.clone(), false, p)
         .child(thumb)
         .child(list_row_center(state, mod_dto, meta, is_installed, p));
 

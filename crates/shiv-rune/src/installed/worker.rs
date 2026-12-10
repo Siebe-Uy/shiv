@@ -1,12 +1,14 @@
-//! Background reload, install, toggle, reorder, update, edit, restore, and drop workers.
+//! Background reload, install, toggle, bulk actions, drag-and-drop reorder apply,
+//! GameBanana linking, edit, restore, and drop workers.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use rune::{AppHandle, TextEdit};
-use shiv_api::{Client, DeadlockerClient};
+use rune::AppHandle;
+use shiv_api::{Client, DeadlockerClient, GameBananaClient, ModDto};
 use shiv_app::game_locator::locate_game;
 use shiv_app::link_target::{self, LinkTarget};
 use shiv_app::runtime::spawn_worker;
@@ -19,7 +21,7 @@ use shiv_core::install::{
 };
 use shiv_core::registry::Registry;
 use shiv_core::reset::{Backup, latest_backup, restore_previous};
-use shiv_core::sidecar::{self, InstalledMod, Move};
+use shiv_core::sidecar::{self, InstalledMod, LinkMeta, Move};
 use shiv_core::vpk_inspect::{self, ConflictReport};
 use shiv_repair::{OverlayState, overlay_state};
 
@@ -28,6 +30,15 @@ use crate::activity::RetryTarget;
 use crate::conflict::ConflictOffer;
 use crate::i18n;
 use crate::ui_kit::Tone;
+
+type ReloadPayload = (
+    PathBuf,
+    Vec<InstalledMod>,
+    Vec<RowItem>,
+    bool,
+    ConflictReport,
+);
+type BulkRemoveResult = (Vec<(String, String, String)>, Option<String>);
 
 pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>) {
     let write = hooks.write;
@@ -50,7 +61,7 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
 
     spawn_worker(
         "shiv-rune-installed-load",
-        move || -> Result<(Vec<InstalledMod>, Vec<RowItem>, bool, ConflictReport), String> {
+        move || -> Result<ReloadPayload, String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             let grouped = sidecar::group_all_shards(&paths.addons);
             let reg_sources = Registry::load(&paths).map_or_default(|r| r.sources().to_vec());
@@ -62,21 +73,16 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
                 let row_item = build_row_item(m, idx, &paths.addons, &catalog, &reg_sources, &pack);
                 rows.push(row_item);
             }
-            Ok((grouped, rows, stale, conflicts))
+            Ok((paths.addons, grouped, rows, stale, conflicts))
         },
         move |res| {
             handle.update(move |app, _| {
                 let st = write(app);
                 st.loading = false;
                 match res {
-                    Ok(Ok((raw, rows, stale, conflicts))) => {
+                    Ok(Ok((addons_dir, raw, rows, stale, conflicts))) => {
                         st.repair_stale = stale;
-                        st.pak_inputs.clear();
-                        for (idx, r) in rows.iter().enumerate() {
-                            st.pak_inputs
-                                .insert(r.id.clone(), TextEdit::new(format!("{}", idx + 1)));
-                        }
-                        st.set_rows(rows, raw);
+                        st.set_rows(rows, raw, addons_dir);
                         st.set_conflicts(conflicts);
                     }
                     Ok(Err(err)) | Err(err) => st.error = Some(err),
@@ -175,6 +181,181 @@ pub(crate) fn toggle_mod<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<S>)
     );
 }
 
+pub(super) fn run_bulk_set_enabled<S: 'static>(s: &mut S, enable: bool, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    if st.bulk_busy {
+        return;
+    }
+    let targets: Vec<(String, InstalledMod)> = st
+        .selected_ids
+        .iter()
+        .filter_map(|id| {
+            let idx = st.index_of(id)?;
+            let raw = st.raw_mods.get(idx)?;
+            (raw.is_enabled() != enable).then(|| (id.clone(), raw.clone()))
+        })
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    st.bulk_busy = true;
+    let on_changed = hooks.on_mods_changed;
+
+    spawn_worker(
+        "shiv-rune-bulk-toggle",
+        move || -> Result<(Vec<String>, Option<String>), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::installed_err_close_game_toggle().into());
+            }
+            let mut done = Vec::with_capacity(targets.len());
+            let mut first_err: Option<String> = None;
+            for (id, installed) in targets {
+                let mut ok = true;
+                for vpk in &installed.vpks {
+                    if let Err(err) = addons::set_enabled(vpk, enable) {
+                        if first_err.is_none() {
+                            first_err = Some(err.to_string());
+                        }
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    done.push(id);
+                }
+            }
+            Ok((done, first_err))
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let st = write(app);
+                st.bulk_busy = false;
+                match res {
+                    Ok(Ok((done, first_err))) => {
+                        for id in &done {
+                            st.selected_ids.remove(id);
+                        }
+                        if let Some(err) = first_err {
+                            st.banner = Some((Tone::Danger, err));
+                        } else if !done.is_empty() {
+                            let msg = if enable {
+                                i18n::installed_bulk_enabled_done(done.len())
+                            } else {
+                                i18n::installed_bulk_disabled_done(done.len())
+                            };
+                            st.banner = Some((Tone::Ok, msg));
+                        }
+                        on_changed(app);
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        st.banner = Some((Tone::Danger, err));
+                    }
+                }
+                reload(app, false, hooks);
+            });
+        },
+    );
+}
+
+pub(super) fn run_delete_confirmed<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let write_act = hooks.write_activity;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let st = write(s);
+    let Some(modal) = st.delete_confirm_modal.as_mut() else {
+        return;
+    };
+    if modal.busy || st.bulk_busy {
+        return;
+    }
+    let ids: Vec<String> = modal.targets.iter().map(|(id, _)| id.clone()).collect();
+    modal.busy = true;
+    st.bulk_busy = true;
+
+    let targets: Vec<(String, String, String, InstalledMod)> = ids
+        .into_iter()
+        .filter_map(|id| {
+            let idx = st.index_of(&id)?;
+            let raw = st.raw_mods.get(idx)?.clone();
+            let row = st.rows.get(idx)?;
+            Some((id, row.name.clone(), row.source_label.clone(), raw))
+        })
+        .collect();
+    if targets.is_empty() {
+        st.delete_confirm_modal = None;
+        st.bulk_busy = false;
+        return;
+    }
+    let on_changed = hooks.on_mods_changed;
+
+    spawn_worker(
+        "shiv-rune-bulk-uninstall",
+        move || -> Result<BulkRemoveResult, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let guard = InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
+            let mut removed = Vec::with_capacity(targets.len());
+            let mut first_err: Option<String> = None;
+            for (id, title, src, raw_mod) in targets {
+                match uninstall_with(&raw_mod, || game::running_at(&paths.root), guard.permit()) {
+                    Ok(()) => removed.push((id, title, src)),
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+            Ok((removed, first_err))
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let st = write(app);
+                st.delete_confirm_modal = None;
+                st.bulk_busy = false;
+                match res {
+                    Ok(Ok((removed, first_err))) => {
+                        let count = removed.len();
+                        for (id, _, _) in &removed {
+                            st.selected_ids.remove(id);
+                        }
+                        if let Some(err) = first_err {
+                            st.banner = Some((Tone::Danger, err));
+                        } else if count > 0 {
+                            st.banner = Some((Tone::Ok, i18n::installed_bulk_deleted_done(count)));
+                        }
+                        for (mod_id, title, src) in removed {
+                            write_act(app).record_entry(
+                                shiv_core::activity::ActivityKind::Removed,
+                                title,
+                                i18n::installed_status_uninstalled().to_owned(),
+                                None,
+                                None,
+                                Some(src),
+                                Some(mod_id),
+                                None,
+                            );
+                        }
+                        if count > 0 {
+                            on_changed(app);
+                        }
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        st.banner = Some((Tone::Danger, err));
+                    }
+                }
+                reload(app, false, hooks);
+            });
+        },
+    );
+}
+
 pub(crate) fn move_order<S: 'static>(s: &mut S, mod_id: &str, mv: Move, hooks: Hooks<S>) {
     let write = hooks.write;
     let Some(handle) = (hooks.handle_of)(s) else {
@@ -210,64 +391,184 @@ pub(crate) fn move_order<S: 'static>(s: &mut S, mod_id: &str, mv: Move, hooks: H
     );
 }
 
-pub(super) fn submit_pak_slot<S: 'static>(s: &mut S, mod_id: &str, hooks: Hooks<S>) {
+pub(super) fn apply_reorder_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
-    let raw = write(s)
-        .pak_inputs
-        .get(mod_id)
-        .map_or_default(|e| e.text.clone());
-    if let Ok(pos) = raw.trim().parse::<usize>()
-        && pos > 0
-    {
-        move_order(s, mod_id, Move::To(pos - 1), hooks);
-    }
-}
-
-pub(super) fn confirm_uninstall<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<S>) {
-    let write = hooks.write;
-    let write_act = hooks.write_activity;
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
     let st = write(s);
-    let Some(idx) = st.index_of(&mod_id) else {
+    let Some(modal) = st.reorder_modal.as_mut() else {
         return;
     };
-    let Some(raw_mod) = st.raw_mods.get(idx).cloned() else {
+    if modal.busy || !modal.has_changes() {
         return;
-    };
-    let title = st.rows[idx].name.clone();
-    let src = st.rows[idx].source_label.clone();
-    st.set_uninstall_confirm(None);
+    }
+    let desired_indices = modal.desired_indices();
+    let locked_indices: BTreeSet<usize> = modal.locked_indices();
+    let lock_changes = modal.lock_changes();
+    let has_renames = !modal.previews.is_empty();
+    let raw_mods = st.raw_mods.clone();
+    modal.busy = true;
+    modal.error = None;
     let on_changed = hooks.on_mods_changed;
 
     spawn_worker(
-        "shiv-rune-uninstall",
+        "shiv-rune-reorder-apply",
         move || -> Result<(), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::installed_err_close_game_order().into());
+            }
             let guard = InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
-            uninstall_with(&raw_mod, || game::running_at(&paths.root), guard.permit())
-                .map_err(|e| e.to_string())
+            if has_renames {
+                sidecar::apply_reorder(
+                    &paths.addons,
+                    &raw_mods,
+                    &desired_indices,
+                    &locked_indices,
+                    guard.permit(),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            for (mod_id, pref) in lock_changes {
+                let shard_dir = sidecar::find_mod_dir(&paths.addons, &mod_id);
+                sidecar::set_position_locked(&shard_dir, &mod_id, pref)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
         },
         move |res| {
-            handle.update(move |app, _| {
-                match res {
-                    Ok(Ok(())) => {
-                        write_act(app).record_entry(
-                            shiv_core::activity::ActivityKind::Removed,
-                            title,
-                            i18n::installed_status_uninstalled().to_owned(),
-                            None,
-                            None,
-                            Some(src),
-                            Some(mod_id),
-                            None,
-                        );
-                        on_changed(app);
-                    }
-                    Ok(Err(err)) | Err(err) => write(app).banner = Some((Tone::Danger, err)),
+            handle.update(move |app, _| match res {
+                Ok(Ok(())) => {
+                    let st = write(app);
+                    st.close_reorder_modal();
+                    st.banner = Some((Tone::Ok, i18n::installed_reorder_applied_ok().into()));
+                    on_changed(app);
+                    reload(app, false, hooks);
                 }
-                reload(app, false, hooks);
+                Ok(Err(err)) | Err(err) => {
+                    if let Some(m) = &mut write(app).reorder_modal {
+                        m.busy = false;
+                        m.error = Some(err);
+                    }
+                }
+            });
+        },
+    );
+}
+
+enum LinkResolveInput {
+    GameBanana { audio: bool, remote_id: String },
+    Deadlocker { slug: String },
+}
+
+/// Worker body: resolves a `GameBanana` submission via local catalog or `GameBananaClient::mod_summary`.
+fn resolve_link_meta(input: LinkResolveInput, catalog: &[ModDto]) -> Result<LinkMeta, String> {
+    let (audio, remote_id) = match input {
+        LinkResolveInput::GameBanana { audio, remote_id } => (audio, remote_id),
+        LinkResolveInput::Deadlocker { slug } => {
+            let url = DeadlockerClient::default()
+                .mod_link(&slug)
+                .map_err(|e| e.to_string())?;
+            link_target::gamebanana_submission(&url)?
+        }
+    };
+    let cat_match = catalog
+        .iter()
+        .find(|m| m.remote_id == remote_id && m.is_audio == audio)
+        .or_else(|| catalog.iter().find(|m| m.remote_id == remote_id))
+        .cloned();
+    let dto = match cat_match {
+        Some(found) => found,
+        None => GameBananaClient::default()
+            .mod_summary(&remote_id, audio)
+            .map_err(|e| e.to_string())?,
+    };
+    let thumb = dto.effective_thumbnail_url().map(ToOwned::to_owned);
+    Ok(LinkMeta {
+        mod_id: dto.id,
+        name: dto.name,
+        version: None,
+        version_label: None,
+        thumbnail_url: thumb,
+        nsfw: Some(dto.is_nsfw),
+        hero: dto.hero,
+        category: dto.category,
+    })
+}
+
+pub(super) fn submit_link_gamebanana<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let catalog = (hooks.catalog_snapshot)(s);
+    let st = write(s);
+    let raw = st.link_gb_input.text.trim().to_owned();
+    let Some(modal) = st.link_gb_modal.as_mut() else {
+        return;
+    };
+    if modal.busy {
+        return;
+    }
+    if raw.is_empty() {
+        modal.error = Some(i18n::installed_link_gb_err_empty().into());
+        return;
+    }
+    let resolve_input = match link_target::classify(&raw) {
+        Ok(Some(
+            LinkTarget::GameBananaPage { audio, remote_id }
+            | LinkTarget::ManagerInstall {
+                audio,
+                mod_id: Some(remote_id),
+                ..
+            },
+        )) => LinkResolveInput::GameBanana { audio, remote_id },
+        Ok(Some(LinkTarget::DeadlockerPage { slug })) => LinkResolveInput::Deadlocker { slug },
+        Ok(_) => {
+            modal.error = Some(i18n::installed_link_gb_err_not_gb().into());
+            return;
+        }
+        Err(err) => {
+            modal.error = Some(err);
+            return;
+        }
+    };
+
+    let target_id = modal.mod_id.clone();
+    modal.busy = true;
+    modal.error = None;
+    let raw_target = st
+        .index_of(&target_id)
+        .and_then(|idx| st.raw_mods.get(idx).cloned());
+    let on_changed = hooks.on_mods_changed;
+
+    spawn_worker(
+        "shiv-rune-link-gb",
+        move || -> Result<String, String> {
+            let target =
+                raw_target.ok_or_else(|| i18n::installed_err_target_missing().to_owned())?;
+            let meta = resolve_link_meta(resolve_input, &catalog)?;
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            let linked =
+                sidecar::link_mod(&paths.addons, &target, meta).map_err(|e| e.to_string())?;
+            Ok(linked.name)
+        },
+        move |res| {
+            handle.update(move |app, _| match res {
+                Ok(Ok(linked_name)) => {
+                    let st = write(app);
+                    st.link_gb_modal = None;
+                    st.banner = Some((Tone::Ok, i18n::installed_link_gb_linked_ok(&linked_name)));
+                    on_changed(app);
+                    reload(app, false, hooks);
+                }
+                Ok(Err(err)) | Err(err) => {
+                    if let Some(m) = &mut write(app).link_gb_modal {
+                        m.busy = false;
+                        m.error = Some(err);
+                    }
+                }
             });
         },
     );
@@ -389,6 +690,12 @@ pub(super) fn run_edit_save<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let new_notes = (!st.edit_notes_input.text.trim().is_empty())
         .then(|| st.edit_notes_input.text.trim().to_owned());
     let pak_num = parse_pak_input(&st.edit_pak_input.text);
+    let desired_lock =
+        if modal.position_locked == (modal.source_kind == super::SourceKind::CompLock) {
+            None
+        } else {
+            Some(modal.position_locked)
+        };
     let raw_idx = st.index_of(&modal.mod_id);
     let raw_mod = raw_idx.and_then(|i| st.raw_mods.get(i).cloned());
     let raw_all = st.raw_mods.clone();
@@ -398,23 +705,25 @@ pub(super) fn run_edit_save<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         "shiv-rune-edit-mod",
         move || -> Result<(), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
-            let sc = if modal.adopt {
+            let (shard_dir, mut sc) = if modal.adopt {
                 let target = raw_mod.ok_or_else(|| i18n::installed_err_mod_missing().to_owned())?;
-                let shard_dir = sidecar::shard_dir_of(&paths.addons, &target);
-                sidecar::adopt(&shard_dir, &target, &new_name, new_notes)
-                    .map_err(|e| e.to_string())?
+                let dir = sidecar::shard_dir_of(&paths.addons, &target);
+                let adopted = sidecar::adopt(&dir, &target, &new_name, new_notes)
+                    .map_err(|e| e.to_string())?;
+                (dir, adopted)
             } else {
-                let shard_dir = sidecar::find_mod_dir(&paths.addons, &modal.mod_id);
-                sidecar::edit(&shard_dir, &modal.mod_id, &new_name, new_notes)
-                    .map_err(|e| e.to_string())?
+                let dir = sidecar::find_mod_dir(&paths.addons, &modal.mod_id);
+                let edited = sidecar::edit(&dir, &modal.mod_id, &new_name, new_notes)
+                    .map_err(|e| e.to_string())?;
+                (dir, edited)
             };
+            sc = sidecar::set_position_locked(&shard_dir, &sc.mod_id, desired_lock)
+                .map_err(|e| e.to_string())?;
             if let Some(slot) = pak_num
                 && let Some(idx) = raw_idx
             {
                 let mut mods = raw_all;
-                if mods[idx].sidecar.is_none() {
-                    mods[idx].sidecar = Some(sc);
-                }
+                mods[idx].sidecar = Some(sc);
                 let guard = InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
                 sidecar::set_pak(&paths.addons, &mods, idx, slot, guard.permit())
                     .map_err(|e| e.to_string())?;

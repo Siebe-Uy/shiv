@@ -186,6 +186,7 @@ fn catalog_mods_and_different_vpk_counts_never_match() {
             stamps: None,
             unverified: None,
             files: None,
+            position_locked: None,
         },
     )
     .unwrap();
@@ -368,6 +369,7 @@ fn replace_refuses_without_touching_anything() {
         stamps: None,
         unverified: None,
         files: None,
+        position_locked: None,
     };
     sidecar::write(&e.paths.addons, &catalog).unwrap();
     let before = files(&e.paths.addons);
@@ -476,6 +478,7 @@ fn dropped_hpbar_and_hitsound_paks_match_and_replace_cleanly() {
             stamps: None,
             unverified: None,
             files: None,
+            position_locked: None,
         },
     )
     .unwrap();
@@ -632,6 +635,7 @@ fn dropped_hpbar_and_hitsound_paks_match_and_replace_cleanly() {
             stamps: None,
             unverified: None,
             files: None,
+            position_locked: None,
         },
     )
     .unwrap();
@@ -686,6 +690,7 @@ fn replace_local_and_legacy_backups_restore_previous_version() {
             stamps: None,
             unverified: None,
             files: None,
+            position_locked: None,
         },
     )
     .unwrap();
@@ -754,6 +759,7 @@ fn replace_local_and_legacy_backups_restore_previous_version() {
             stamps: None,
             unverified: None,
             files: None,
+            position_locked: None,
         },
     )
     .unwrap();
