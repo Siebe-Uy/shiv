@@ -125,6 +125,23 @@
             ZSTD_SYS_USE_PKG_CONFIG = "1";
           };
 
+          # rune-paint's build.rs reads `../rune-render/src/shaders/*.wgsl`, whereas
+          # importCargoLock vendors git workspace crates with version suffixes
+          # (`rune-render-0.0.1`). Expose the unversioned sibling symlink inside the
+          # vendor directory so the sandbox build resolves the WGSL sources.
+          postConfigure = ''
+            vendor_dir="''${cargoDepsCopy:-cargo-vendor-dir}"
+            case "$vendor_dir" in
+              /*) ;;
+              *) vendor_dir="$NIX_BUILD_TOP/$vendor_dir" ;;
+            esac
+            if [ -d "$vendor_dir" ] && [ ! -e "$vendor_dir/rune-render" ]; then
+              render_dir="$(find "$vendor_dir" -maxdepth 1 \( -type d -o -type l \) -name 'rune-render-*' | head -n 1)"
+              test -n "$render_dir" || { echo "missing vendored rune-render dir in $vendor_dir" >&2; exit 1; }
+              ln -s "$(basename "$render_dir")" "$vendor_dir/rune-render"
+            fi
+          '';
+
           nativeBuildInputs =
             windowingDeps pkgs
             ++ zstdForPkgConfig pkgs
