@@ -1,0 +1,130 @@
+name: Release-plz
+
+# Manages release PRs and git tags via release-plz (using `release-plz.toml`).
+# - `release-plz-pr`: opens/updates a release PR bumping `crates/shiv-rune/Cargo.toml`,
+#   `Cargo.lock`, `CHANGELOG.md`, and `packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml`.
+# - `release-plz-release`: when a release PR merges, pushes the `vX.Y.Z` tag and
+#   triggers `.github/workflows/release.yml`.
+#
+# Optional GitHub App token: set repository variable `RELEASE_PLZ_CLIENT_ID` and
+# secret `RELEASE_PLZ_APP_PRIVATE_KEY` so release PRs trigger CI checks before
+# merge and pushed tags trigger `release.yml` natively. Without them, the
+# workflow falls back to `GITHUB_TOKEN` and dispatches `release.yml` explicitly.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+
+jobs:
+  release-plz-release:
+    name: Release-plz release
+    if: ${{ github.repository_owner == 'baxter-society' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+    steps:
+      - name: Mint GitHub App token (optional)
+        id: app-token
+        if: vars.RELEASE_PLZ_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_PLZ_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run release-plz
+        id: release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+      - name: Dispatch release workflow (GITHUB_TOKEN fallback)
+        if: steps.release-plz.outputs.releases_created == 'true' && steps.app-token.outputs.token == ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: |
+          set -euo pipefail
+          tag=$(jq -r '.[0].tag' <<< "$RELEASES")
+          test -n "$tag" && test "$tag" != "null"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+
+  release-plz-pr:
+    name: Release-plz PR
+    if: ${{ github.repository_owner == 'baxter-society' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Mint GitHub App token (optional)
+        id: app-token
+        if: vars.RELEASE_PLZ_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_PLZ_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run release-plz
+        id: release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+      - name: Update Flatpak metainfo in the release PR
+        if: steps.release-plz.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          PR: ${{ steps.release-plz.outputs.pr }}
+        run: |
+          set -euo pipefail
+          pr_number=$(jq -r '.number // empty' <<< "$PR")
+          next=$(jq -r '.releases[0].version // empty' <<< "$PR")
+          if [ -z "$pr_number" ] || [ -z "$next" ]; then
+            exit 0
+          fi
+          gh pr checkout "$pr_number"
+          python3 - "$next" "$(date +%F)" << 'PY'
+          import pathlib, sys
+          sys.path.insert(0, "scripts")
+          import data_release
+
+          version, date = sys.argv[1], sys.argv[2]
+          path = pathlib.Path("packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml")
+          updated = data_release.insert_release(
+              path.read_text(encoding="utf-8"),
+              version=version,
+              date=date,
+              summary="",
+          )
+          data_release._write_if_changed(path, updated)
+          PY
+          if ! git diff --quiet -- packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml
+            git commit -m "chore(flatpak): add $next metainfo release entry"
+            git push
+          fi

@@ -18,6 +18,7 @@ dependencies) changed since that tag.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -39,6 +40,8 @@ INERT_FILES = {
     "AGENTS.md",
     "README.md",
     "cliff.toml",
+    "release-plz.toml",
+    "justfile",
     "flake.lock",
     "flake.nix",
     ".gitignore",
@@ -48,6 +51,7 @@ INERT_FILES = {
 RELEASE_METADATA_FILES = {
     VERSION_FILE,
     "Cargo.lock",
+    "CHANGELOG.md",
     "packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml",
 }
 PERF_CRATES = {"shiv-core", "shiv-api"}
@@ -307,6 +311,29 @@ def decide_scope(
     }
 
 
+def format_summary(scope: dict[str, str], *, event: str) -> str:
+    if scope["run_rust"] != "true":
+        rust_cell = "skipped"
+    elif scope["test_all"] == "true" or not scope["test_args"]:
+        rust_cell = "workspace"
+    else:
+        crates = scope["test_args"].replace("-p ", "").split()
+        rust_cell = ", ".join(f"`{c}`" for c in crates)
+    win_cell = "run" if scope["run_windows"] == "true" else "skipped"
+    if scope["run_perf"] == "true":
+        base = scope["perf_base"] or "base"
+        perf_cell = f"run (vs `{base}`)"
+    else:
+        perf_cell = "skipped"
+    check_cell = "run" if scope["run_check"] == "true" else "skipped"
+    return (
+        f"### CI scope (`{event}`)\n\n"
+        "| Scripts/guards | Rust (`clippy` + tests) | Windows | Perf |\n"
+        "|---|---|---|---|\n"
+        f"| {check_cell} | {rust_cell} | {win_cell} | {perf_cell} |\n"
+    )
+
+
 def git(*args: str) -> str:
     return subprocess.run(
         ["git", *args], check=True, capture_output=True, text=True
@@ -386,6 +413,10 @@ def main() -> int:
     )
     for key, val in scope.items():
         print(f"{key}={val}")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with Path(summary_path).open("a", encoding="utf-8") as fh:
+            fh.write(format_summary(scope, event=args.event))
     return 0
 
 

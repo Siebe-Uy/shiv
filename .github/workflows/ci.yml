@@ -65,6 +65,8 @@ jobs:
     if: needs.scope.outputs.run_check == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v7
       - name: Script, dependency budget & pak occupancy checks
@@ -83,7 +85,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev pkg-config mold
+      - uses: taiki-e/install-action@v2
+        if: needs.scope.outputs.run_rust == 'true'
+        with:
+          tool: nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: needs.scope.outputs.run_rust == 'true'
         with:
@@ -93,7 +99,16 @@ jobs:
           cache-on-failure: true
       - name: Clippy
         if: needs.scope.outputs.run_rust == 'true'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        env:
+          TEST_ALL: ${{ needs.scope.outputs.test_all }}
+          TEST_ARGS: ${{ needs.scope.outputs.test_args }}
+        run: |
+          if [ "$TEST_ALL" = "true" ] || [ -z "$TEST_ARGS" ]; then
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+          else
+            read -r -a pkgs <<<"$TEST_ARGS"
+            cargo clippy --locked "${pkgs[@]}" --all-targets -- -D warnings
+          fi
       - name: Test
         if: needs.scope.outputs.run_rust == 'true'
         env:
@@ -101,10 +116,21 @@ jobs:
           TEST_ARGS: ${{ needs.scope.outputs.test_args }}
         run: |
           if [ "$TEST_ALL" = "true" ] || [ -z "$TEST_ARGS" ]; then
-            cargo test --locked --workspace
+            cargo nextest run --locked --workspace
+            cargo test --locked --workspace --doc
           else
             read -r -a pkgs <<<"$TEST_ARGS"
-            cargo test --locked "${pkgs[@]}"
+            cargo nextest run --locked "${pkgs[@]}"
+            doc_pkgs=()
+            for ((i=0; i<${#pkgs[@]}; i+=2)); do
+              pkg="${pkgs[i+1]}"
+              if [ -f "crates/$pkg/src/lib.rs" ]; then
+                doc_pkgs+=(-p "$pkg")
+              fi
+            done
+            if [ "${#doc_pkgs[@]}" -gt 0 ]; then
+              cargo test --locked "${doc_pkgs[@]}" --doc
+            fi
           fi
 
   windows:
@@ -123,22 +149,45 @@ jobs:
       - uses: actions/checkout@v7
       - name: Rust toolchain
         run: rustup show active-toolchain
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "windows-check"
           cache-on-failure: true
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        env:
+          TEST_ALL: ${{ needs.scope.outputs.test_all }}
+          TEST_ARGS: ${{ needs.scope.outputs.test_args }}
+        run: |
+          if [ "$TEST_ALL" = "true" ] || [ -z "$TEST_ARGS" ]; then
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+          else
+            read -r -a pkgs <<<"$TEST_ARGS"
+            cargo clippy --locked "${pkgs[@]}" --all-targets -- -D warnings
+          fi
       - name: Test
         env:
           TEST_ALL: ${{ needs.scope.outputs.test_all }}
           TEST_ARGS: ${{ needs.scope.outputs.test_args }}
         run: |
           if [ "$TEST_ALL" = "true" ] || [ -z "$TEST_ARGS" ]; then
-            cargo test --locked --workspace
+            cargo nextest run --locked --workspace
+            cargo test --locked --workspace --doc
           else
             read -r -a pkgs <<<"$TEST_ARGS"
-            cargo test --locked "${pkgs[@]}"
+            cargo nextest run --locked "${pkgs[@]}"
+            doc_pkgs=()
+            for ((i=0; i<${#pkgs[@]}; i+=2)); do
+              pkg="${pkgs[i+1]}"
+              if [ -f "crates/$pkg/src/lib.rs" ]; then
+                doc_pkgs+=(-p "$pkg")
+              fi
+            done
+            if [ "${#doc_pkgs[@]}" -gt 0 ]; then
+              cargo test --locked "${doc_pkgs[@]}" --doc
+            fi
           fi
 
   perf:

@@ -227,10 +227,13 @@
               [
                 (toolchain pkgs)
                 pkgs.git
+                pkgs.just
+                pkgs.cargo-nextest
               ]
               ++ windowingDeps pkgs
               ++ zstdForPkgConfig pkgs
               ++ nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                pkgs.mold
                 pkgs.zstd
                 pkgs.dbus.lib
               ];
@@ -243,8 +246,8 @@
               ''
               + ''
                 echo "shiv $(rustc --version)"
-                echo "cargo test --workspace          — everything"
-                echo "cargo run --release -p shiv-rune — the app"
+                echo "just ci                         — fmt, clippy, scripts, tests"
+                echo "just run                        — launch the app (release)"
               '';
           };
         }

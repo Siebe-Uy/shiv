@@ -169,9 +169,9 @@ in `docs/perf-results.md` before a release tag.
 - A release checklist item: refresh hardware-profile numbers in
   `docs/perf-results.md` on **lea** before tagging a release.
 
-## The standing question
+## Verification & PR notes
 
-Every PR ends by answering: *What did you prove?* (mandatory) — plus *What did
-you make faster?* and *What did you make smaller?* (if a PR targets correctness
-or security rather than speed/size, say so explicitly and confirm existing
-gates hold).
+Keep PR notes concise and signal-only: list the concrete proof or checks that
+ran (tests, guards, or measurements). Include speed, memory, or binary-size
+numbers only when the change affects hot paths, dependencies, memory, or build
+profiles — skip boilerplate when not applicable.
