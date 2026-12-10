@@ -1000,80 +1000,98 @@ fn build_single_shard_reorder_plan<'a>(
     shard_dir: PathBuf,
     mods: &'a [InstalledMod],
     indices: &[usize],
-    locked_indices: &BTreeSet<usize>,
+    pinned_paks: &BTreeMap<usize, Vec<u32>>,
     previews: &mut Vec<PakRenamePreview>,
 ) -> Result<ShardReorderPlan<'a>, SidecarError> {
-    let mut locked_paks = BTreeSet::new();
-    let mut unlocked_ranked: Vec<(usize, &InstalledVpk)> = Vec::new();
-    let mut unlocked_pool: Vec<u32> = Vec::new();
+    let mut shard_pool = BTreeSet::new();
     let mut order_refs: Vec<&InstalledMod> = Vec::with_capacity(indices.len());
+    let mut mod_vpks: Vec<(usize, Vec<&InstalledVpk>)> = Vec::with_capacity(indices.len());
 
     for &idx in indices {
         let m = &mods[idx];
         order_refs.push(m);
         let mut vpks: Vec<&InstalledVpk> = m.vpks.iter().filter(|v| v.pak.is_some()).collect();
         vpks.sort_by_key(|v| v.pak);
-        if locked_indices.contains(&idx) {
-            for v in vpks {
-                let n = pak_of(v);
-                if !locked_paks.insert(n) {
-                    return Err(SidecarError::DuplicatePak(n));
-                }
-            }
-        } else {
-            for v in vpks {
-                let n = pak_of(v);
-                unlocked_pool.push(n);
-                unlocked_ranked.push((idx, v));
+        for v in &vpks {
+            let n = pak_of(v);
+            if !shard_pool.insert(n) {
+                return Err(SidecarError::DuplicatePak(n));
             }
         }
+        mod_vpks.push((idx, vpks));
     }
 
-    unlocked_pool.sort_unstable();
-    for w in unlocked_pool.windows(2) {
-        if w[0] == w[1] {
-            return Err(SidecarError::DuplicatePak(w[0]));
+    let mut claimed_pinned = BTreeSet::new();
+    let mut normalized_pins: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+    for &(idx, ref vpks) in &mod_vpks {
+        let Some(targets) = pinned_paks.get(&idx) else {
+            continue;
+        };
+        if targets.len() != vpks.len() {
+            return Err(SidecarError::InvalidReorder);
+        }
+        let mut sorted = targets.clone();
+        sorted.sort_unstable();
+        for &n in &sorted {
+            if !shard_pool.contains(&n) {
+                return Err(SidecarError::InvalidReorder);
+            }
+            if !claimed_pinned.insert(n) {
+                return Err(SidecarError::DuplicatePak(n));
+            }
+        }
+        normalized_pins.insert(idx, sorted);
+    }
+
+    let mut unlocked_pool = shard_pool
+        .iter()
+        .copied()
+        .filter(|n| !claimed_pinned.contains(n));
+
+    let mut ranked_refs: Vec<&InstalledVpk> = Vec::with_capacity(shard_pool.len());
+    let mut target_paks: Vec<u32> = Vec::with_capacity(shard_pool.len());
+    for &(idx, ref vpks) in &mod_vpks {
+        let pin_targets = normalized_pins.get(&idx);
+        for (pos, &vpk) in vpks.iter().enumerate() {
+            let Some(to_pak) =
+                pin_targets.map_or_else(|| unlocked_pool.next(), |pin| pin.get(pos).copied())
+            else {
+                return Err(SidecarError::InvalidReorder);
+            };
+            ranked_refs.push(vpk);
+            target_paks.push(to_pak);
+            let from_pak = pak_of(vpk);
+            if from_pak != to_pak {
+                let from_name = vpk
+                    .file
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let to_name = format!("pak{to_pak:02}{}", from_name.get(5..).unwrap_or("_dir.vpk"));
+                let (mod_id, mod_name) = mod_display_key(&mods[idx]);
+                previews.push(PakRenamePreview {
+                    mod_index: idx,
+                    mod_id,
+                    mod_name,
+                    from_name,
+                    to_name,
+                    from_pak,
+                    to_pak,
+                    disabled: !vpk.enabled,
+                    chunk_count: vpk.chunks.len(),
+                });
+            }
         }
     }
-    if let Some(&dup) = unlocked_pool.iter().find(|n| locked_paks.contains(n)) {
-        return Err(SidecarError::DuplicatePak(dup));
-    }
 
-    let mut ranked_refs: Vec<&InstalledVpk> = Vec::with_capacity(unlocked_ranked.len());
-    for ((idx, vpk), &to_pak) in unlocked_ranked.iter().zip(&unlocked_pool) {
-        ranked_refs.push(*vpk);
-        let from_pak = pak_of(vpk);
-        if from_pak != to_pak {
-            let from_name = vpk
-                .file
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_owned();
-            let to_name = format!("pak{to_pak:02}{}", from_name.get(5..).unwrap_or("_dir.vpk"));
-            let (mod_id, mod_name) = mod_display_key(&mods[*idx]);
-            previews.push(PakRenamePreview {
-                mod_index: *idx,
-                mod_id,
-                mod_name,
-                from_name,
-                to_name,
-                from_pak,
-                to_pak,
-                disabled: !vpk.enabled,
-                chunk_count: vpk.chunks.len(),
-            });
-        }
-    }
-
-    let plan = addons::plan_renumber(&ranked_refs, &unlocked_pool)?;
-    let held: BTreeSet<u32> = unlocked_pool.iter().copied().collect();
+    let plan = addons::plan_renumber(&ranked_refs, &target_paks)?;
     Ok(ShardReorderPlan {
         shard_dir,
         order: order_refs,
         plan,
-        held,
-        targets: unlocked_pool,
+        held: shard_pool,
+        targets: target_paks,
     })
 }
 
@@ -1081,13 +1099,16 @@ fn build_shard_reorder_plans<'a>(
     addons: &Path,
     mods: &'a [InstalledMod],
     desired_indices: &[usize],
-    locked_indices: &BTreeSet<usize>,
+    pinned_paks: &BTreeMap<usize, Vec<u32>>,
 ) -> Result<(Vec<ShardReorderPlan<'a>>, Vec<PakRenamePreview>), SidecarError> {
     let movable: BTreeSet<usize> = mods
         .iter()
         .enumerate()
         .filter_map(|(idx, m)| (m.load_position() != u32::MAX).then_some(idx))
         .collect();
+    if pinned_paks.keys().any(|idx| !movable.contains(idx)) {
+        return Err(SidecarError::InvalidReorder);
+    }
     let mut seen_indices = BTreeSet::new();
     for &idx in desired_indices {
         if !movable.contains(&idx) || !seen_indices.insert(idx) {
@@ -1116,7 +1137,7 @@ fn build_shard_reorder_plans<'a>(
                 shard_dir,
                 mods,
                 &indices,
-                locked_indices,
+                pinned_paks,
                 &mut previews,
             )?);
         }
@@ -1125,28 +1146,30 @@ fn build_shard_reorder_plans<'a>(
 }
 
 /// Preview the exact pak file renames that [`apply_reorder`] will perform for
-/// `desired_indices` while keeping every mod in `locked_indices` pinned at its
-/// existing pak number(s). Does not touch the filesystem.
+/// `desired_indices` while pinning every mod in `pinned_paks` to its target
+/// pak number(s) within its shard. Does not touch the filesystem.
 ///
 /// # Errors
 ///
 /// [`SidecarError::InvalidReorder`] when `desired_indices` is not a permutation
-/// of the movable mods in `mods`; [`SidecarError::DuplicatePak`] when two VPKs
-/// share a pak number; [`SidecarError::Addons`] when a rename cannot be planned.
+/// of the movable mods in `mods` or `pinned_paks` names an invalid mod, wrong
+/// VPK count, or slot outside the shard's pool; [`SidecarError::DuplicatePak`]
+/// when two VPKs or two pinned targets share a pak number;
+/// [`SidecarError::Addons`] when a rename cannot be planned.
 pub fn plan_reorder_mods(
     addons: &Path,
     mods: &[InstalledMod],
     desired_indices: &[usize],
-    locked_indices: &BTreeSet<usize>,
+    pinned_paks: &BTreeMap<usize, Vec<u32>>,
 ) -> Result<Vec<PakRenamePreview>, SidecarError> {
-    let (_, previews) = build_shard_reorder_plans(addons, mods, desired_indices, locked_indices)?;
+    let (_, previews) = build_shard_reorder_plans(addons, mods, desired_indices, pinned_paks)?;
     Ok(previews)
 }
 
-/// Apply a full load-order permutation (`desired_indices`) while keeping every
-/// mod in `locked_indices` pinned at its current pak number(s). Validates every
-/// shard against [`crate::pak_slot::occupied`] before renaming the first file
-/// and rolls back on failure.
+/// Apply a full load-order permutation (`desired_indices`) while pinning every
+/// mod in `pinned_paks` to its target pak number(s) within its shard. Validates
+/// every shard against [`crate::pak_slot::occupied`] before renaming the first
+/// file and rolls back on failure.
 ///
 /// # Errors
 ///
@@ -1157,11 +1180,10 @@ pub fn apply_reorder(
     addons: &Path,
     mods: &[InstalledMod],
     desired_indices: &[usize],
-    locked_indices: &BTreeSet<usize>,
+    pinned_paks: &BTreeMap<usize, Vec<u32>>,
     _permit: InstallPermit<'_>,
 ) -> Result<Vec<PakRenamePreview>, SidecarError> {
-    let (plans, previews) =
-        build_shard_reorder_plans(addons, mods, desired_indices, locked_indices)?;
+    let (plans, previews) = build_shard_reorder_plans(addons, mods, desired_indices, pinned_paks)?;
     for shard in &plans {
         if shard.plan.moves.is_empty() {
             continue;

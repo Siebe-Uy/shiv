@@ -1,7 +1,7 @@
 //! Background reload, install, toggle, bulk actions, drag-and-drop reorder apply,
 //! GameBanana linking, edit, restore, and drop workers.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -404,7 +404,7 @@ pub(super) fn apply_reorder_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     }
     let desired_indices = modal.desired_indices();
-    let locked_indices: BTreeSet<usize> = modal.locked_indices();
+    let pinned_paks: BTreeMap<usize, Vec<u32>> = modal.pinned_paks();
     let lock_changes = modal.lock_changes();
     let has_renames = !modal.previews.is_empty();
     let raw_mods = st.raw_mods.clone();
@@ -425,7 +425,7 @@ pub(super) fn apply_reorder_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                     &paths.addons,
                     &raw_mods,
                     &desired_indices,
-                    &locked_indices,
+                    &pinned_paks,
                     guard.permit(),
                 )
                 .map_err(|e| e.to_string())?;
