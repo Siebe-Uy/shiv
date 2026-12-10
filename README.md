@@ -62,11 +62,45 @@ flatpak run io.github.baxter_society.shiv
 Reaches the default Steam folders (native and Flatpak Steam). For a Steam library on another drive:
 `flatpak override --user --filesystem=/path/to/library io.github.baxter_society.shiv`.
 
-### Nix
+### NixOS & Nix (Flake)
+
+Try Shiv without installing:
 
 ```sh
 nix run github:baxter-society/shiv
 ```
+
+Or install it into your user profile:
+
+```sh
+nix profile install github:baxter-society/shiv
+```
+
+For a declarative NixOS or Home Manager setup, add Shiv as a flake input:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    shiv.url = "github:baxter-society/shiv";
+  };
+
+  outputs = { self, nixpkgs, shiv, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      specialArgs = { inherit shiv; };
+      modules = [
+        ({ pkgs, shiv, ... }: {
+          environment.systemPackages = [
+            shiv.packages.${pkgs.stdenv.hostPlatform.system}.default
+          ];
+        })
+      ];
+    };
+  };
+}
+```
+
+The flake exports `packages.<system>.default` (alias `packages.<system>.shiv`) for `x86_64-linux` and `aarch64-linux`, including the `.desktop` entry, application icon, and patched runtime RPATH (`wayland`, `vulkan-loader`, `libxkbcommon`, `fontconfig`, `dbus`). For Home Manager, add the same package to `home.packages`. Update later with `nix flake update shiv`.
 
 ### Arch Linux (AUR)
 

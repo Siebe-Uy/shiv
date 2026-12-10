@@ -65,12 +65,7 @@ const showcaseScreens = [
           Built in Rust for Linux and Windows. Install mods from the catalog, files, or pasted links, run CompLock with around 50% higher FPS, and keep background resource usage minimal.
         </p>
         <div class="hero-actions">
-          <a
-            class="primary-cta"
-            href={meta.releaseUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a class="primary-cta" href="#download">
             Download v{meta.version}
           </a>
           <a class="secondary-link" href="#benchmarks">See benchmarks</a>
@@ -175,15 +170,20 @@ const showcaseScreens = [
     </div>
   </section>
 
-  <section class="section-band" id="install">
+  <section class="section-band" id="download">
     <div class="container stack-band">
       <div class="section-intro">
-        <h2>Install Shiv</h2>
+        <h2>Download Shiv</h2>
         <p>
-          Available for Linux (AppImage, Flatpak, Nix) and Windows (installer or portable binary), plus source builds and CLI subcommands.
+          Direct downloads for Linux (AppImage, Flatpak), Windows (installer or portable), and NixOS flakes — auto-detected for your platform.
         </p>
       </div>
-      <InstallTabs client:load version={meta.version} />
+      <InstallTabs
+        client:load
+        version={meta.version}
+        repoUrl={meta.repoUrl}
+        releaseUrl={meta.releaseUrl}
+      />
     </div>
   </section>
 

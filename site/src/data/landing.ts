@@ -31,11 +31,22 @@ export interface ComparisonRow {
   shiv: string;
 }
 
+export interface DownloadAsset {
+  label: string;
+  detail: string;
+  filename: string;
+  href: string;
+  sha256Href: string;
+  minisigHref: string;
+  primary?: boolean;
+}
+
 export interface InstallMethod {
-  id: 'linux' | 'windows' | 'source' | 'cli';
+  id: 'linux' | 'windows' | 'nixos' | 'source' | 'cli';
   label: string;
   summary: string;
-  commands: string;
+  downloads?: DownloadAsset[];
+  commands?: string;
   note: string;
 }
 
@@ -258,39 +269,141 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
   },
 ];
 
-export function getInstallMethods(version: string): InstallMethod[] {
+export interface DetectedPlatform {
+  tab: InstallMethod['id'];
+  label: string;
+}
+
+export function detectPlatform(
+  userAgent?: string,
+  platform?: string,
+): DetectedPlatform | null {
+  const hint = `${platform ?? ''} ${userAgent ?? ''}`.toLowerCase();
+  if (!hint.trim()) {
+    return null;
+  }
+  if (hint.includes('win')) {
+    return { tab: 'windows', label: 'Windows' };
+  }
+  if (hint.includes('nixos')) {
+    return { tab: 'nixos', label: 'NixOS' };
+  }
+  if (hint.includes('linux') || hint.includes('x11')) {
+    return { tab: 'linux', label: 'Linux' };
+  }
+  if (hint.includes('mac') || hint.includes('darwin')) {
+    return { tab: 'source', label: 'macOS (build from source)' };
+  }
+  return null;
+}
+
+export function getInstallMethods(
+  version: string,
+  repoUrl = 'https://github.com/baxter-society/shiv',
+): InstallMethod[] {
+  const base = `${repoUrl}/releases/download/v${version}`;
+  const asset = (
+    filename: string,
+    label: string,
+    detail: string,
+    primary = false,
+  ): DownloadAsset => ({
+    label,
+    detail,
+    filename,
+    href: `${base}/${filename}`,
+    sha256Href: `${base}/${filename}.sha256`,
+    minisigHref: `${base}/${filename}.minisig`,
+    primary,
+  });
+
   return [
     {
       id: 'linux',
       label: 'Linux',
-      summary: 'Run the self-updating AppImage, Flatpak, or Nix flake directly on Wayland or X11.',
-      commands: `# AppImage (x86_64)
+      summary: 'Direct x86_64 binaries for Wayland and X11. AppImage is self-updating.',
+      downloads: [
+        asset(
+          `Shiv-${version}-x86_64.AppImage`,
+          `Download AppImage (v${version})`,
+          'Recommended — single executable, self-updating',
+          true,
+        ),
+        asset(
+          `Shiv-${version}-x86_64.flatpak`,
+          'Download Flatpak bundle',
+          'Sandboxed x86_64 bundle for Flathub runtime',
+        ),
+      ],
+      commands: `# AppImage
 chmod +x Shiv-${version}-x86_64.AppImage
 ./Shiv-${version}-x86_64.AppImage
 
-# Nix flake
-nix run github:baxter-society/shiv`,
-      note: 'Flatpak setup and Steam library overrides are documented in the Install guide.',
+# Flatpak
+flatpak install --user Shiv-${version}-x86_64.flatpak
+flatpak run io.github.baxter_society.shiv`,
+      note: 'On NixOS? Switch to the NixOS / Nix tab for declarative flake setup. For Flatpak Steam libraries on another drive, see the Install guide.',
     },
     {
       id: 'windows',
       label: 'Windows',
-      summary: 'Use the per-user installer or the standalone portable executable.',
-      commands: `# Per-user installer (no admin rights needed)
-Shiv-${version}-x64-setup.exe
+      summary: 'Download the per-user installer or standalone portable executable for Windows x64.',
+      downloads: [
+        asset(
+          `Shiv-${version}-x64-setup.exe`,
+          `Download Installer (v${version})`,
+          'Per-user Inno Setup installer — no admin rights needed',
+          true,
+        ),
+        asset(
+          `Shiv-${version}-x64-portable.exe`,
+          'Download Portable .exe',
+          'Standalone single-file executable',
+        ),
+      ],
+      note: 'Windows binaries are not Authenticode-signed yet, so SmartScreen may prompt (More info -> Run anyway). Every download ships with .sha256 and .minisig verification files.',
+    },
+    {
+      id: 'nixos',
+      label: 'NixOS / Nix',
+      summary:
+        'Try Shiv immediately or add the flake to your NixOS / Home Manager configuration with desktop entry, icon, and patched Wayland/Vulkan runtime paths included.',
+      commands: `# Try once without installing
+nix run github:baxter-society/shiv
 
-# Or standalone portable binary
-Shiv-${version}-x64-portable.exe`,
-      note: 'Windows builds are not Authenticode-signed yet, so SmartScreen may prompt. Verify against the .minisig and .sha256 files on the release page.',
+# Or install into your user profile
+nix profile install github:baxter-society/shiv
+
+# Declarative NixOS / Home Manager (flake.nix)
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    shiv.url = "github:baxter-society/shiv";
+  };
+
+  outputs = { self, nixpkgs, shiv, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      specialArgs = { inherit shiv; };
+      modules = [
+        ({ pkgs, shiv, ... }: {
+          environment.systemPackages = [
+            shiv.packages.\${pkgs.stdenv.hostPlatform.system}.default
+          ];
+        })
+      ];
+    };
+  };
+}`,
+      note: 'The flake exports packages.<system>.default (and .shiv) for x86_64-linux / aarch64-linux, bundling the desktop entry, icon, and runtime RPATH (Wayland, Vulkan, fontconfig, libxkbcommon, dbus). For Home Manager, put the same package in home.packages. Run nix flake update shiv to update.',
     },
     {
       id: 'source',
       label: 'From source',
-      summary: 'Build with stable Rust or the repository Nix dev shell.',
+      summary: 'Build with stable Rust (Linux, Windows, or macOS) or the repository Nix dev shell.',
       commands: `git clone https://github.com/baxter-society/shiv.git
 cd shiv
 cargo build --release --locked -p shiv-rune --bin shiv`,
-      note: 'On Linux, nix develop includes the required Wayland, Vulkan, and font libraries.',
+      note: 'On Linux, nix develop provides the pinned Rust toolchain plus Wayland, Vulkan, fontconfig, and libxkbcommon libraries.',
     },
     {
       id: 'cli',
@@ -300,7 +413,7 @@ cargo build --release --locked -p shiv-rune --bin shiv`,
 shiv update
 shiv repair --apply
 shiv profiles list`,
-      note: 'Once your mods and configs are applied, you can also launch Deadlock directly from Steam.',
+      note: 'Once your mods and configs are applied, you can launch Deadlock directly from Steam.',
     },
   ];
 }
