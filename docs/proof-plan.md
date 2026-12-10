@@ -105,14 +105,14 @@ in `docs/perf-results.md` before a release tag.
   downgrades.
 - **CompLock live fetch & mirror artifacts are pinned, size-capped, SHA-256 verified, and model-gated.**
   Proof: `complock_mirror_text` and `release_asset_text` enforce `COMPLOCK_MIRROR_ORIGIN`
-  (`https://complock-mirror.luxus-1e2.workers.dev`) and `ASSET_ORIGINS` on every hop plus
+  (`https://baxter-society.github.io`) and `ASSET_ORIGINS` on every hop plus
   `MAX_META_BYTES` (16 KiB), `MAX_ENHANCED_BYTES` (64 KiB), and `MAX_PACK_BYTES`
   (2 MiB) caps (`release_asset_text_and_pinned_text_enforce_origins_redirects_and_size_caps`
   in `shiv-api`); `complock::load_pack` fetches from the `baxter-society/complock`
-  Cloudflare Worker (`MIRROR_META_URL` + `MIRROR_PACK_URL`) first (event-driven
+  GitHub Pages mirror (`MIRROR_META_URL` + `MIRROR_PACK_URL`) first (event-driven
   5-minute refresh on startup, screen entry, and focus with a 30 s failure backoff
   via `PackStore`), falls back to `baxter-society/complock` GitHub Releases
-  (`ARTIFACT_META_URL` + `ARTIFACT_PACK_URL`, and `part_fallback_url` for `.z`
+  (`ARTIFACT_META_URL` + `ARTIFACT_PACK_URL`, and `part_url_for_tag` / `part_url` for `.z`
   binaries), gates every source on `schema`, `model <= MODEL_LEVEL`, `source_sha256`,
   pak completeness, `app_min <= PACK_APP_VERSION` (`PACK_APP_VERSION = 3`), and a
   no-downgrade guard against newer cached data, leaving the disk cache untouched when

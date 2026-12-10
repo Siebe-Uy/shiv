@@ -168,14 +168,14 @@ active `analyze` or `apply` call finishes.
 ## CompLock data never bumps the app
 
 Shiv fetches live CompLock pack data and Enhanced HUD++ from the `baxter-society/complock`
-Cloudflare Worker (`https://complock-mirror.luxus-1e2.workers.dev`, pinned via
+GitHub Pages mirror (`https://baxter-society.github.io/complock`, pinned via
 `COMPLOCK_MIRROR_ORIGIN`, capped at `MAX_META_BYTES` / `MAX_PACK_BYTES` /
 `MAX_ENHANCED_BYTES`) on a 5-minute event-driven cadence (startup, screen entry,
-and window focus with a 30 s failure backoff via `PackStore`), and falls back to
+and window focus with a 30 s failure backoff via `PackStore`), falls back to
 `baxter-society/complock` GitHub Releases (`meta.json`, `pack-data.json`,
-`enhanced.json`, and `.z` parts pinned via `ASSET_ORIGINS` with a no-downgrade
-guard against newer cached data) when the Worker is unreachable or lags behind,
-rather than cutting a Shiv patch release. Schema/model changes bump `model`
+`enhanced.json`, pinned via `ASSET_ORIGINS` with a no-downgrade guard against
+newer cached data), and downloads `.z` binaries from `baxter-society/complock`
+GitHub Releases rather than cutting a Shiv patch release. Schema/model changes bump `model`
 (`app_min <= PACK_APP_VERSION = 3`) in `meta.json` and resolve `requires_shiv`
 dynamically by scanning `v*` release tags for `MODEL_LEVEL`; Shiv adopts only
 when `model <= MODEL_LEVEL` and `schema` matches, and `.github/workflows/complock-watch.yml`

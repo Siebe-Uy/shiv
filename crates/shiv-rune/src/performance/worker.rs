@@ -12,8 +12,8 @@ use shiv_api::Client;
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
 use shiv_core::complock::{
-    self, BuilderPak, PackLoad, Pak, adopt_reused, claim_reusable, locate_reusable,
-    part_fallback_url, part_url, revision, unpack_pak,
+    self, BuilderPak, PackLoad, Pak, adopt_reused, claim_reusable, locate_reusable, part_url,
+    part_url_for_tag, revision, unpack_pak,
 };
 use shiv_core::drift;
 use shiv_core::game;
@@ -360,12 +360,13 @@ fn download_piece_with_fallback_blocking<S: 'static>(
 ) -> Result<(), String> {
     let write = hooks.write;
     let write_act = hooks.write_activity;
-    let full_url = part_url(raw_url).ok_or_else(|| i18n::performance_invalid_piece_url(raw_url))?;
-    let mut candidates = vec![full_url];
-    if let Some(fallback) = part_fallback_url(raw_url, release_tag)
-        && !candidates.contains(&fallback)
+    let primary_url = part_url_for_tag(raw_url, release_tag)
+        .ok_or_else(|| i18n::performance_invalid_piece_url(raw_url))?;
+    let mut candidates = vec![primary_url];
+    if let Some(latest_url) = part_url(raw_url)
+        && !candidates.contains(&latest_url)
     {
-        candidates.push(fallback);
+        candidates.push(latest_url);
     }
     let mut last_err = String::new();
     for candidate_url in &candidates {
