@@ -17,8 +17,8 @@ env:
 
 jobs:
   contract:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Rust toolchain
@@ -30,11 +30,11 @@ jobs:
         id: first
         continue-on-error: true
         run: cargo test --locked -p shiv-api --test live_api -- --ignored
-      - name: Retry once after ten minutes
+      - name: Retry once after one minute
         id: second
         if: steps.first.outcome == 'failure'
         run: |
-          sleep 600
+          sleep 60
           cargo test --locked -p shiv-api --test live_api -- --ignored
       - name: Open an issue
         if: failure() && steps.second.outcome == 'failure'

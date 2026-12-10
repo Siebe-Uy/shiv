@@ -9,7 +9,6 @@ on:
       - "DESIGN.md"
       - "README.md"
       - "cliff.toml"
-      - "crates/shiv-rune/Cargo.toml"
       - "style/**"
       - "scripts/build_site_docs.py"
       - ".github/workflows/docs.yml"

@@ -1,10 +1,10 @@
 name: Release-plz
 
-# Manages release PRs and git tags via release-plz (using `release-plz.toml`).
-# - `release-plz-pr`: opens/updates a release PR bumping `crates/shiv-rune/Cargo.toml`,
-#   `Cargo.lock`, `CHANGELOG.md`, and `packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml`.
-# - `release-plz-release`: when a release PR merges, pushes the `vX.Y.Z` tag and
-#   triggers `.github/workflows/release.yml`.
+# Single-job release-plz workflow (using `release-plz.toml`):
+# 1. `release`: when a release PR merges, pushes the `vX.Y.Z` tag and triggers
+#    `.github/workflows/release.yml`.
+# 2. `release-pr`: opens/updates the release PR bumping `crates/shiv-rune/Cargo.toml`,
+#    `Cargo.lock`, `CHANGELOG.md`, and `packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml`.
 #
 # Optional GitHub App token: set repository variable `RELEASE_PLZ_CLIENT_ID` and
 # secret `RELEASE_PLZ_APP_PRIVATE_KEY` so release PRs trigger CI checks before
@@ -16,57 +16,15 @@ on:
     paths-ignore: ["**.md", "docs/**"]
 
 jobs:
-  release-plz-release:
-    name: Release-plz release
-    if: ${{ github.repository_owner == 'baxter-society' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      pull-requests: read
-      actions: write
-    steps:
-      - name: Mint GitHub App token (optional)
-        id: app-token
-        if: vars.RELEASE_PLZ_CLIENT_ID != ''
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ vars.RELEASE_PLZ_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - name: Run release-plz
-        id: release-plz
-        uses: release-plz/action@v0.5
-        with:
-          command: release
-        env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
-      - name: Dispatch release workflow (GITHUB_TOKEN fallback)
-        if: steps.release-plz.outputs.releases_created == 'true' && steps.app-token.outputs.token == ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASES: ${{ steps.release-plz.outputs.releases }}
-        run: |
-          set -euo pipefail
-          tag=$(jq -r '.[0].tag' <<< "$RELEASES")
-          test -n "$tag" && test "$tag" != "null"
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
-
-  release-plz-pr:
-    name: Release-plz PR
+  release-plz:
+    name: Release-plz
     if: ${{ github.repository_owner == 'baxter-society' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
+      actions: write
     concurrency:
       group: release-plz-${{ github.ref }}
       cancel-in-progress: false
@@ -86,18 +44,35 @@ jobs:
           token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-      - name: Run release-plz
-        id: release-plz
+      - name: Run release-plz release
+        id: release
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+      - name: Dispatch release workflow (GITHUB_TOKEN fallback)
+        if: steps.release.outputs.releases_created == 'true' && steps.app-token.outputs.token == ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASES: ${{ steps.release.outputs.releases }}
+        run: |
+          set -euo pipefail
+          tag=$(jq -r '.[0].tag' <<< "$RELEASES")
+          test -n "$tag" && test "$tag" != "null"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+      - name: Run release-plz release-pr
+        id: release-pr
         uses: release-plz/action@v0.5
         with:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
       - name: Update Flatpak metainfo in the release PR
-        if: steps.release-plz.outputs.pr != ''
+        if: steps.release-pr.outputs.pr != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
-          PR: ${{ steps.release-plz.outputs.pr }}
+          PR: ${{ steps.release-pr.outputs.pr }}
         run: |
           set -euo pipefail
           pr_number=$(jq -r '.number // empty' <<< "$PR")

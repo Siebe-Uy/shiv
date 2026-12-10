@@ -253,13 +253,13 @@ class CiScopeTests(unittest.TestCase):
         )
 
         with_perf = cs.decide_scope(
-            event="push",
+            event="pull_request",
             usable_base=True,
             paths=paths,
             deps=DEPS,
             version_changed=True,
-            pending_release=True,
-            labels=set(),
+            pending_release=False,
+            labels={"perf"},
             file_contents=lambda _: "",
             diff_text=lambda _: "",
             release_metadata_only=True,
@@ -279,6 +279,23 @@ class CiScopeTests(unittest.TestCase):
                 "perf_base": "v0.20.0",
             },
         )
+
+        unlabeled_pr = cs.decide_scope(
+            event="pull_request",
+            usable_base=True,
+            paths=paths,
+            deps=DEPS,
+            version_changed=True,
+            pending_release=False,
+            labels=set(),
+            file_contents=lambda _: "",
+            diff_text=lambda _: "",
+            release_metadata_only=True,
+            perf_needed_for_release=True,
+            latest_tag="v0.20.0",
+        )
+        self.assertEqual(unlabeled_pr["run_perf"], "false")
+        self.assertEqual(unlabeled_pr["perf_base"], "")
 
     def test_decide_scope_runs_full_on_pending_release_code_push(self) -> None:
         got = cs.decide_scope(
