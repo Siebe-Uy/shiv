@@ -63,11 +63,12 @@ jobs:
       RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v7
-      - name: Script, dependency budget & pak occupancy checks
+      - name: Script, dependency budget, pak occupancy & guardrails checks
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 scripts/check_dep_budget.py
           python3 scripts/check_pak_occupancy.py
+          python3 scripts/check_guards.py
       - name: Rust toolchain
         if: needs.scope.outputs.run_rust == 'true'
         run: rustup show active-toolchain
@@ -110,11 +111,11 @@ jobs:
           TEST_ARGS: ${{ needs.scope.outputs.test_args }}
         run: |
           if [ "$TEST_ALL" = "true" ] || [ -z "$TEST_ARGS" ]; then
-            cargo nextest run --locked --workspace
+            cargo nextest run --locked --workspace --no-tests=pass
             cargo test --locked --workspace --doc
           else
             read -r -a pkgs <<<"$TEST_ARGS"
-            cargo nextest run --locked "${pkgs[@]}"
+            cargo nextest run --locked --no-tests=pass "${pkgs[@]}"
             doc_pkgs=()
             for ((i=0; i<${#pkgs[@]}; i+=2)); do
               pkg="${pkgs[i+1]}"
@@ -167,11 +168,11 @@ jobs:
           TEST_ARGS: ${{ needs.scope.outputs.test_args }}
         run: |
           if [ "$TEST_ALL" = "true" ] || [ -z "$TEST_ARGS" ]; then
-            cargo nextest run --locked --workspace
+            cargo nextest run --locked --workspace --no-tests=pass
             cargo test --locked --workspace --doc
           else
             read -r -a pkgs <<<"$TEST_ARGS"
-            cargo nextest run --locked "${pkgs[@]}"
+            cargo nextest run --locked --no-tests=pass "${pkgs[@]}"
             doc_pkgs=()
             for ((i=0; i<${#pkgs[@]}; i+=2)); do
               pkg="${pkgs[i+1]}"

@@ -50,7 +50,7 @@ Pick one issue or one coherent concern per PR, with its own proof.
 |---|---|
 | New pak numbers come from `pak_slot::occupied` / `pak_slot::free_slots`, never from files alone | Private `file_pak_numbers` in `pak_slot.rs` + `scripts/check_pak_occupancy.py` (`cargo test -p shiv-core --test pak_occupancy`) |
 | Every pak rename or slot allocation takes `InstallPermit`, minted only by `InstallGuard`; `addons::next_pak` is `pub(crate)` | Type system + `const fn` signature pins & compile-fail check in `crates/shiv-core/tests/install_permit.rs` |
-| No blocking I/O or `Worker body` helper calls on the UI event loop; workers never touch `thread_local!` handles and park on `Condvar` instead of polling | `crates/shiv-rune/tests/guards.rs` & `crates/shiv-app/tests/guards.rs` |
+| No blocking I/O or `Worker body` helper calls on the UI event loop; workers never touch `thread_local!` handles and park on `Condvar` instead of polling; complete locale catalogs and no hardcoded UI strings; zero UI tests in `shiv-rune` | `scripts/check_guards.py` |
 | No `unwrap`/`expect` in production code of `shiv-core`, `shiv-api`, `shiv-repair`, `shiv-app`, `shiv-rune` | `#![deny(clippy::unwrap_used, clippy::expect_used)]` at each crate root |
 | First-party crates stay clean under Clippy's pedantic group | `#![deny(clippy::pedantic)]` + `clippy.toml` (`doc-valid-idents`) |
 | CI bench diffs fail closed on empty/missing logs or >25% significant regressions | `.github/workflows/ci.yml` (`perf` job) + `scripts/bench_diff_summary.py` |
@@ -64,6 +64,7 @@ Full details and bug provenance are in `docs/code-quality.md`.
 - **Serialized persistence:** Coalesce rapid disk writes with `SerialWriter` (`shiv_app::runtime::SerialWriter`) and write atomically via `shiv_core::fs_util::write_atomic` (temp sibling + replace + `0o644` permissions).
 - **UI navigation & state:** Screen routing uses the typed `Screen` enum (`crates/shiv-rune/src/main.rs`), never raw integers. Persist user-entered inputs and `TextEdit` state on `State` structs when switching active views.
 - **External boundaries & serde:** Reject path traversal/symlinks/userinfo/downgrade redirects on untrusted inputs; bound external responses and manifests with explicit byte limits (`take(... + 1)`). Never combine `#[serde(default)]` with `skip_serializing_if` on `bool`.
+- **Testing policy (hybrid):** Keep automated tests focused on trust boundaries, filesystem/parser/format correctness, and bug regressions in `shiv-core`, `shiv-api`, `shiv-repair`, `shiv-app`, `kv-parser`, `vpkmanager`, `vpk-parser`, and `source2-model`. **No UI tests in `shiv-rune`** (`scripts/check_guards.py` enforces zero `#[test]` / `#[cfg(test)]` / `tests/` in `crates/shiv-rune/`); verify UI changes by building and running the app live.
 - **GitHub CLI:** pass `--repo baxter-society/shiv` to all `gh` commands.
 
 ## The non-negotiables

@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 
 use rune::tok::{radius, type_};
 use rune::{
-    Cursor, El, GrowthSpec, Pixels, ScrollPos, ScrollSpec, SurfaceFit, col, el, icon, row, spacer,
-    text,
+    Cursor, El, GrowthSpec, Pixels, ScrollPos, ScrollSpec, SurfaceFit, Tx, col, el, icon, row,
+    spacer, text,
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
@@ -212,7 +212,7 @@ fn content_tabs_row<S: 'static>(
                 } else {
                     p.bg.alpha(0.0)
                 }))
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     write(s).set_content_tab(tab);
                     tx.scroll_to_y("browse-scroll", 0.0);
                 }),
@@ -290,7 +290,7 @@ fn check_row_with_leading<S: 'static>(
             .font(MICRO_MONO)
             .color(p.text_subtle),
     )
-    .on_press_tx(on_press)
+    .on_press(on_press)
 }
 
 fn check_row<S: 'static>(
@@ -485,7 +485,7 @@ fn hero_popover<S: 'static>(
                 Button::new(i18n::browse_clear_all())
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         write(s).clear_heroes();
                         tx.scroll_to_y("browse-scroll", 0.0);
                     })
@@ -607,7 +607,7 @@ fn category_popover<S: 'static>(
                 Button::new(i18n::browse_clear_all())
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx| {
+                    .on_press(move |s: &mut S, tx: &mut Tx| {
                         write(s).clear_categories();
                         tx.scroll_to_y("browse-scroll", 0.0);
                     })
@@ -732,7 +732,7 @@ fn filters_popover<S: 'static>(
                         Button::new(i18n::browse_filters_reset())
                             .variant(ButtonVariant::Ghost)
                             .control_size(ControlSize::Small)
-                            .on_press_tx(move |s: &mut S, tx| {
+                            .on_press(move |s: &mut S, tx: &mut Tx| {
                                 write(s).reset_secondary_filters();
                                 tx.scroll_to_y("browse-scroll", 0.0);
                             })
@@ -828,7 +828,7 @@ fn view_mode_toggle<S: 'static>(
         .control_size(ControlSize::Regular)
         .label(i18n::browse_view_grid())
         .help(i18n::browse_view_grid())
-        .on_press_tx(move |s: &mut S, tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             set_view_mode(s, BrowseViewMode::Grid);
             tx.scroll_to_y("browse-scroll", 0.0);
         })
@@ -843,7 +843,7 @@ fn view_mode_toggle<S: 'static>(
         .control_size(ControlSize::Regular)
         .label(i18n::browse_view_list())
         .help(i18n::browse_view_list())
-        .on_press_tx(move |s: &mut S, tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             set_view_mode(s, BrowseViewMode::List);
             tx.scroll_to_y("browse-scroll", 0.0);
         })
@@ -882,7 +882,7 @@ fn active_filter_chip<S: 'static>(
                 .child(text(label).font(MICRO_MONO).color(p.text))
                 .child(icon(&icons::CLOSE, 10.0).color(p.text_muted)),
         )
-        .on_press_tx(on_remove)
+        .on_press(on_remove)
 }
 
 fn active_chips_strip<S: 'static>(
@@ -984,7 +984,7 @@ fn active_chips_strip<S: 'static>(
             Button::new(i18n::browse_clear_all())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx| {
+                .on_press(move |s: &mut S, tx: &mut Tx| {
                     write(s).clear_filters();
                     tx.scroll_to_y("browse-scroll", 0.0);
                 })
@@ -1033,7 +1033,7 @@ fn favorites_toggle_button<S: 'static>(
                         .color(if fav_on { p.accent } else { p.text }),
                 ),
         )
-        .on_press_tx(move |s: &mut S, tx| {
+        .on_press(move |s: &mut S, tx: &mut Tx| {
             write(s).set_favorites_only(!fav_on);
             tx.scroll_to_y("browse-scroll", 0.0);
         })

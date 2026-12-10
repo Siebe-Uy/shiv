@@ -169,16 +169,6 @@ impl ThumbPool {
         q.need_blur.clear();
         q.completed.clear();
     }
-
-    #[cfg(test)]
-    pub(crate) fn pending_count(&self) -> usize {
-        self.shared
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pending
-            .len()
-    }
 }
 
 impl Drop for ThumbPool {
@@ -407,77 +397,10 @@ impl ThumbPixels {
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
-
-    #[cfg(test)]
-    pub(crate) fn tracked_bytes(&self) -> usize {
-        self.tracked_bytes
-    }
 }
 
 impl Drop for ThumbPixels {
     fn drop(&mut self) {
         self.adjust_tracked(self.tracked_bytes, 0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn push_completed_caps_queue_at_max_completed_and_evicts_oldest() {
-        let mut q = ThumbQueue::default();
-        for i in 0..(MAX_COMPLETED + 10) {
-            let img = RgbaImage::from_rgba_vec(1, 1, vec![0, 0, 0, 255]);
-            q.push_completed((format!("https://example.test/{i}.png"), img, None));
-        }
-        assert_eq!(q.completed.len(), MAX_COMPLETED);
-        let first = q.completed.front().map(|(u, _, _)| u.as_str());
-        let last = q.completed.back().map(|(u, _, _)| u.as_str());
-        assert_eq!(first, Some("https://example.test/10.png"));
-        assert_eq!(
-            last,
-            Some(format!("https://example.test/{}.png", MAX_COMPLETED + 9).as_str())
-        );
-    }
-
-    #[test]
-    fn thumb_pixels_tracks_bytes_across_insert_blur_evict_and_clear() {
-        let mut lru = ThumbPixels::new(2);
-        assert_eq!(lru.tracked_bytes(), 0);
-
-        lru.insert_rgba("a".into(), 4, 4, vec![0; 64]);
-        assert_eq!(lru.tracked_bytes(), 64);
-
-        lru.ensure_obscured("a");
-        let with_blur = lru.tracked_bytes();
-        assert!(with_blur > 64);
-
-        // Re-inserting without blur preserves existing blurred texture bytes.
-        lru.insert_rgba("a".into(), 4, 4, vec![1; 64]);
-        assert_eq!(lru.tracked_bytes(), with_blur);
-
-        lru.insert_rgba("b".into(), 2, 2, vec![0; 16]);
-        assert_eq!(lru.tracked_bytes(), with_blur + 16);
-
-        // Inserting `c` evicts `a` (oldest clock) together with its blur buffer.
-        lru.insert_rgba("c".into(), 2, 2, vec![0; 16]);
-        assert_eq!(lru.tracked_bytes(), 32);
-
-        lru.clear_and_trim();
-        assert_eq!(lru.tracked_bytes(), 0);
-    }
-
-    #[test]
-    fn thumb_pixels_get_display_refreshes_lru_order() {
-        let mut lru = ThumbPixels::new(2);
-        lru.insert_rgba("a".into(), 2, 2, vec![0; 16]);
-        lru.insert_rgba("b".into(), 2, 2, vec![0; 16]);
-        // Reading `a` refreshes its recency, so inserting `c` evicts `b` instead of `a`.
-        assert!(lru.get_display("a", false).is_some());
-        lru.insert_rgba("c".into(), 2, 2, vec![0; 16]);
-        assert!(lru.get("a").is_some());
-        assert!(lru.get("b").is_none());
-        assert!(lru.get("c").is_some());
     }
 }

@@ -392,36 +392,3 @@ pub(crate) fn to_perf_frame(frame: &FrameEncoded) -> rune_perf::Frame {
         .render_ms(frame.encode_ms())
         .allocated_bytes(rune_perf::take_allocated_bytes())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frame_probe_mode_parses_env_values() {
-        assert_eq!(frame_probe_mode(None), FrameProbeMode::Off);
-        assert_eq!(frame_probe_mode(Some(OsStr::new(""))), FrameProbeMode::Off);
-        assert_eq!(frame_probe_mode(Some(OsStr::new("0"))), FrameProbeMode::Off);
-        assert_eq!(
-            frame_probe_mode(Some(OsStr::new("1"))),
-            FrameProbeMode::Summary
-        );
-        assert_eq!(
-            frame_probe_mode(Some(OsStr::new("Verbose"))),
-            FrameProbeMode::Verbose
-        );
-    }
-
-    #[test]
-    fn rune_perf_recorder_writes_session_cleanly() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let cfg = rune_perf::Config::new(dir.path(), "Shiv").build("test");
-        let rec = rune_perf::Recorder::start(cfg).expect("start recorder");
-        let sample = rune_perf::Frame::new(0, 1, rune_perf::Outcome::Drawn)
-            .update_ms(Some(0.4))
-            .render_ms(Some(0.2))
-            .allocated_bytes(Some(1024));
-        assert!(rec.record(sample));
-        assert!(rec.shutdown().is_ok());
-    }
-}

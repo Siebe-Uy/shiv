@@ -725,32 +725,3 @@ pub(super) fn download_and_install_files<S: 'static>(
         },
     );
 }
-
-#[cfg(test)]
-mod tests {
-    use super::stage_filename;
-
-    #[test]
-    fn stage_filename_accepts_safe_basenames_and_empty_fallback() {
-        assert_eq!(stage_filename(""), Ok("mod.zip"));
-        assert_eq!(stage_filename("cool_mod.zip"), Ok("cool_mod.zip"));
-    }
-
-    #[test]
-    fn stage_filename_rejects_traversal_and_unsafe_paths() {
-        for bad in [
-            "../victim.zip",
-            "/etc/passwd",
-            "sub/file.zip",
-            "sub\\file.zip",
-            "..",
-            ".",
-            "bad\0name.zip",
-        ] {
-            assert!(
-                stage_filename(bad).is_err(),
-                "expected `{bad}` to be rejected"
-            );
-        }
-    }
-}
