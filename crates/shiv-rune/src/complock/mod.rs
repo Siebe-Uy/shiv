@@ -32,8 +32,8 @@ use crate::ui_kit::{self, Tone};
 
 pub(super) const PREVIEW_W: f32 = 512.0;
 pub(super) const PREVIEW_H: f32 = 288.0;
-const PREVIEW_CACHE_CAP: usize = 8;
-const PREVIEW_BUDGET: usize = 4 * 1024 * 1024;
+const PREVIEW_CACHE_CAP: usize = 16;
+const PREVIEW_BUDGET: usize = 12 * 1024 * 1024;
 
 pub(super) const KICKER: TextStyle = TextStyle::new(10.5, 700.0).mono().tracking(0.8);
 pub(super) const PAGE_TITLE: TextStyle = TextStyle::new(22.0, 700.0);
@@ -114,9 +114,9 @@ pub(crate) struct CompLockState {
     pub(crate) enabled: BTreeSet<String>,
     pub(crate) option_choices: BTreeMap<String, String>,
     pub(crate) collapsed_groups: BTreeSet<String>,
-    pub(crate) expanded_preview: Option<String>,
+    pub(crate) expanded_previews: BTreeSet<String>,
     pub(crate) hud_gallery_open: bool,
-    pub(crate) compare_split: f32,
+    pub(crate) compare_splits: BTreeMap<String, f32>,
     pub(crate) preview_pool: ThumbPool,
     pub(crate) preview_pixels: ThumbPixels,
     pub(crate) damage_anim: DamageAnimPlayer,
@@ -145,9 +145,9 @@ impl CompLockState {
             enabled: BTreeSet::new(),
             option_choices: BTreeMap::new(),
             collapsed_groups: BTreeSet::new(),
-            expanded_preview: None,
-            hud_gallery_open: false,
-            compare_split: 0.50,
+            expanded_previews: BTreeSet::new(),
+            hud_gallery_open: true,
+            compare_splits: BTreeMap::new(),
             preview_pool,
             preview_pixels: ThumbPixels::new(PREVIEW_CACHE_CAP),
             damage_anim: DamageAnimPlayer::new(),
@@ -180,6 +180,8 @@ impl CompLockState {
         self.enabled.clear();
         self.option_choices.clear();
         self.collapsed_groups.clear();
+        self.expanded_previews.clear();
+        self.compare_splits.clear();
         for opt in self.pack.options() {
             if opt.default_on {
                 self.enabled.insert(opt.id.clone());
@@ -192,10 +194,13 @@ impl CompLockState {
             {
                 self.option_choices.insert(opt.id.clone(), def.id.clone());
             }
+            if (opt.before.is_some() && opt.after.is_some()) || !opt.pics.is_empty() {
+                self.expanded_previews.insert(opt.id.clone());
+                let split = (f32::from(opt.split.unwrap_or(50)) / 100.0).clamp(0.1, 0.9);
+                self.compare_splits.insert(opt.id.clone(), split);
+            }
         }
-        self.expanded_preview = None;
-        self.hud_gallery_open = false;
-        self.compare_split = 0.50;
+        self.hud_gallery_open = true;
         self.recompute_fov_stops();
         self.recompute_derived();
         self.sync_damage_anim();
@@ -213,11 +218,15 @@ impl CompLockState {
         self.section = section;
         fov.clone_into(&mut self.fov_value);
         self.enabled.insert("lowdetailmap".to_owned());
-        self.expanded_preview = expanded_option.map(ToOwned::to_owned);
+        self.expanded_previews.clear();
+        if let Some(id) = expanded_option {
+            self.expanded_previews.insert(id.to_owned());
+            self.compare_splits
+                .insert(id.to_owned(), split.clamp(0.05, 0.95));
+        }
         self.live = false;
         self.damage_anim.set_active(false);
         self.hud_gallery_open = hud_gallery;
-        self.compare_split = split.clamp(0.0, 1.0);
         self.recompute_derived();
         samples::seed_complock_previews(&mut self.preview_pixels, &self.pack);
     }
@@ -375,12 +384,25 @@ impl CompLockState {
     }
 
     pub(crate) fn toggle_preview(&mut self, option_id: &str, default_split: u8) {
-        if self.expanded_preview.as_deref() == Some(option_id) {
-            self.expanded_preview = None;
-        } else {
-            self.expanded_preview = Some(option_id.to_owned());
-            self.compare_split = (f32::from(default_split) / 100.0).clamp(0.1, 0.9);
+        if !self.expanded_previews.remove(option_id) {
+            self.expanded_previews.insert(option_id.to_owned());
+            self.compare_splits
+                .entry(option_id.to_owned())
+                .or_insert_with(|| (f32::from(default_split) / 100.0).clamp(0.1, 0.9));
         }
+    }
+
+    pub(crate) fn compare_split_for(&self, option_id: &str, default_split: u8) -> f32 {
+        self.compare_splits
+            .get(option_id)
+            .copied()
+            .unwrap_or_else(|| f32::from(default_split) / 100.0)
+            .clamp(0.05, 0.95)
+    }
+
+    pub(crate) fn set_compare_split(&mut self, option_id: &str, ratio: f32) {
+        self.compare_splits
+            .insert(option_id.to_owned(), ratio.clamp(0.05, 0.95));
     }
 
     pub(crate) fn set_fov(&mut self, value: &str) {
