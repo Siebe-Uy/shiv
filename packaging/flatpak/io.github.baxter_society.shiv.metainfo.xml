@@ -25,6 +25,11 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.22.0" date="2026-12-10">
+      <description>
+        <p>native Discord Rich Presence, Browse hero head icons, and screenshot fixes</p>
+      </description>
+    </release>
     <release version="0.21.0" date="2026-12-09">
       <description>
         <p>redesign Mod Catalog to DMM Mods Store layout and fix hero/category filters</p>
