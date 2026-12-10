@@ -1,5 +1,6 @@
-//! Mod Repair state, filters, showcase fixtures, and host hooks.
+//! Mod Repair state, filters, multi-select, showcase fixtures, and host hooks.
 
+mod conflicts;
 pub(crate) mod view;
 pub(crate) mod worker;
 
@@ -35,6 +36,16 @@ pub(crate) enum StatusFilter {
     Works,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ConflictFilter {
+    #[default]
+    All,
+    Localization,
+    Data,
+    Overlaps,
+    Diagnostics,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConfirmAction {
     Remove,
@@ -60,8 +71,12 @@ pub(crate) struct RepairState {
     pub(crate) tab: RepairTab,
     pub(crate) filter: StatusFilter,
     pub(crate) search: TextEdit,
+    pub(crate) conflict_filter: ConflictFilter,
+    pub(crate) conflict_search: TextEdit,
     pub(crate) mods: Vec<ModHealth>,
+    pub(crate) selected_mods: BTreeSet<String>,
     pub(crate) expanded_mods: BTreeSet<String>,
+    pub(crate) expanded_backups: BTreeSet<String>,
     pub(crate) game_build: Option<u64>,
     pub(crate) overlay_state: OverlayState,
     pub(crate) can_undo: bool,
@@ -87,8 +102,12 @@ impl RepairState {
             tab: RepairTab::Compatibility,
             filter: StatusFilter::All,
             search: TextEdit::new(""),
+            conflict_filter: ConflictFilter::All,
+            conflict_search: TextEdit::new(""),
             mods: Vec::new(),
+            selected_mods: BTreeSet::new(),
             expanded_mods: BTreeSet::new(),
+            expanded_backups: BTreeSet::new(),
             game_build: None,
             overlay_state: OverlayState::Absent,
             can_undo: false,
@@ -157,6 +176,14 @@ impl RepairState {
             .count()
     }
 
+    pub(crate) fn broken_enabled_ids(&self) -> Vec<ModId> {
+        self.mods
+            .iter()
+            .filter(|m| m.enabled && (m.status == RepairStatus::NeedsUpdate || m.has_crash_risk()))
+            .map(|m| m.mod_id.clone())
+            .collect()
+    }
+
     pub(crate) fn folder_issue_count(&self) -> usize {
         self.folder_findings.len()
     }
@@ -180,9 +207,71 @@ impl RepairState {
         self.draft_resolutions.clear();
     }
 
+    pub(crate) fn prune_selection(&mut self) {
+        let valid: BTreeSet<&str> = self.mods.iter().map(|m| m.mod_id.as_str()).collect();
+        self.selected_mods.retain(|id| valid.contains(id.as_str()));
+    }
+
+    pub(crate) fn toggle_select_mod(&mut self, id: &str) {
+        if !self.selected_mods.remove(id) {
+            self.selected_mods.insert(id.to_owned());
+        }
+    }
+
+    pub(crate) fn select_all_visible(&mut self) {
+        let ids: Vec<String> = self
+            .filtered_sorted_mods()
+            .into_iter()
+            .map(|m| m.mod_id.clone())
+            .collect();
+        self.selected_mods.extend(ids);
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.selected_mods.clear();
+    }
+
+    pub(crate) fn selected_repairable_ids(&self) -> Vec<ModId> {
+        self.mods
+            .iter()
+            .filter(|m| {
+                m.enabled
+                    && self.selected_mods.contains(&m.mod_id)
+                    && (m.is_repairable() || m.status == RepairStatus::OriginalFiles)
+            })
+            .map(|m| m.mod_id.clone())
+            .collect()
+    }
+
+    pub(crate) fn selected_disableable_ids(&self) -> Vec<ModId> {
+        self.mods
+            .iter()
+            .filter(|m| m.enabled && self.selected_mods.contains(&m.mod_id))
+            .map(|m| m.mod_id.clone())
+            .collect()
+    }
+
+    pub(crate) fn selected_opt_out_ids(&self) -> Vec<ModId> {
+        self.mods
+            .iter()
+            .filter(|m| {
+                m.enabled
+                    && self.selected_mods.contains(&m.mod_id)
+                    && (m.is_repairable() || m.status == RepairStatus::Fixed)
+            })
+            .map(|m| m.mod_id.clone())
+            .collect()
+    }
+
     pub(crate) fn toggle_expanded_mod(&mut self, id: &str) {
         if !self.expanded_mods.remove(id) {
             self.expanded_mods.insert(id.to_owned());
+        }
+    }
+
+    pub(crate) fn toggle_expanded_backup(&mut self, name: &str) {
+        if !self.expanded_backups.remove(name) {
+            self.expanded_backups.insert(name.to_owned());
         }
     }
 
@@ -242,12 +331,34 @@ impl RepairState {
         out
     }
 
+    pub(crate) fn apply_targets_for_selected(&self, selected: &[ModId]) -> Vec<ModId> {
+        let mut out: Vec<ModId> = self
+            .mods
+            .iter()
+            .filter(|m| {
+                m.enabled
+                    && (m.status == RepairStatus::Fixed
+                        || selected.iter().any(|id| id == &m.mod_id))
+            })
+            .map(|m| m.mod_id.clone())
+            .collect();
+        for id in selected {
+            if !out.iter().any(|x| x == id) {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
     pub(crate) fn seed_showcase(&mut self) {
         self.scanning = false;
         self.busy = false;
         self.analyzing_review = false;
         self.tab = RepairTab::Compatibility;
         self.filter = StatusFilter::All;
+        self.conflict_filter = ConflictFilter::All;
+        self.selected_mods.clear();
+        self.expanded_backups.clear();
         self.game_build = Some(6120);
         self.overlay_state = OverlayState::Stale;
         self.can_undo = true;
@@ -428,6 +539,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) set_auto_fix: fn(&mut S, bool),
     pub(crate) on_repair_changed: fn(&mut S, String, Vec<String>),
     pub(crate) on_scan_updated: fn(&mut S),
+    pub(crate) open_installed: fn(&mut S),
 }
 
 impl<S: 'static> Clone for Hooks<S> {

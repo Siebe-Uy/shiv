@@ -41,6 +41,10 @@ pub enum ProfileError {
     Unknown,
     #[error("the active profile cannot be deleted; switch to another first")]
     DeleteActive,
+    #[error("mod {0:?} was not found in this profile")]
+    ModNotFound(String),
+    #[error(transparent)]
+    Addons(#[from] crate::addons::AddonsError),
     #[error(transparent)]
     Install(#[from] crate::install::InstallError),
     #[error("file error: {0}")]
@@ -79,6 +83,57 @@ pub struct ProfileSummary {
     pub enabled_mods: usize,
     pub total_bytes: u64,
     pub mods: Vec<ProfileModEntry>,
+}
+
+/// Difference between a base profile (typically the active profile) and a target profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileDiff {
+    /// Mods present in `target` that are absent in `base`.
+    pub added: Vec<ProfileModEntry>,
+    /// Mods present in `base` that are absent in `target`.
+    pub removed: Vec<ProfileModEntry>,
+    /// Mods present in both whose enabled state differs: `(target_entry, base_enabled)`.
+    pub toggled: Vec<(ProfileModEntry, bool)>,
+}
+
+impl ProfileDiff {
+    /// True when both profiles contain the same mods with identical enabled states.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.toggled.is_empty()
+    }
+}
+
+/// Compare `target` against `base` (pure, zero disk I/O).
+#[must_use]
+pub fn diff_summaries(base: &ProfileSummary, target: &ProfileSummary) -> ProfileDiff {
+    let base_by_id: std::collections::HashMap<&str, &ProfileModEntry> =
+        base.mods.iter().map(|m| (m.mod_id.as_str(), m)).collect();
+    let target_ids: std::collections::HashSet<&str> =
+        target.mods.iter().map(|m| m.mod_id.as_str()).collect();
+
+    let mut added = Vec::new();
+    let mut toggled = Vec::new();
+    for m in &target.mods {
+        match base_by_id.get(m.mod_id.as_str()) {
+            None => added.push(m.clone()),
+            Some(base_m) if base_m.enabled != m.enabled => {
+                toggled.push((m.clone(), base_m.enabled));
+            }
+            Some(_) => {}
+        }
+    }
+    let removed = base
+        .mods
+        .iter()
+        .filter(|m| !target_ids.contains(m.mod_id.as_str()))
+        .cloned()
+        .collect();
+    ProfileDiff {
+        added,
+        removed,
+        toggled,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -559,6 +614,46 @@ pub fn inspect_profile(paths: &GamePaths, id: &str) -> Result<ProfileSummary, Pr
         total_bytes,
         mods,
     })
+}
+
+/// Enable or disable `mod_id` inside profile `profile_id` (active or inactive)
+/// across all of its shards.
+///
+/// # Errors
+///
+/// Returns [`ProfileError::Unknown`] if `profile_id` does not exist,
+/// [`ProfileError::ModNotFound`] if `mod_id` is not in that profile, or
+/// [`ProfileError::Addons`] / [`ProfileError::Io`] on rename errors.
+pub fn set_mod_enabled(
+    paths: &GamePaths,
+    profile_id: &str,
+    mod_id: &str,
+    enabled: bool,
+) -> Result<(), ProfileError> {
+    let dirs = collect_profile_dirs(paths, profile_id)?;
+    for dir in dirs {
+        for m in crate::sidecar::group(&dir) {
+            let matched = if let Some(sc) = &m.sidecar {
+                sc.mod_id == mod_id
+            } else if let Some(first) = m.vpks.first() {
+                let name = first
+                    .file
+                    .file_name()
+                    .map_or_default(|n| n.to_string_lossy().into_owned());
+                let stem = name.strip_suffix(".disabled").unwrap_or(&name);
+                format!("file:{stem}") == mod_id
+            } else {
+                false
+            };
+            if matched {
+                for vpk in &m.vpks {
+                    crate::addons::set_enabled(vpk, enabled)?;
+                }
+                return Ok(());
+            }
+        }
+    }
+    Err(ProfileError::ModNotFound(mod_id.to_owned()))
 }
 
 /// Whether profiles are turned on: `addons` is a link to one of ours.
@@ -1306,5 +1401,102 @@ mod tests {
         assert_eq!(summary.total_bytes, 60);
         let ordered: Vec<&str> = summary.mods.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(ordered, ["pak02_dir.vpk", "pak05_dir.vpk", "pak01_dir.vpk"]);
+    }
+
+    #[test]
+    fn diff_summaries_reports_added_removed_and_toggled_mods() {
+        let entry = |id: &str, enabled: bool| ProfileModEntry {
+            mod_id: id.into(),
+            name: id.into(),
+            version: None,
+            enabled,
+            pak_numbers: vec![1],
+            size_bytes: 10,
+            source_name: None,
+            is_audio: false,
+        };
+        let base = ProfileSummary {
+            total_mods: 3,
+            enabled_mods: 2,
+            total_bytes: 30,
+            mods: vec![
+                entry("same", true),
+                entry("flipped", true),
+                entry("only-base", false),
+            ],
+        };
+        let target = ProfileSummary {
+            total_mods: 3,
+            enabled_mods: 2,
+            total_bytes: 30,
+            mods: vec![
+                entry("same", true),
+                entry("flipped", false),
+                entry("only-target", true),
+            ],
+        };
+        let diff = diff_summaries(&base, &target);
+        assert!(!diff.is_empty());
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.added[0].mod_id, "only-target");
+        assert_eq!(diff.removed.len(), 1);
+        assert_eq!(diff.removed[0].mod_id, "only-base");
+        assert_eq!(diff.toggled.len(), 1);
+        assert_eq!(diff.toggled[0].0.mod_id, "flipped");
+        assert!(!diff.toggled[0].0.enabled);
+        assert!(diff.toggled[0].1);
+
+        assert!(diff_summaries(&base, &base).is_empty());
+    }
+
+    #[test]
+    fn set_mod_enabled_toggles_mods_in_active_and_inactive_profiles() {
+        let (_d, paths) = game();
+        load(&paths).unwrap();
+        let alt = create(&paths, "Alt").unwrap();
+        let alt_dir = folder(&paths, &alt.id);
+        touch(&alt_dir, "pak01_dir.vpk");
+        crate::sidecar::write(
+            &alt_dir,
+            &crate::sidecar::Sidecar {
+                mod_id: "m1".into(),
+                name: "Mod One".into(),
+                version: None,
+                version_label: None,
+                thumbnail_url: None,
+                vpks: vec!["pak01_dir.vpk".into()],
+                nsfw: None,
+                hero: None,
+                category: None,
+                notes: None,
+                source: None,
+                stamps: None,
+                unverified: None,
+                files: None,
+                position_locked: None,
+            },
+        )
+        .unwrap();
+        touch(&alt_dir, "pak02_dir.vpk");
+
+        // Toggle managed mod in inactive profile.
+        set_mod_enabled(&paths, &alt.id, "m1", false).unwrap();
+        assert!(alt_dir.join("pak01_dir.vpk.disabled").is_file());
+        set_mod_enabled(&paths, &alt.id, "m1", true).unwrap();
+        assert!(alt_dir.join("pak01_dir.vpk").is_file());
+
+        // Toggle unmanaged mod via `file:<stem>` id.
+        set_mod_enabled(&paths, &alt.id, "file:pak02_dir.vpk", false).unwrap();
+        assert!(alt_dir.join("pak02_dir.vpk.disabled").is_file());
+
+        // Missing mod returns ModNotFound; unknown profile returns Unknown.
+        assert!(matches!(
+            set_mod_enabled(&paths, &alt.id, "nope", false),
+            Err(ProfileError::ModNotFound(_))
+        ));
+        assert!(matches!(
+            set_mod_enabled(&paths, "nonexistent", "m1", false),
+            Err(ProfileError::Unknown)
+        ));
     }
 }

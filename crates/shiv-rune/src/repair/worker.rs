@@ -113,6 +113,7 @@ pub(crate) fn scan_if_needed<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>
                         r.folder_findings = b.findings;
                         r.quarantined = b.quarantined;
                         r.backups = b.backups;
+                        r.prune_selection();
                         on_scan_updated(app);
                     }
                     Ok(Ok(None)) => {}
@@ -131,23 +132,32 @@ pub(crate) fn scan_if_needed<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>
 
 pub(crate) fn run_apply_safe<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let ids = (hooks.write)(s).safe_apply_targets(None);
-    run_apply_targets(s, ids, None, false, hooks);
+    run_apply_targets(s, ids, Vec::new(), false, hooks);
 }
 
 pub(crate) fn run_apply_single<S: 'static>(s: &mut S, mod_id: ModId, hooks: Hooks<S>) {
     let ids = (hooks.write)(s).safe_apply_targets(Some(&mod_id));
-    run_apply_targets(s, ids, Some(mod_id), false, hooks);
+    run_apply_targets(s, ids, vec![mod_id], false, hooks);
+}
+
+pub(crate) fn run_apply_selected<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let selected = (hooks.write)(s).selected_repairable_ids();
+    if selected.is_empty() {
+        return;
+    }
+    let ids = (hooks.write)(s).apply_targets_for_selected(&selected);
+    run_apply_targets(s, ids, selected, false, hooks);
 }
 
 pub(crate) fn apply_with_resolutions<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let ids = (hooks.write)(s).safe_apply_targets(None);
-    run_apply_targets(s, ids, None, true, hooks);
+    run_apply_targets(s, ids, Vec::new(), true, hooks);
 }
 
 fn run_apply_targets<S: 'static>(
     s: &mut S,
     ids: Vec<ModId>,
-    clear_opt_out_id: Option<ModId>,
+    clear_opt_out_ids: Vec<ModId>,
     save_draft_resolutions: bool,
     hooks: Hooks<S>,
 ) {
@@ -179,7 +189,7 @@ fn run_apply_targets<S: 'static>(
         "shiv-rune-repair-apply",
         move || -> Result<ActionResult, String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
-            if let Some(id) = clear_opt_out_id {
+            for id in clear_opt_out_ids {
                 set_mod_opted_out(&paths, &id, false).map_err(|e| e.to_string())?;
             }
             if let Some(ref res) = drafts {
@@ -424,8 +434,12 @@ pub(crate) fn toggle_original_files<S: 'static>(
 }
 
 pub(crate) fn disable_mod<S: 'static>(s: &mut S, mod_id: ModId, hooks: Hooks<S>) {
+    run_bulk_disable(s, vec![mod_id], hooks);
+}
+
+pub(crate) fn run_bulk_disable<S: 'static>(s: &mut S, mod_ids: Vec<ModId>, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).busy || write(s).scanning {
+    if write(s).busy || write(s).scanning || mod_ids.is_empty() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
@@ -436,48 +450,134 @@ pub(crate) fn disable_mod<S: 'static>(s: &mut S, mod_id: ModId, hooks: Hooks<S>)
 
     spawn_worker(
         "shiv-rune-repair-disable",
-        move || -> Result<(), String> {
+        move || -> Result<usize, String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             if game::running_at(&paths.root) {
                 return Err(i18n::repair_game_running_locked().into());
             }
             let _guard = InstallGuard::acquire(&paths.addons).map_err(|e| e.to_string())?;
-            let found = sidecar::group(&paths.addons).into_iter().find(|g| {
-                if let Some(sc) = &g.sidecar {
-                    sc.mod_id == mod_id
-                } else if let Some(first) = g.vpks.first() {
-                    let name = first
-                        .file
-                        .file_name()
-                        .map_or_default(|n| n.to_string_lossy().into_owned());
-                    let stem = name.strip_suffix(".disabled").unwrap_or(&name);
-                    format!("file:{stem}") == mod_id
-                } else {
-                    false
+            let grouped = sidecar::group_all_shards(&paths.addons);
+            let mut disabled = 0usize;
+            for target_id in &mod_ids {
+                let found = grouped.iter().find(|g| {
+                    if let Some(sc) = &g.sidecar {
+                        &sc.mod_id == target_id
+                    } else if let Some(first) = g.vpks.first() {
+                        let name = first
+                            .file
+                            .file_name()
+                            .map_or_default(|n| n.to_string_lossy().into_owned());
+                        let stem = name.strip_suffix(".disabled").unwrap_or(&name);
+                        format!("file:{stem}") == *target_id
+                    } else {
+                        false
+                    }
+                });
+                let Some(installed) = found else {
+                    continue;
+                };
+                for vpk in &installed.vpks {
+                    addons::set_enabled(vpk, false).map_err(|e| e.to_string())?;
                 }
-            });
-            let Some(installed) = found else {
-                return Err(i18n::installed_err_mod_missing().into());
-            };
-            for vpk in &installed.vpks {
-                addons::set_enabled(vpk, false).map_err(|e| e.to_string())?;
+                disabled += 1;
             }
-            Ok(())
+            if disabled == 0 {
+                return Err(i18n::installed_err_mod_missing().into());
+            }
+            Ok(disabled)
         },
         move |res| {
             handle.update(move |app, _| {
                 let r = write(app);
                 r.busy = false;
                 match res {
-                    Ok(Ok(())) => {
+                    Ok(Ok(count)) => {
+                        r.clear_selection();
                         r.invalidate_signature();
                         r.clear_review();
+                        let msg = if count == 1 {
+                            i18n::repair_mod_disabled_banner().to_owned()
+                        } else {
+                            i18n::repair_bulk_disabled_done(count)
+                        };
+                        r.result_banner = Some((Tone::Info, msg.clone(), Vec::new()));
+                        on_changed(app, msg, Vec::new());
+                        scan_if_needed(app, true, hooks);
+                    }
+                    Ok(Err(err)) | Err(err) => {
                         r.result_banner = Some((
-                            Tone::Info,
-                            i18n::repair_mod_disabled_banner().into(),
-                            Vec::new(),
+                            Tone::Danger,
+                            i18n::repair_result_action_failed().into(),
+                            vec![err],
                         ));
-                        on_changed(app, i18n::repair_mod_disabled_banner().into(), Vec::new());
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn run_bulk_original_files<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    let write = hooks.write;
+    if write(s).busy || write(s).scanning {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let opt_out_ids = write(s).selected_opt_out_ids();
+    if opt_out_ids.is_empty() {
+        return;
+    }
+    let had_fixed = write(s).mods.iter().any(|m| {
+        m.status == shiv_repair::RepairStatus::Fixed && opt_out_ids.iter().any(|id| id == &m.mod_id)
+    });
+    let mut target_ids = write(s).safe_apply_targets(None);
+    target_ids.retain(|id| !opt_out_ids.iter().any(|o| o == id));
+    write(s).busy = true;
+    let on_changed = hooks.on_repair_changed;
+
+    spawn_worker(
+        "shiv-rune-repair-opt-bulk",
+        move || -> Result<Option<FixReport>, String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::repair_game_running_locked().into());
+            }
+            for id in &opt_out_ids {
+                set_mod_opted_out(&paths, id, true).map_err(|e| e.to_string())?;
+            }
+            if had_fixed {
+                let rep =
+                    apply_with_progress(&paths, &target_ids, None, game_running_here, &|_| {})
+                        .map_err(|e| e.to_string())?;
+                return Ok(Some(rep));
+            }
+            Ok(None)
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let r = write(app);
+                r.busy = false;
+                match res {
+                    Ok(Ok(Some(rep))) => {
+                        r.clear_selection();
+                        let summary =
+                            i18n::repair_result_applied_summary(rep.fixed.len(), rep.packed_files);
+                        r.result_banner = Some((
+                            Tone::Ok,
+                            i18n::repair_result_opt_updated().into(),
+                            vec![summary.clone()],
+                        ));
+                        r.invalidate_signature();
+                        r.clear_review();
+                        on_changed(app, summary, Vec::new());
+                        scan_if_needed(app, true, hooks);
+                    }
+                    Ok(Ok(None)) => {
+                        r.clear_selection();
+                        r.invalidate_signature();
+                        r.clear_review();
                         scan_if_needed(app, true, hooks);
                     }
                     Ok(Err(err)) | Err(err) => {
@@ -599,6 +699,10 @@ pub(crate) fn copy_diagnostics<S: 'static>(
     });
 }
 
+pub(crate) fn fix_all_safe_health<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+    run_folder_task(s, hooks, FolderOp::FixAllSafe);
+}
+
 pub(crate) fn fix_gameinfo_mount<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     run_folder_task(s, hooks, FolderOp::FixMount);
 }
@@ -676,6 +780,7 @@ pub(crate) fn open_backups_folder<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 }
 
 enum FolderOp {
+    FixAllSafe,
     FixMount,
     CleanPartials,
     QuarantineBroken,
@@ -700,6 +805,13 @@ fn run_folder_task<S: 'static>(s: &mut S, hooks: Hooks<S>, op: FolderOp) {
         move || -> Result<String, String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             match op {
+                FolderOp::FixAllSafe => {
+                    fix_addons_mount(&paths).map_err(|e| e.to_string())?;
+                    let rep = health::clean_partials_with(&paths, game_running_here)?;
+                    Ok(i18n::repair_health_fixed_all_banner(
+                        rep.removed_partials.len(),
+                    ))
+                }
                 FolderOp::FixMount => {
                     fix_addons_mount(&paths).map_err(|e| e.to_string())?;
                     Ok(i18n::repair_health_mount_fixed().into())

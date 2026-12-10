@@ -1981,6 +1981,7 @@ pub(crate) fn repair_hooks() -> repair::Hooks<State> {
             s.installed.set_health_map(s.repair.health_map());
             s.launch.fixable_mods = s.repair.safe_fixable_count();
         },
+        open_installed: |s| s.set_screen(Screen::Installed),
     }
 }
 
@@ -1992,6 +1993,7 @@ pub(crate) fn profiles_hooks() -> profiles::Hooks<State> {
         catalog_snapshot: |s| s.browse.mods_arc(),
         on_switched: State::on_profiles_switched,
         open_profiles_screen: |s| s.set_screen(Screen::Profiles),
+        open_installed_screen: |s| s.set_screen(Screen::Installed),
     }
 }
 

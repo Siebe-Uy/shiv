@@ -101,24 +101,44 @@ pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     }
     let profile_id = modal.profile_id.clone();
+    let clone_from_id = modal.clone_from_id.clone();
+    let switch_after = modal.switch_after;
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
+    let on_switched = hooks.on_switched;
     write(s).busy = true;
 
     spawn_worker(
         "shiv-rune-profile-save",
-        move || -> Result<String, String> {
+        move || -> Result<(String, bool), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
             let desc_opt = (!desc.is_empty()).then_some(desc.as_str());
             if let Some(id) = profile_id {
                 let updated =
                     profiles::update(&paths, &id, &name, desc_opt).map_err(|e| e.to_string())?;
-                Ok(i18n::profiles_updated_banner(&updated.name))
+                return Ok((i18n::profiles_updated_banner(&updated.name), false));
+            }
+            if (clone_from_id.is_some() || switch_after) && game::running_at(&paths.root) {
+                return Err(i18n::profiles_game_running_locked().into());
+            }
+            let created = if let Some(src_id) = clone_from_id {
+                let dup = profiles::duplicate(&paths, &src_id, &name).map_err(|e| e.to_string())?;
+                if desc_opt.is_some() {
+                    profiles::update(&paths, &dup.id, &dup.name, desc_opt)
+                        .map_err(|e| e.to_string())?
+                } else {
+                    dup
+                }
             } else {
-                let created = profiles::create_with_description(&paths, &name, desc_opt)
-                    .map_err(|e| e.to_string())?;
-                Ok(i18n::profiles_created_banner(&created.name))
+                profiles::create_with_description(&paths, &name, desc_opt)
+                    .map_err(|e| e.to_string())?
+            };
+            if switch_after {
+                profiles::switch(&paths, &created.id).map_err(|e| e.to_string())?;
+                Ok((i18n::profiles_switched_banner(&created.name), true))
+            } else {
+                Ok((i18n::profiles_created_banner(&created.name), false))
             }
         },
         move |res| {
@@ -126,10 +146,13 @@ pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 let p = write(app);
                 p.busy = false;
                 match res {
-                    Ok(Ok(msg)) => {
+                    Ok(Ok((msg, switched))) => {
                         p.edit_modal = None;
                         p.banner = Some((Tone::Ok, msg));
                         refresh(app, true, hooks);
+                        if switched {
+                            on_switched(app);
+                        }
                     }
                     Ok(Err(err)) | Err(err) => {
                         if let Some(m) = &mut p.edit_modal {
@@ -137,6 +160,54 @@ pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         } else {
                             p.banner = Some((Tone::Danger, err));
                         }
+                    }
+                }
+            });
+        },
+    );
+}
+
+pub(crate) fn toggle_profile_mod<S: 'static>(
+    s: &mut S,
+    profile_id: String,
+    mod_id: String,
+    enabled: bool,
+    hooks: Hooks<S>,
+) {
+    let write = hooks.write;
+    if write(s).busy {
+        return;
+    }
+    let Some(handle) = (hooks.handle_of)(s) else {
+        return;
+    };
+    let is_active = write(s).active_id == profile_id;
+    let on_switched = hooks.on_switched;
+    write(s).busy = true;
+
+    spawn_worker(
+        "shiv-rune-profile-toggle-mod",
+        move || -> Result<(), String> {
+            let paths = locate_game().map_err(|e| e.to_string())?;
+            if game::running_at(&paths.root) {
+                return Err(i18n::profiles_game_running_locked().into());
+            }
+            profiles::set_mod_enabled(&paths, &profile_id, &mod_id, enabled)
+                .map_err(|e| e.to_string())
+        },
+        move |res| {
+            handle.update(move |app, _| {
+                let p = write(app);
+                p.busy = false;
+                match res {
+                    Ok(Ok(())) => {
+                        refresh(app, true, hooks);
+                        if is_active {
+                            on_switched(app);
+                        }
+                    }
+                    Ok(Err(err)) | Err(err) => {
+                        p.banner = Some((Tone::Danger, err));
                     }
                 }
             });
@@ -156,7 +227,7 @@ pub(crate) fn switch_profile<S: 'static>(s: &mut S, id: String, hooks: Hooks<S>)
     let st = write(s);
     st.busy = true;
     st.picker_open = false;
-    st.deleting_id = None;
+    st.delete_modal = None;
     let on_switched = hooks.on_switched;
     let target_name = st
         .rows
@@ -247,7 +318,7 @@ pub(crate) fn delete_profile<S: 'static>(s: &mut S, id: String, name: String, ho
     };
     let st = write(s);
     st.busy = true;
-    st.deleting_id = None;
+    st.delete_modal = None;
 
     spawn_worker(
         "shiv-rune-profile-delete",
@@ -1143,12 +1214,11 @@ pub(crate) fn generate_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let Some(modal) = write(s).share_modal.as_mut() else {
         return;
     };
-    if modal.busy || modal.shareable_mods.is_empty() {
+    let (mods, load_order) = modal.selected_payload();
+    if modal.busy || mods.is_empty() {
         return;
     }
     let name = modal.profile_name.clone();
-    let mods = modal.shareable_mods.clone();
-    let load_order = modal.load_order.clone();
     modal.busy = true;
     modal.error = None;
 

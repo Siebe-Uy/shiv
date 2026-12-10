@@ -134,6 +134,7 @@ PREFIX_RULES: dict[str, tuple[tuple[str, ...], str]] = {
             "commit_staged_with_description(",
             "inspect_profile(",
             "folder_of(",
+            "set_mod_enabled(",
         ),
         FILE_RULE,
     ),
