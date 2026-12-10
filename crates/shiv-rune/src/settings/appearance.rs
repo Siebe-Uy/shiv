@@ -13,7 +13,7 @@ use crate::theme::{ColorMode, Palette, ThemeId, resolve_palette};
 
 pub(super) fn appearance_card<S: 'static>(
     ctx: &ViewCtx<'_>,
-    hooks: Hooks<S>,
+    hooks: &Hooks<S>,
     select_layer: &mut Vec<El>,
 ) -> El {
     let p = ctx.p;
@@ -56,7 +56,7 @@ pub(super) fn appearance_card<S: 'static>(
 
 pub(super) fn navigation_visibility_card<S: 'static>(
     ctx: &ViewCtx<'_>,
-    hooks: Hooks<S>,
+    hooks: &Hooks<S>,
     select_layer: &mut Vec<El>,
 ) -> El {
     let p = ctx.p;
@@ -83,7 +83,7 @@ pub(super) fn navigation_visibility_card<S: 'static>(
         )
 }
 
-fn mode_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+fn mode_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let labels: Vec<&'static str> = ColorMode::ALL.into_iter().map(i18n::mode_name).collect();
     let selected = ColorMode::ALL
         .iter()
@@ -202,7 +202,7 @@ fn theme_card<S: 'static>(t: ThemeId, ctx: &ViewCtx<'_>, on_theme: fn(&mut S, Th
     card.on_press(move |s: &mut S| on_theme(s, t))
 }
 
-fn theme_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+fn theme_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let cols = if ctx.stage_width >= 1000.0 { 3 } else { 2 };
     let mut grid = col().w_full().gap(10.0);
     for chunk in ThemeId::ALL.chunks(cols) {
@@ -229,7 +229,7 @@ fn theme_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
 
 fn language_section<S: 'static>(
     ctx: &ViewCtx<'_>,
-    hooks: Hooks<S>,
+    hooks: &Hooks<S>,
     select_layer: &mut Vec<El>,
 ) -> El {
     let (p, kit, ui, pref) = (ctx.p, ctx.kit, ctx.ui, ctx.prefs.lang);
@@ -296,7 +296,7 @@ fn startup_screen_label(screen: StartupScreen) -> &'static str {
 
 fn startup_section<S: 'static>(
     ctx: &ViewCtx<'_>,
-    hooks: Hooks<S>,
+    hooks: &Hooks<S>,
     select_layer: &mut Vec<El>,
 ) -> El {
     let (p, kit, ui, app) = (ctx.p, ctx.kit, ctx.ui, ctx.app);
@@ -360,7 +360,7 @@ fn startup_section<S: 'static>(
         )
 }
 
-fn nav_layout_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+fn nav_layout_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let (p, kit, app, prefs) = (ctx.p, ctx.kit, ctx.app, ctx.prefs);
     let labels: Vec<&'static str> = NavLayout::ALL
         .into_iter()
@@ -501,7 +501,7 @@ fn tracker_chip<S: 'static>(
         .on_press(move |s: &mut S| toggle_site(s, site, !on))
 }
 
-fn section_chips_grid<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+fn section_chips_grid<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let (p, app) = (ctx.p, ctx.app);
     let on_toggle = hooks.toggle_section;
     let mut items: Vec<(
@@ -577,7 +577,7 @@ fn section_chips_grid<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
     sec_grid
 }
 
-fn tracker_chips_grid<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+fn tracker_chips_grid<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let (p, app) = (ctx.p, ctx.app);
     let toggle_site = hooks.toggle_tracker_site;
     let mut tracker_grid = col().w_full().gap(8.0);
@@ -598,7 +598,7 @@ fn tracker_chips_grid<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
     tracker_grid
 }
 
-pub(super) fn visibility_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: Hooks<S>) -> El {
+pub(super) fn visibility_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let p = ctx.p;
     col()
         .w_full()

@@ -3353,3 +3353,65 @@ pub(crate) fn complock_builder_kind_hitsound() -> &'static str {
 pub(crate) fn complock_builder_kind_hpbars() -> &'static str {
     tr(k!("complock.builder_kind_hpbars"))
 }
+
+pub(crate) fn settings_rpc_kicker() -> &'static str {
+    tr(k!("settings.rpc.kicker"))
+}
+
+pub(crate) fn settings_rpc_enable() -> &'static str {
+    tr(k!("settings.rpc.enable"))
+}
+
+pub(crate) fn settings_rpc_show_hero() -> &'static str {
+    tr(k!("settings.rpc.show_hero"))
+}
+
+pub(crate) fn settings_rpc_show_timer() -> &'static str {
+    tr(k!("settings.rpc.show_timer"))
+}
+
+pub(crate) fn settings_rpc_portrait_style() -> &'static str {
+    tr(k!("settings.rpc.portrait_style"))
+}
+
+pub(crate) fn settings_rpc_profile_button() -> &'static str {
+    tr(k!("settings.rpc.profile_button"))
+}
+
+pub(crate) fn settings_rpc_off() -> &'static str {
+    tr(k!("settings.rpc.off"))
+}
+
+pub(crate) fn settings_rpc_copy() -> &'static str {
+    tr(k!("settings.rpc.copy"))
+}
+
+pub(crate) fn settings_rpc_copied() -> &'static str {
+    tr(k!("settings.rpc.copied"))
+}
+
+pub(crate) fn settings_rpc_steam_hint() -> &'static str {
+    tr(k!("settings.rpc.steam_hint"))
+}
+
+pub(crate) fn settings_rpc_status_idle() -> &'static str {
+    tr(k!("settings.rpc.status.idle"))
+}
+
+pub(crate) fn settings_rpc_status_waiting_log() -> &'static str {
+    tr(k!("settings.rpc.status.waiting_log"))
+}
+
+pub(crate) fn settings_rpc_status_connecting(summary: &str) -> String {
+    fmt(
+        k!("settings.rpc.status.connecting"),
+        &[("summary", &summary)],
+    )
+}
+
+pub(crate) fn settings_rpc_status_connected(summary: &str) -> String {
+    fmt(
+        k!("settings.rpc.status.connected"),
+        &[("summary", &summary)],
+    )
+}

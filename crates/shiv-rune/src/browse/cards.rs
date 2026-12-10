@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use rune::tok::{radius, type_};
-use rune::{Color, Cursor, El, SurfaceFit, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, El, Pixels, SurfaceFit, col, el, icon, row, spacer, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Progress,
     State as KitState,
@@ -401,6 +401,35 @@ fn card_stats_col(mod_dto: &ModDto, date_label: Option<&str>, p: &Palette) -> El
     stats_col
 }
 
+fn hero_head_box(key: impl Into<String>, edge: f32, pixels: Option<&Pixels>, p: &Palette) -> El {
+    let mut box_el = el()
+        .key(key.into())
+        .size(edge, edge)
+        .clip_rounded(radius::SM);
+    if let Some(px) = pixels {
+        box_el = box_el.pixels_fit(px, SurfaceFit::Fit);
+    } else {
+        box_el = box_el.fill(p.sunken).border(1.0, p.border);
+    }
+    box_el
+}
+
+fn hero_card_badge(state: &BrowseState, hero: &str, p: &Palette) -> El {
+    if let Some((pixels, url)) = state.hero_icon_for_name(hero) {
+        if pixels.is_none() {
+            if state.is_scroll_settled() {
+                state.hero_icons.request(url);
+            } else {
+                state.deferred_thumb_fetch.store(true, Ordering::Relaxed);
+            }
+        }
+        return hero_head_box("row-hero-icon", 22.0, pixels, p)
+            .help(hero.to_owned())
+            .label(hero.to_owned());
+    }
+    ui_kit::pill(hero, p.accent_soft, p.accent.alpha(0.35), p.accent)
+}
+
 fn mod_card<S: 'static>(
     state: &BrowseState,
     idx: usize,
@@ -435,12 +464,7 @@ fn mod_card<S: 'static>(
             .truncate(),
     );
     if let Some(hero) = hero_label {
-        subtitle = subtitle.child(ui_kit::pill(
-            hero,
-            p.accent_soft,
-            p.accent.alpha(0.35),
-            p.accent,
-        ));
+        subtitle = subtitle.child(hero_card_badge(state, hero, p));
     }
 
     let footer = row()
@@ -515,6 +539,7 @@ pub(super) fn build_grid_row<S: 'static>(
 }
 
 fn list_row_center(
+    state: &BrowseState,
     mod_dto: &ModDto,
     meta: Option<&RowMeta>,
     is_installed: bool,
@@ -572,12 +597,7 @@ fn list_row_center(
         meta_line = meta_line.child(ui_kit::pill(cat, p.pill, p.border, p.text_subtle));
     }
     if let Some(hero) = hero_label {
-        meta_line = meta_line.child(ui_kit::pill(
-            hero,
-            p.accent_soft,
-            p.accent.alpha(0.35),
-            p.accent,
-        ));
+        meta_line = meta_line.child(hero_card_badge(state, hero, p));
     }
 
     col()
@@ -687,7 +707,7 @@ pub(super) fn build_list_row<S: 'static>(
         .hover_border(p.border_strong)
         .press_scale(0.997)
         .child(thumb)
-        .child(list_row_center(mod_dto, meta, is_installed, p));
+        .child(list_row_center(state, mod_dto, meta, is_installed, p));
 
     let row_el = append_list_row_metrics(row_el, mod_dto, date_label, stage_width, p);
 

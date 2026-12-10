@@ -10,6 +10,8 @@ test-support = []
 
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 shiv-api = { path = "../shiv-api" }
 shiv-core = { path = "../shiv-core" }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }

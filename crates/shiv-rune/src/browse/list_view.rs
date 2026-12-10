@@ -5,7 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune::tok::{radius, type_};
-use rune::{Cursor, El, GrowthSpec, ScrollPos, ScrollSpec, col, el, icon, row, spacer, text};
+use rune::{
+    Cursor, El, GrowthSpec, Pixels, ScrollPos, ScrollSpec, SurfaceFit, col, el, icon, row, spacer,
+    text,
+};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
     ScrollBar, SegmentedControl, Select, SelectAppearance, Switch,
@@ -222,8 +225,22 @@ fn content_tabs_row<S: 'static>(
         .child(el().w_full().h(1.0).fill(p.border))
 }
 
-fn check_row<S: 'static>(
+fn hero_head_icon(key: impl Into<String>, edge: f32, pixels: Option<&Pixels>, p: &Palette) -> El {
+    let mut box_el = el()
+        .key(key.into())
+        .size(edge, edge)
+        .clip_rounded(radius::SM);
+    if let Some(px) = pixels {
+        box_el = box_el.pixels_fit(px, SurfaceFit::Fit);
+    } else {
+        box_el = box_el.fill(p.sunken).border(1.0, p.border);
+    }
+    box_el
+}
+
+fn check_row_with_leading<S: 'static>(
     key: String,
+    leading: Option<El>,
     label: String,
     count: usize,
     selected: bool,
@@ -240,7 +257,7 @@ fn check_row<S: 'static>(
         checkbox = checkbox.child(icon(&icons::CHECK, 10.0).color(p.accent_fg));
     }
 
-    row()
+    let mut r = row()
         .key(key)
         .w_full()
         .h(30.0)
@@ -255,22 +272,36 @@ fn check_row<S: 'static>(
             p.bg.alpha(0.0)
         })
         .hover_fill(p.pill_hover)
-        .child(checkbox)
-        .child(
-            text(label)
-                .font(type_::LABEL)
-                .color(if selected { p.text } else { p.text_muted })
-                .grow(1.0)
-                .min_w(0.0)
-                .shrink()
-                .truncate(),
-        )
-        .child(
-            text(fmt_count(count as u64))
-                .font(MICRO_MONO)
-                .color(p.text_subtle),
-        )
-        .on_press_tx(on_press)
+        .child(checkbox);
+    if let Some(icon_el) = leading {
+        r = r.child(icon_el);
+    }
+    r.child(
+        text(label)
+            .font(type_::LABEL)
+            .color(if selected { p.text } else { p.text_muted })
+            .grow(1.0)
+            .min_w(0.0)
+            .shrink()
+            .truncate(),
+    )
+    .child(
+        text(fmt_count(count as u64))
+            .font(MICRO_MONO)
+            .color(p.text_subtle),
+    )
+    .on_press_tx(on_press)
+}
+
+fn check_row<S: 'static>(
+    key: String,
+    label: String,
+    count: usize,
+    selected: bool,
+    p: &Palette,
+    on_press: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
+    check_row_with_leading(key, None, label, count, selected, p, on_press)
 }
 
 fn hero_display_name(raw: &str) -> &str {
@@ -300,8 +331,19 @@ fn hero_popover_rows<S: 'static>(
         shown += 1;
         let selected = state.selected_heroes.contains(hero);
         let hero_owned = hero.clone();
-        rows_col = rows_col.child(check_row(
+        let leading = if hero != HERO_NONE
+            && let Some((px, url)) = state.hero_icon_for_name(hero)
+        {
+            if px.is_none() {
+                state.hero_icons.request(url);
+            }
+            Some(hero_head_icon(format!("hero-opt-icon-{hero}"), 20.0, px, p))
+        } else {
+            None
+        };
+        rows_col = rows_col.child(check_row_with_leading(
             format!("hero-opt-{hero}"),
+            leading,
             display.to_owned(),
             *count,
             selected,
@@ -324,6 +366,70 @@ fn hero_popover_rows<S: 'static>(
     rows_col
 }
 
+fn hero_popover_trigger<S: 'static>(
+    state: &BrowseState,
+    label: String,
+    active: bool,
+    open: bool,
+    p: &Palette,
+    write: fn(&mut S) -> &mut BrowseState,
+) -> El {
+    let selected_heads: Vec<(&str, &Pixels)> = state
+        .selected_heroes
+        .iter()
+        .filter(|h| h.as_str() != HERO_NONE)
+        .take(3)
+        .filter_map(|h| {
+            let (px, url) = state.hero_icon_for_name(h)?;
+            if px.is_none() {
+                state.hero_icons.request(url);
+            }
+            px.map(|p| (h.as_str(), p))
+        })
+        .collect();
+    if selected_heads.is_empty() {
+        return filter_trigger_button(
+            "browse-hero-btn",
+            &icons::USER,
+            label,
+            active,
+            open,
+            p,
+            move |s: &mut S| write(s).toggle_menu(BrowseMenu::Hero),
+        );
+    }
+
+    let mut content = row().gap(6.0).center_y();
+    for (hero, px) in selected_heads {
+        content = content.child(hero_head_icon(
+            format!("browse-hero-trigger-icon-{hero}"),
+            18.0,
+            Some(px),
+            p,
+        ));
+    }
+    content = content
+        .child(
+            text(label)
+                .font(type_::LABEL)
+                .color(p.accent)
+                .shrink()
+                .truncate(),
+        )
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(p.text_muted));
+    el().key("browse-hero-btn")
+        .h(36.0)
+        .px(10.0)
+        .max_w(230.0)
+        .cursor(Cursor::Pointer)
+        .radius(radius::SM)
+        .fill(p.accent_soft)
+        .border(1.0, p.accent)
+        .hover_fill(p.accent_soft)
+        .child(content)
+        .on_press(move |s: &mut S| write(s).toggle_menu(BrowseMenu::Hero))
+}
+
 fn hero_popover<S: 'static>(
     state: &BrowseState,
     p: &Palette,
@@ -342,15 +448,7 @@ fn hero_popover<S: 'static>(
     };
     let active = !state.selected_heroes.is_empty();
     let open = state.open_menu == Some(BrowseMenu::Hero);
-    let trigger = filter_trigger_button(
-        "browse-hero-btn",
-        &icons::USER,
-        label,
-        active,
-        open,
-        p,
-        move |s: &mut S| write(s).toggle_menu(BrowseMenu::Hero),
-    );
+    let trigger = hero_popover_trigger(state, label, active, open, p, write);
 
     let search_input = ui_kit::InputSpec::new(
         "browse-hero-search",

@@ -48,7 +48,8 @@ use std::time::Duration;
 
 use rune::{App, AppHandle, AppSpec, GpuMemoryPolicy, Key, TextEdit, Tx, Waker};
 use shiv_api::{
-    Client, GameBananaClient, ModDto, NativeListing, NativeSourceClient, is_https_or_loopback,
+    Client, GameBananaClient, ModDto, NativeListing, NativeSourceClient, fetch_hero_icons,
+    is_https_or_loopback,
 };
 use shiv_app::builder_bridge::{
     BuilderBridge, BuilderInstallAction, BuilderInstallEvent, BuilderKind, PendingBuilderUpload,
@@ -58,6 +59,7 @@ use shiv_app::game_locator::{locate_game, set_game_root_override};
 use shiv_app::ipc::InstanceServer;
 use shiv_app::link_target::{ClipboardTarget, LinkTarget, classify};
 use shiv_app::pack_store::PackStore;
+use shiv_app::rpc::{RpcConfig, RpcController, RpcStatus};
 use shiv_app::runtime::{
     SerialWriter, open_system_link, release_freed_memory, spawn_open_link, spawn_worker,
     tune_allocator,
@@ -65,7 +67,9 @@ use shiv_app::runtime::{
 use shiv_app::source_filter::{self, SourceKey};
 use shiv_core::activity::{self as core_activity, ActivityKind};
 use shiv_core::registry::{AddedSource, Registry};
-use shiv_core::settings::{self as core_settings, AppSettings, NavLayout, StartupScreen};
+use shiv_core::settings::{
+    self as core_settings, AppSettings, HeroPortraitStyle, NavLayout, StartupScreen,
+};
 use shiv_core::steam_user::{TrackerSite, discover_accounts, parse_account_id};
 
 use crate::activity::{ActivityState, RetryTarget};
@@ -160,6 +164,7 @@ struct BootPayload {
     omarchy_theme: Option<OmarchyTheme>,
     uri_registered: bool,
     instance_server: Option<Arc<InstanceServer>>,
+    rpc_steam_launch_cmd: String,
 }
 
 pub(crate) struct PendingBuilderModal {
@@ -178,6 +183,7 @@ pub(crate) struct State {
     app_settings: AppSettings,
     app_saver: AppSettingsSaver,
     source_writer: SerialWriter,
+    rpc_controller: RpcController,
     settings_ui: SettingsUiState,
     browse: BrowseState,
     installed: InstalledState,
@@ -222,6 +228,7 @@ impl State {
             app_settings,
             app_saver: AppSettingsSaver::new(false),
             source_writer: SerialWriter::new(),
+            rpc_controller: RpcController::new(),
             browse: BrowseState::new(),
             installed: InstalledState::new(false),
             crosshair: CrosshairState::new(),
@@ -509,9 +516,17 @@ impl State {
         browse::start_install(self, id, browse_hooks());
     }
 
-    fn toggle_startup_dropdown(&mut self) {
+    fn close_settings_dropdowns(&mut self) {
+        self.settings_ui.startup_dropdown_open = false;
         self.settings_ui.lang_dropdown_open = false;
-        self.settings_ui.startup_dropdown_open = !self.settings_ui.startup_dropdown_open;
+        self.settings_ui.rpc_portrait_dropdown_open = false;
+        self.settings_ui.rpc_profile_dropdown_open = false;
+    }
+
+    fn toggle_startup_dropdown(&mut self) {
+        let next = !self.settings_ui.startup_dropdown_open;
+        self.close_settings_dropdowns();
+        self.settings_ui.startup_dropdown_open = next;
     }
 
     fn close_startup_dropdown(&mut self) {
@@ -519,12 +534,135 @@ impl State {
     }
 
     fn toggle_lang_dropdown(&mut self) {
-        self.settings_ui.startup_dropdown_open = false;
-        self.settings_ui.lang_dropdown_open = !self.settings_ui.lang_dropdown_open;
+        let next = !self.settings_ui.lang_dropdown_open;
+        self.close_settings_dropdowns();
+        self.settings_ui.lang_dropdown_open = next;
     }
 
     fn close_lang_dropdown(&mut self) {
         self.settings_ui.lang_dropdown_open = false;
+    }
+
+    fn toggle_rpc_portrait_dropdown(&mut self) {
+        let next = !self.settings_ui.rpc_portrait_dropdown_open;
+        self.close_settings_dropdowns();
+        self.settings_ui.rpc_portrait_dropdown_open = next;
+    }
+
+    fn close_rpc_portrait_dropdown(&mut self) {
+        self.settings_ui.rpc_portrait_dropdown_open = false;
+    }
+
+    fn toggle_rpc_profile_dropdown(&mut self) {
+        let next = !self.settings_ui.rpc_profile_dropdown_open;
+        self.close_settings_dropdowns();
+        self.settings_ui.rpc_profile_dropdown_open = next;
+    }
+
+    fn close_rpc_profile_dropdown(&mut self) {
+        self.settings_ui.rpc_profile_dropdown_open = false;
+    }
+
+    fn sync_discord_rpc(&mut self) {
+        if self.is_sample {
+            self.settings_ui.rpc_status = if self.app_settings.discord_rpc.enabled {
+                RpcStatus::Idle
+            } else {
+                RpcStatus::Disabled
+            };
+            return;
+        }
+        let console_log = self.launch.console_log.clone().or_else(|| {
+            self.settings_ui
+                .detected_game_path
+                .as_ref()
+                .map(|root| shiv_core::game::GamePaths::from_root(root.clone()).console_log())
+        });
+        let account_id_override = self
+            .app_settings
+            .tracker
+            .player_id_override
+            .as_deref()
+            .and_then(parse_account_id);
+        let detected_account_id = self
+            .settings_ui
+            .steam_accounts
+            .first()
+            .map(|a| a.account_id);
+        let config = RpcConfig {
+            settings: self.app_settings.discord_rpc.clone(),
+            account_id_override,
+            detected_account_id,
+        };
+        let handle = self.handle.clone();
+        let on_status: Arc<dyn Fn(RpcStatus) + Send + Sync> = Arc::new(move |status| {
+            if let Some(ref h) = handle {
+                h.update(move |s, _| {
+                    s.settings_ui.rpc_status = status;
+                });
+            }
+        });
+        if !config.settings.enabled {
+            self.settings_ui.rpc_status = RpcStatus::Disabled;
+        } else if !self.launch.running || console_log.is_none() {
+            self.settings_ui.rpc_status = RpcStatus::Idle;
+        }
+        self.rpc_controller
+            .sync(self.launch.running, console_log, config, on_status);
+    }
+
+    fn set_rpc_enabled(&mut self, on: bool) {
+        if self.app_settings.discord_rpc.enabled != on {
+            self.app_settings.discord_rpc.enabled = on;
+            self.save_app_settings();
+            self.sync_discord_rpc();
+            if on && !self.is_sample && !self.launch.running {
+                launch::check_health(self, true, launch_hooks());
+            }
+        }
+    }
+
+    fn set_rpc_show_hero_image(&mut self, on: bool) {
+        if self.app_settings.discord_rpc.show_hero_image != on {
+            self.app_settings.discord_rpc.show_hero_image = on;
+            self.save_app_settings();
+            self.sync_discord_rpc();
+        }
+    }
+
+    fn set_rpc_show_match_timer(&mut self, on: bool) {
+        if self.app_settings.discord_rpc.show_match_timer != on {
+            self.app_settings.discord_rpc.show_match_timer = on;
+            self.save_app_settings();
+            self.sync_discord_rpc();
+        }
+    }
+
+    fn set_rpc_portrait_style(&mut self, style: HeroPortraitStyle) {
+        if self.app_settings.discord_rpc.hero_portrait_style != style {
+            self.app_settings.discord_rpc.hero_portrait_style = style;
+            self.save_app_settings();
+            self.sync_discord_rpc();
+        }
+    }
+
+    fn set_rpc_profile_site(&mut self, site: Option<TrackerSite>) {
+        if self.app_settings.discord_rpc.profile_button_site != site {
+            self.app_settings.discord_rpc.profile_button_site = site;
+            self.save_app_settings();
+            self.sync_discord_rpc();
+        }
+    }
+
+    fn copy_rpc_steam_cmd(&mut self) {
+        if self.is_sample {
+            self.settings_ui.rpc_cmd_copied = true;
+            return;
+        }
+        let cmd = self.settings_ui.rpc_steam_launch_cmd.clone();
+        clipboard::copy_text(cmd, self.handle.clone(), |s, res| {
+            s.settings_ui.rpc_cmd_copied = res.is_ok();
+        });
     }
 
     fn open_registries_in_browse(&mut self) {
@@ -842,6 +980,7 @@ impl State {
             if let Ok(accounts) = res {
                 handle.update(move |s, _| {
                     s.settings_ui.steam_accounts = accounts;
+                    s.sync_discord_rpc();
                 });
             }
         });
@@ -852,9 +991,11 @@ impl State {
         if trimmed.is_empty() {
             self.app_settings.tracker.player_id_override = None;
             self.save_app_settings();
+            self.sync_discord_rpc();
         } else if parse_account_id(trimmed).is_some() {
             self.app_settings.tracker.player_id_override = Some(trimmed.to_owned());
             self.save_app_settings();
+            self.sync_discord_rpc();
         }
     }
 
@@ -862,6 +1003,7 @@ impl State {
         self.settings_ui.steam_id_input = TextEdit::new("");
         self.app_settings.tracker.player_id_override = None;
         self.save_app_settings();
+        self.sync_discord_rpc();
     }
 
     fn pick_steam_account(&mut self, account_id: u32) {
@@ -869,6 +1011,7 @@ impl State {
         self.settings_ui.steam_id_input = TextEdit::new(&id_str);
         self.app_settings.tracker.player_id_override = Some(id_str);
         self.save_app_settings();
+        self.sync_discord_rpc();
     }
 
     fn toggle_tracker_site(&mut self, site: TrackerSite, visible: bool) {
@@ -1179,6 +1322,7 @@ impl State {
                         .ok()
                     })
                     .flatten();
+                let rpc_steam_launch_cmd = format_steam_launch_cmd();
                 BootPayload {
                     prefs,
                     app_settings,
@@ -1190,6 +1334,7 @@ impl State {
                     omarchy_theme,
                     uri_registered,
                     instance_server,
+                    rpc_steam_launch_cmd,
                 }
             },
             move |res| {
@@ -1226,6 +1371,7 @@ impl State {
                 .unwrap_or(""),
         );
         self.settings_ui.steam_accounts = boot.steam_accounts;
+        self.settings_ui.rpc_steam_launch_cmd = boot.rpc_steam_launch_cmd;
         if matches!(self.probe, ActiveProbe::None) {
             let next = Screen::from_startup(boot.app_settings.effective_startup_screen());
             if !self.is_sample && self.screen == Screen::CompLock && next != Screen::CompLock {
@@ -1251,6 +1397,7 @@ impl State {
         self.installed.show_nsfw = nsfw;
         self.activity
             .load_history_data(boot.activity_path, boot.activity_entries);
+        self.sync_discord_rpc();
         self.start_live_load();
     }
 
@@ -1420,6 +1567,18 @@ impl State {
         }
 
         if matches!(self.probe, ActiveProbe::None) {
+            let hero_handle = handle.clone();
+            let _ = spawn_worker(
+                "shiv-rune-hero-icons",
+                || fetch_hero_icons().ok(),
+                move |res| {
+                    if let Ok(Some(icons)) = res {
+                        hero_handle.update(move |s, _| {
+                            s.browse.set_hero_icons(icons);
+                        });
+                    }
+                },
+            );
             self.refresh_complock_pack(false);
             browse::refresh_installed_ids(self, browse_hooks());
             launch::check_health(self, false, launch_hooks());
@@ -1816,8 +1975,22 @@ pub(crate) fn launch_hooks() -> launch::Hooks<State> {
         },
         on_game_toggled: |s| {
             s.complock.set_game_running(s.launch.running);
+            s.sync_discord_rpc();
             launch::check_health(s, true, launch_hooks());
         },
+        use_condebug: |s| s.app_settings.discord_rpc.enabled,
+    }
+}
+
+/// Worker body: format the Steam Launch Options command pointing at this executable.
+fn format_steam_launch_cmd() -> String {
+    let exe = std::env::current_exe()
+        .ok()
+        .map_or_else(|| "shiv".to_owned(), |p| p.display().to_string());
+    if exe.contains(' ') {
+        format!("\"{exe}\" --launch-with-command -- %command%")
+    } else {
+        format!("{exe} --launch-with-command -- %command%")
     }
 }
 
@@ -1882,6 +2055,7 @@ fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
 
 fn setup_state(s: &mut State, waker: Waker) {
     s.browse.thumbs.set_waker(waker.clone());
+    s.browse.hero_icons.set_waker(waker.clone());
     s.browse.gallery_thumbs.set_waker(waker.clone());
     s.complock.preview_pool.set_waker(waker);
 }
@@ -1894,6 +2068,8 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     } else if s.browse.thumbs.has_completed()
+        || s.browse.hero_icons.has_completed()
+        || s.browse.gallery_thumbs.has_completed()
         || s.browse.deferred_thumb_fetch.load(Ordering::Relaxed)
     {
         tx.wake_after(Duration::from_millis(140));
@@ -1999,12 +2175,12 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
             st.browse.registries_modal_open = false;
             return true;
         }
-        if st.settings_ui.startup_dropdown_open {
-            st.settings_ui.startup_dropdown_open = false;
-            return true;
-        }
-        if st.settings_ui.lang_dropdown_open {
-            st.settings_ui.lang_dropdown_open = false;
+        if st.settings_ui.startup_dropdown_open
+            || st.settings_ui.lang_dropdown_open
+            || st.settings_ui.rpc_portrait_dropdown_open
+            || st.settings_ui.rpc_profile_dropdown_open
+        {
+            st.close_settings_dropdowns();
             return true;
         }
         if st.browse.open_menu.is_some() {
@@ -2046,6 +2222,29 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
         return true;
     }
     false
+}
+
+fn on_window_focus(st: &mut State, focused: bool, _tx: &mut Tx) {
+    if st.is_sample {
+        return;
+    }
+    st.complock.set_window_focused(focused);
+    if !focused {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    st.refresh_omarchy_theme();
+    if st.load_started && matches!(st.probe, ActiveProbe::None) {
+        st.refresh_complock_pack(false);
+        if matches!(st.screen, Screen::CompLock | Screen::Performance) {
+            performance::refresh_disk_state(st, false, perf_hooks());
+        } else if st.screen == Screen::Installed {
+            installed::reload(st, false, installed_hooks());
+        }
+        if st.app_settings.discord_rpc.enabled && !st.launch.running {
+            launch::check_health(st, false, launch_hooks());
+        }
+    }
 }
 
 fn main() {
@@ -2091,23 +2290,7 @@ fn main() {
         })
         .frame_latency(1)
         .task_pool_keep_threads(0)
-        .on_focus(|st: &mut State, focused, _| {
-            if !st.is_sample {
-                st.complock.set_window_focused(focused);
-                if focused {
-                    #[cfg(target_os = "linux")]
-                    st.refresh_omarchy_theme();
-                    if st.load_started && matches!(st.probe, ActiveProbe::None) {
-                        st.refresh_complock_pack(false);
-                        if matches!(st.screen, Screen::CompLock | Screen::Performance) {
-                            performance::refresh_disk_state(st, false, perf_hooks());
-                        } else if st.screen == Screen::Installed {
-                            installed::reload(st, false, installed_hooks());
-                        }
-                    }
-                }
-            }
-        })
+        .on_focus(on_window_focus)
         .on_visibility(|st: &mut State, visible, _| {
             if !st.is_sample {
                 st.complock.set_window_visible(visible);
@@ -2406,6 +2589,29 @@ pub(crate) mod tests {
         assert!(rt.find("settings-steam-apply").is_some());
         assert!(rt.find("settings-check-update").is_some());
         assert!(rt.find("settings-manage-registries").is_some());
+        assert!(rt.find("settings-discord-rpc").is_some());
+        assert!(rt.find("settings-rpc-enabled").is_some());
+        assert!(rt.find("settings-rpc-portrait").is_some());
+        assert!(rt.find("settings-rpc-profile").is_some());
+
+        rt.update(|s, _| {
+            s.set_rpc_enabled(true);
+            s.set_rpc_show_match_timer(true);
+            s.set_rpc_portrait_style(HeroPortraitStyle::Gloat);
+            s.set_rpc_profile_site(Some(TrackerSite::Deadchaps));
+        });
+        rt.frame(0.55);
+        assert!(rt.state.app_settings.discord_rpc.enabled);
+        assert!(rt.state.app_settings.discord_rpc.show_match_timer);
+        assert_eq!(
+            rt.state.app_settings.discord_rpc.hero_portrait_style,
+            HeroPortraitStyle::Gloat
+        );
+        assert_eq!(
+            rt.state.app_settings.discord_rpc.profile_button_site,
+            Some(TrackerSite::Deadchaps)
+        );
+        assert_eq!(rt.state.settings_ui.rpc_status, RpcStatus::Idle);
 
         rt.update(|s, _| s.open_registries_in_browse());
         rt.frame(0.6);
@@ -2414,6 +2620,41 @@ pub(crate) mod tests {
         assert!(rt.find("settings-gb-switch").is_some());
         assert!(rt.find("src-card-community-pack").is_some());
         assert!(rt.find("settings-add-source-btn").is_some());
+    }
+
+    #[test]
+    fn browse_hero_head_icons_render_on_cards_list_and_filter_popover() {
+        let _i18n_guard = lock_i18n();
+        let mut rt = test_runtime();
+        let hero_url = "https://assets-bucket.deadlock-api.com/haze_sm.webp".to_owned();
+        rt.update(|s, _| {
+            s.browse.set_hero_icons(vec![shiv_api::HeroIconEntry {
+                name: "Haze".into(),
+                class_name: "hero_haze".into(),
+                icon_url: hero_url.clone(),
+            }]);
+            s.browse
+                .hero_icon_pixels
+                .insert_with_blur(hero_url, 2, 2, vec![255; 16], None);
+        });
+        rt.frame(0.0);
+
+        // Grid card renders the icon-only hero head badge.
+        assert!(rt.find("row-hero-icon").is_some());
+
+        // List row also renders the icon-only hero head badge.
+        rt.update(|s, _| s.set_browse_view_mode(BrowseViewMode::List));
+        rt.frame(0.1);
+        assert!(rt.find("row-hero-icon").is_some());
+
+        // Hero filter popover renders hero heads beside hero names, and trigger shows selected hero head.
+        rt.update(|s, _| s.browse.toggle_menu(browse::BrowseMenu::Hero));
+        rt.frame(0.2);
+        assert!(rt.find("hero-opt-icon-Haze").is_some());
+
+        rt.update(|s, _| s.browse.toggle_hero("Haze"));
+        rt.frame(0.3);
+        assert!(rt.find("browse-hero-trigger-icon-Haze").is_some());
     }
 
     #[test]

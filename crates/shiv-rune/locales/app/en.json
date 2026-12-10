@@ -880,5 +880,19 @@
   "complock.builder_confirm_replace_btn": "Overwrite pak",
   "complock.builder_confirm_install_btn": "Install pak",
   "complock.builder_kind_hitsound": "Hitsound",
-  "complock.builder_kind_hpbars": "HP Bars"
+  "complock.builder_kind_hpbars": "HP Bars",
+  "settings.rpc.kicker": "DISCORD RICH PRESENCE",
+  "settings.rpc.enable": "Show Deadlock hero, match mode, and phase on Discord",
+  "settings.rpc.show_hero": "Show hero portrait",
+  "settings.rpc.show_timer": "Show match timer",
+  "settings.rpc.portrait_style": "Hero portrait style",
+  "settings.rpc.profile_button": "Profile link button",
+  "settings.rpc.off": "Off",
+  "settings.rpc.copy": "Copy",
+  "settings.rpc.copied": "Copied",
+  "settings.rpc.steam_hint": "Launching from Shiv adds -condebug automatically. To use Steam's Play button with headless RPC (no GUI window), paste this into Deadlock's Steam Launch Options:",
+  "settings.rpc.status.idle": "Ready — activates automatically while Deadlock runs",
+  "settings.rpc.status.waiting_log": "Waiting for console.log — launch from Shiv or add -condebug in Steam",
+  "settings.rpc.status.connecting": "Waiting for Discord — {{summary}}",
+  "settings.rpc.status.connected": "Connected — {{summary}}"
 }

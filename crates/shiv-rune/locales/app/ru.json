@@ -976,5 +976,19 @@
   "complock.builder_confirm_replace_btn": "Перезаписать pak",
   "complock.builder_confirm_install_btn": "Установить pak",
   "complock.builder_kind_hitsound": "Звук попадания",
-  "complock.builder_kind_hpbars": "Полоски здоровья"
+  "complock.builder_kind_hpbars": "Полоски здоровья",
+  "settings.rpc.kicker": "DISCORD RICH PRESENCE",
+  "settings.rpc.enable": "Показывать героя, режим и фазу Deadlock в Discord",
+  "settings.rpc.show_hero": "Показывать портрет героя",
+  "settings.rpc.show_timer": "Показывать таймер матча",
+  "settings.rpc.portrait_style": "Стиль портрета героя",
+  "settings.rpc.profile_button": "Кнопка ссылки на профиль",
+  "settings.rpc.off": "Выкл",
+  "settings.rpc.copy": "Копировать",
+  "settings.rpc.copied": "Скопировано",
+  "settings.rpc.steam_hint": "Запуск из Shiv автоматически добавляет -condebug. Чтобы запускать через кнопку «Играть» в Steam с фоновым RPC без окна, вставьте это в параметры запуска Deadlock в Steam:",
+  "settings.rpc.status.idle": "Готово — включится автоматически при запуске Deadlock",
+  "settings.rpc.status.waiting_log": "Ожидание console.log — запустите из Shiv или добавьте -condebug в Steam",
+  "settings.rpc.status.connecting": "Ожидание Discord — {{summary}}",
+  "settings.rpc.status.connected": "Подключено — {{summary}}"
 }

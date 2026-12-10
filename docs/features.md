@@ -4,7 +4,7 @@ Shiv is a native Rust mod manager for Deadlock (`v0.21.0`) for Linux and Windows
 
 ## Installing and managing mods
 
-- **Catalog search:** Browse and search 13,000+ Deadlock mods with local caching and a direct GameBanana fallback when the catalog API is slow or unavailable.
+- **Catalog search:** Browse and search 13,000+ Deadlock mods with local caching, a direct GameBanana fallback when the catalog API is slow or unavailable, and hero head icons in the hero filter popover and on hero-specific mod cards.
 - **Install from anywhere:** Install from the catalog, drag and drop local `.zip`, `.rar`, `.7z`, or `.vpk` files, or paste links (GameBanana pages, 1-click manager links, or direct download URLs).
 - **In-place updates and load order:** Check installed mods for updates in place, spot file conflicts between mods, and go past Source 2's 99-pak directory limit (`addons2..10`).
 - **Custom registries:** Add community `dmm-source` mod registries alongside the main catalog.
@@ -24,6 +24,7 @@ Shiv is a native Rust mod manager for Deadlock (`v0.21.0`) for Linux and Windows
 
 ## Extra tools
 
+- **Discord Rich Presence (opt-in):** Zero-dependency native gameplay RPC with 0 background threads or idle CPU when off or out of game. Reads Deadlock's `-condebug` log for live hero portraits (5 styles), game phase, match mode, party size, optional match timer, and a configurable tracker profile button (`Deadlock Labs`, `Deadchaps`, `Statlocker`, or `Deadlock API`). Supports both in-app tracking and headless Steam Launch Options (`shiv --launch-with-command -- %command%`).
 - **Gameinfo.gi editor and FPS presets:** Don't want CompLock? Search and edit `gameinfo.gi` ConVars directly, or apply built-in presets (`Pretty`, `Balanced`, `Sweaty`, `Potato`).
 - **Themes and languages:** Switch between Brass Noir, CompLock, Cursed Jade, Statlocker, Deadchaps, or live System/Omarchy colors in dark or light mode across 8 languages (`en`, `de`, `nl`, `fr`, `es`, `ru`, `zh-hans`, `ja`).
 - **Post-patch repair and Vanilla launch:** Scan installed mods after game updates, preview and apply fixes (with undo), or launch Deadlock without mods in one click.

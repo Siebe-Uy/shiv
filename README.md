@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="style/png/shiv-banner-dark.png" alt="Shiv: Deadlock mod manager. Lean, fast, no bloat. Built in Rust." width="100%">
+  <img src="style/png/shiv-banner-dark.png" alt="Shiv: High-performance native Deadlock mod manager built in Rust." width="100%">
 </p>
 
 <p align="center">
@@ -16,8 +16,9 @@
 
 ## Main features
 
-- **Install and update mods:** Browse and search 13,000+ Deadlock mods (with local cache and GameBanana fallback), drag and drop `.zip`/`.rar`/`.7z`/`.vpk` files, or paste GameBanana / 1-click / direct download links. Update installed mods in place, catch file conflicts, and overflow past Source 2's 99-pak limit.
+- **Install and update mods:** Browse and search 13,000+ Deadlock mods (with local cache, GameBanana fallback, and hero head icons in filters & mod cards), drag and drop `.zip`/`.rar`/`.7z`/`.vpk` files, or paste GameBanana / 1-click / direct download links. Update installed mods in place, catch file conflicts, and overflow past Source 2's 99-pak limit.
 - **CompLock built in ([deadlockconfig.com](https://deadlockconfig.com/)):** CompLock is Deadlock's competitive performance pack (~50% higher FPS). Shiv detects CompLock config and mod updates and updates them directly in place without replacing your `gameinfo.gi` or forcing manual pak file swaps, and loads custom HP Bar and Hitsound builds from the web builder straight into Shiv.
+- **Native Discord Rich Presence (opt-in, zero idle overhead):** Reads Deadlock's `-condebug` log to display your live hero portrait (5 art styles), game phase, match mode, party size, optional match timer, and a configurable tracker profile button (`Deadlock Labs`, `Deadchaps`, `Statlocker`, or `Deadlock API`). Runs automatically with zero background threads when off or out of game, or headlessly via Steam Launch Options (`shiv --launch-with-command -- %command%`).
 - **Much faster and lighter than the competition:** Native Rust GPU UI that beats both DMM and Grimoire on startup (`44 ms` vs `203 ms` / `529 ms`), RAM (`175 MB` PSS vs `752 MB` / `594 MB`), and background CPU (`0.008%` vs `6.04%` / `1.96%`). See [docs/perf-results.md](docs/perf-results.md). Once your mods are installed, you can launch Deadlock straight from Steam.
 - **Extra tools:** Searchable `gameinfo.gi` ConVar editor with built-in FPS presets (`Pretty`, `Balanced`, `Sweaty`, `Potato`), themes (including live OS/Omarchy accent sync) & 8 languages, post-patch mod repair with preview/undo, crosshair editor, and early profile support.
 

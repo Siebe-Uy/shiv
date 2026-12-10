@@ -835,5 +835,19 @@
   "complock.builder_confirm_replace_btn": "覆盖 pak",
   "complock.builder_confirm_install_btn": "安装 pak",
   "complock.builder_kind_hitsound": "命中音效",
-  "complock.builder_kind_hpbars": "血条样式"
+  "complock.builder_kind_hpbars": "血条样式",
+  "settings.rpc.kicker": "DISCORD RICH PRESENCE",
+  "settings.rpc.enable": "在 Discord 显示 Deadlock 英雄、模式与当前阶段",
+  "settings.rpc.show_hero": "显示英雄头像",
+  "settings.rpc.show_timer": "显示对局计时器",
+  "settings.rpc.portrait_style": "英雄头像样式",
+  "settings.rpc.profile_button": "战绩主页按钮",
+  "settings.rpc.off": "关闭",
+  "settings.rpc.copy": "复制",
+  "settings.rpc.copied": "已复制",
+  "settings.rpc.steam_hint": "从 Shiv 启动会自动附带 -condebug。如需通过 Steam 启动按钮以无窗口后台模式运行 RPC，请将以下命令粘贴到 Deadlock 的 Steam 启动选项中：",
+  "settings.rpc.status.idle": "就绪 — Deadlock 运行时自动启用",
+  "settings.rpc.status.waiting_log": "等待 console.log — 请从 Shiv 启动或在 Steam 中添加 -condebug",
+  "settings.rpc.status.connecting": "等待 Discord — {{summary}}",
+  "settings.rpc.status.connected": "已连接 — {{summary}}"
 }

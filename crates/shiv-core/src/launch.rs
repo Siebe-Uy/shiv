@@ -18,6 +18,8 @@ use crate::platform;
 
 /// `steam://run/<appid>//`: start Deadlock (app 1422450) with no extra arguments.
 pub const STEAM_URI: &str = "steam://run/1422450//";
+/// `steam://run/<appid>//-condebug`: start Deadlock with `-condebug` so `console.log` is written.
+pub const STEAM_URI_CONDEBUG: &str = "steam://run/1422450//-condebug";
 
 /// How long to wait for the opener to report. Openers that hand the URI over
 /// exit at once; one that runs the handler in the foreground (Steam itself,
@@ -55,10 +57,21 @@ pub enum OpenerOutcome {
 /// The opener command for [`STEAM_URI`], not yet spawned.
 #[must_use]
 pub fn command() -> Command {
+    command_with_condebug(false)
+}
+
+/// The opener command for Deadlock, optionally passing `-condebug` through Steam.
+#[must_use]
+pub fn command_with_condebug(condebug: bool) -> Command {
     let (program, args) = platform::uri_opener();
+    let uri = if condebug {
+        STEAM_URI_CONDEBUG
+    } else {
+        STEAM_URI
+    };
     let mut cmd = Command::new(program);
     cmd.args(args)
-        .arg(STEAM_URI)
+        .arg(uri)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -82,7 +95,20 @@ pub fn launch(paths: &GamePaths) -> Result<(), LaunchError> {
 ///
 /// As [`launch_with`], plus [`LaunchError::Cancelled`] once the flag is seen.
 pub fn launch_cancellable(paths: &GamePaths, cancel: &AtomicBool) -> Result<(), LaunchError> {
-    launch_with(paths, |cmd| {
+    launch_cancellable_with_condebug(paths, false, cancel)
+}
+
+/// [`launch_cancellable`] that passes `-condebug` when `condebug` is set.
+///
+/// # Errors
+///
+/// As [`launch_with`], plus [`LaunchError::Cancelled`] once the flag is seen.
+pub fn launch_cancellable_with_condebug(
+    paths: &GamePaths,
+    condebug: bool,
+    cancel: &AtomicBool,
+) -> Result<(), LaunchError> {
+    launch_with_command(paths, command_with_condebug(condebug), |cmd| {
         run_opener_cancellable(cmd, OPENER_WAIT, cancel)
     })
 }
@@ -99,10 +125,17 @@ pub fn launch_with(
     paths: &GamePaths,
     run: impl FnOnce(Command) -> io::Result<OpenerOutcome>,
 ) -> Result<(), LaunchError> {
+    launch_with_command(paths, command(), run)
+}
+
+fn launch_with_command(
+    paths: &GamePaths,
+    cmd: Command,
+    run: impl FnOnce(Command) -> io::Result<OpenerOutcome>,
+) -> Result<(), LaunchError> {
     if !paths.root.is_dir() {
         return Err(LaunchError::GameMissing(paths.root.clone()));
     }
-    let cmd = command();
     let program = cmd.get_program().to_string_lossy().into_owned();
     match run(cmd) {
         Err(source) => Err(LaunchError::Spawn { program, source }),
@@ -196,6 +229,16 @@ mod tests {
         assert_eq!(args.len(), lead.len() + 1);
         #[cfg(target_os = "linux")]
         assert_eq!(program, "xdg-open");
+
+        let condebug_cmd = command_with_condebug(true);
+        let condebug_args: Vec<_> = condebug_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            condebug_args.last().map(String::as_str),
+            Some(STEAM_URI_CONDEBUG)
+        );
     }
 
     #[cfg(unix)]

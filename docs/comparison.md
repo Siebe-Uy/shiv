@@ -7,7 +7,7 @@ Each Deadlock mod manager focuses on different priorities. Shiv is much newer th
 - **New project (started November 2026):** Shiv is much younger than DMM and Grimoire, so you can still run into occasional bugs or rough edges. It is backed by a well-suited automated test suite and bugs get fixed quickly; Linux is the best-tested platform right now.
 - **No 3D models or mature skin support:** There is no 3D model/particle preview, no Hero Locker, no skin shuffling, and no VFX recoloring. If cosmetics and skins are your focus, **Grimoire** is far ahead.
 - **Profiles are not well tested:** Profile switching and cross-manager imports exist, but have not had the mileage that DMM and Grimoire have.
-- **No community suite extras:** No server browser, server picker, match stats, or Discord Rich Presence. If you want an all-in-one community suite, **Deadlock Mod Manager** is the better fit.
+- **No community suite extras:** No server browser, server picker, or match stats. If you want an all-in-one community suite, **Deadlock Mod Manager** is the better fit.
 - **Unsigned Windows builds:** Windows `.exe` downloads currently trigger SmartScreen (`.minisig` and `.sha256` verification files are provided; planned signing is in `CODE-SIGNING-POLICY.md`).
 
 ## Real benchmarks (all three apps running)
@@ -38,11 +38,12 @@ Full run-by-run logs, methodology, and Shiv's scroll/search probes are in [Bench
 | **99-pak limit & conflicts** | Basic load-order list | Overflow folders, VPK merge, overlap view | Overflow shards (`addons2..10`, up to 990 paks) + VPK file conflict dialog |
 | **Patch repair & Vanilla** | Experimental fixes | Targeted patchers | Scanner with diff preview, backup/undo, and 1-click Vanilla launch |
 | **Profiles** | Mature profiles, share codes, Interchange | Mature profiles, `mp1:` codes, `.modprofile` | Present (symlinks/junctions + imports), **early / lightly tested** |
-| **Community extras** | Server browser, server picker, match stats, Discord RPC | Cosmetic tools | None (focused on mods, CompLock, and speed) |
+| **Discord Rich Presence** | Basic app / status presence | — | **Most advanced (opt-in, zero idle CPU):** native zero-dep IPC showing live hero portrait (5 styles), phase, match mode, party size, match timer, configurable tracker profile button (`Deadlock Labs`, `Deadchaps`, `Statlocker`, `Deadlock API`), plus headless Steam `--launch-with-command -- %command%` mode |
+| **Community extras** | Server browser, server picker, match stats | Cosmetic tools | Focused on mods, CompLock, Discord RPC, and speed (no server browser or match stats) |
 | **Maturity & platforms** | Established on Windows & Linux | Established on Windows & Linux | Started Nov 2026; can still have bugs, backed by a strong test suite & fast fixes; Linux best tested, Windows builds unsigned |
 
 ## Which one should you pick?
 
-- **Deadlock Mod Manager:** Best if you want a mature, all-in-one community app with a server browser, server picker, match stats, Discord RPC, and signed Windows releases.
+- **Deadlock Mod Manager:** Best if you want a mature, all-in-one community app with a server browser, server picker, match stats, and signed Windows releases.
 - **Grimoire:** Best if you care about skins and cosmetics — Hero Locker, live 3D model/particle previews, VFX recoloring, and mature profiles.
 - **Shiv:** Best if your priorities are installing mods fast, integrated CompLock (~50% higher FPS + in-place updates + custom builders), and a fast native client with first-class Linux support — knowing it is a newer project (started November 2026) that is actively maintained and improving fast.

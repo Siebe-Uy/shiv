@@ -119,6 +119,22 @@ fn run_command(cmd: CliCommand, api_url: &str) -> Result<(), String> {
         CliCommand::Update => run_update(api_url),
         CliCommand::ProfilesList => run_profiles_list(),
         CliCommand::ProfilesSwitch { target } => run_profiles_switch(&target),
+        CliCommand::Rpc => {
+            let code = shiv_app::rpc::run_headless();
+            if code == 0 {
+                Ok(())
+            } else {
+                process::exit(code);
+            }
+        }
+        CliCommand::LaunchWithCommand(cmd) => {
+            let code = shiv_app::rpc::run_launch_with_command(&cmd);
+            if code == 0 {
+                Ok(())
+            } else {
+                process::exit(code);
+            }
+        }
     }
 }
 

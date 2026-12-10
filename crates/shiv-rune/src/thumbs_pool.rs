@@ -48,6 +48,7 @@ pub(crate) struct ThumbPool {
     cache: Arc<Cache<RgbaImage>>,
     shared: Arc<(Mutex<ThumbQueue>, Condvar)>,
     workers: usize,
+    queue_cap: usize,
     next_worker_id: AtomicUsize,
     name_prefix: &'static str,
 }
@@ -70,10 +71,22 @@ impl ThumbPool {
         workers: usize,
         shape: Shape,
     ) -> Self {
+        Self::with_shape_and_queue(name_prefix, budget, workers, THUMB_QUEUE, shape)
+    }
+
+    /// Pool with a caller-chosen decode shape, worker count, and pending queue cap.
+    pub(crate) fn with_shape_and_queue(
+        name_prefix: &'static str,
+        budget: usize,
+        workers: usize,
+        queue_cap: usize,
+        shape: Shape,
+    ) -> Self {
         Self {
             cache: Arc::new(Cache::fetching(budget, shape)),
             shared: Arc::new((Mutex::new(ThumbQueue::default()), Condvar::new())),
             workers: workers.max(1),
+            queue_cap: queue_cap.max(1),
             next_worker_id: AtomicUsize::new(0),
             name_prefix,
         }
@@ -119,7 +132,7 @@ impl ThumbPool {
             }
             if let Some(pos) = q.pending.iter().position(|u| u == url) {
                 q.pending.remove(pos);
-            } else if q.pending.len() >= THUMB_QUEUE {
+            } else if q.pending.len() >= self.queue_cap {
                 q.pending.pop_front();
             }
             q.pending.push_back(url.to_owned());
