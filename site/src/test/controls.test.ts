@@ -8,6 +8,8 @@ import FaqAccordion from '../components/FaqAccordion.svelte';
 import InstallTabs from '../components/InstallTabs.svelte';
 import ModeToggle from '../components/ModeToggle.svelte';
 
+import { detectPlatform } from '../data/landing';
+
 const agent = createAgent();
 
 function assertAllNamed() {
@@ -37,23 +39,49 @@ test('ComparisonMatrix shows honest gaps and filters categories via agent', asyn
   expect(screen.queryByText('Windows code signing')).toBeNull();
 });
 
-test('InstallTabs switches platforms and copies commands', async () => {
+test('InstallTabs auto-detects OS, links direct downloads, and copies NixOS/CLI commands', async () => {
+  expect(detectPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Win32')).toEqual({
+    tab: 'windows',
+    label: 'Windows',
+  });
+  expect(detectPlatform('Mozilla/5.0 (X11; Linux x86_64)', 'Linux x86_64')).toEqual({
+    tab: 'linux',
+    label: 'Linux',
+  });
+  expect(detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)', 'MacIntel')).toEqual({
+    tab: 'source',
+    label: 'macOS (build from source)',
+  });
+
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
     value: { writeText },
   });
+  Object.defineProperty(navigator, 'platform', {
+    configurable: true,
+    value: 'Win32',
+  });
 
-  render(InstallTabs, { props: { version: '0.21.0' } });
+  render(InstallTabs, { props: { version: '0.22.0' } });
   assertAllNamed();
+
+  expect(screen.getByText('Detected: Windows')).toBeTruthy();
+  const winLink = screen.getByRole('link', { name: 'Download Installer (v0.22.0)' });
+  expect(winLink.getAttribute('href')).toBe(
+    'https://github.com/baxter-society/shiv/releases/download/v0.22.0/Shiv-0.22.0-x64-setup.exe',
+  );
 
   const res = await agent.act({
     steps: [
+      { ref: 'Install platforms', action: 'setValue', args: ['NixOS / Nix'] },
+      { ref: 'Copy NixOS / Nix commands', action: 'press' },
       { ref: 'Install platforms', action: 'setValue', args: ['CLI'] },
       { ref: 'Copy CLI commands', action: 'press' },
     ],
   });
   expect(res.ok, res.error?.message).toBe(true);
+  expect(writeText).toHaveBeenCalledWith(expect.stringContaining('shiv.packages.'));
   expect(writeText).toHaveBeenCalledWith(expect.stringContaining('shiv repair --apply'));
   expect(screen.getByText('Copied CLI')).toBeTruthy();
 });
