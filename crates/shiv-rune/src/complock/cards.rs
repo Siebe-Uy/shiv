@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rune::tok::{radius, type_};
-use rune::{El, Link, LinkPaint, Span, SurfaceFit, col, el, icon, rich, row, spacer, text};
+use rune::{Cursor, El, Link, LinkPaint, Span, SurfaceFit, col, el, icon, rich, row, spacer, text};
 use rune_kit::{
     Button, ButtonVariant, Collapsible, ControlSize, Divider, Kit, SegmentedControl, Switch,
 };
@@ -373,30 +373,7 @@ pub(super) fn hud_card<S: 'static>(
     });
 
     let shots_open = state.hud_gallery_open;
-    let mut header_actions = row().gap(8.0).center_y();
-    if !hud.shots.is_empty() {
-        header_actions = header_actions.child(
-            el().key("hud-gallery-toggle").child(
-                Button::new(if shots_open {
-                    i18n::hud_shots_hide()
-                } else {
-                    i18n::hud_shots_show()
-                })
-                .variant(if shots_open {
-                    ButtonVariant::Outline
-                } else {
-                    ButtonVariant::Neutral
-                })
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| {
-                    let c = lens(s);
-                    c.hud_gallery_open = !c.hud_gallery_open;
-                })
-                .build(kit),
-            ),
-        );
-    }
-    header_actions = header_actions.child(hud_pak_action);
+    let header_actions = row().gap(8.0).center_y().child(hud_pak_action);
 
     let mut card = col()
         .key("card-hud")
@@ -428,6 +405,23 @@ pub(super) fn hud_card<S: 'static>(
         )
         .child(choices_row)
         .child(enhanced_el);
+
+    if !hud.shots.is_empty() {
+        card = card.child(preview_toggle_bar(
+            "hud-gallery-toggle".to_owned(),
+            if shots_open {
+                i18n::hud_shots_hide()
+            } else {
+                i18n::hud_shots_show()
+            },
+            shots_open,
+            p,
+            move |s: &mut S| {
+                let c = lens(s);
+                c.hud_gallery_open = !c.hud_gallery_open;
+            },
+        ));
+    }
 
     if shots_open && !hud.shots.is_empty() {
         card = card.child(hud_shots_strip(state, hud, p));
@@ -676,6 +670,56 @@ fn option_installed_on_disk(opt_id: &str, perf: &PerfState) -> bool {
         .is_some_and(|info| info.enabled)
 }
 
+fn preview_toggle_bar<S: 'static>(
+    key: String,
+    label: &'static str,
+    open: bool,
+    p: &Palette,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let chevron = if open {
+        &icons::CHEVRON_DOWN
+    } else {
+        &icons::CHEVRON_RIGHT
+    };
+    row()
+        .key(key)
+        .w_full()
+        .gap(8.0)
+        .px(12.0)
+        .py(8.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .radius(radius::SM)
+        .fill(if open {
+            p.surface_raised
+        } else {
+            p.accent_soft
+        })
+        .border(
+            1.0,
+            if open {
+                p.border_strong
+            } else {
+                p.accent.alpha(0.55)
+            },
+        )
+        .hover_fill(if open {
+            p.pill_hover
+        } else {
+            p.accent.alpha(0.22)
+        })
+        .press_scale(0.995)
+        .child(icon(chevron, 13.0).color(p.accent))
+        .child(
+            text(label)
+                .font(type_::LABEL)
+                .color(if open { p.text } else { p.accent }),
+        )
+        .child(spacer())
+        .on_press(on_press)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn option_card<S: 'static>(
     state: &CompLockState,
@@ -691,7 +735,8 @@ fn option_card<S: 'static>(
     let lens = hooks.write;
     let installed_on_disk = option_installed_on_disk(&opt.id, perf);
     let enabled = state.enabled.contains(&opt.id) || installed_on_disk;
-    let preview_open = state.expanded_preview.as_deref() == Some(opt.id.as_str());
+    let has_preview = (opt.before.is_some() && opt.after.is_some()) || !opt.pics.is_empty();
+    let preview_open = has_preview && state.expanded_previews.contains(&opt.id);
 
     let mut card = col()
         .key(format!("opt-{}", opt.id))
@@ -710,7 +755,6 @@ fn option_card<S: 'static>(
             pack,
             opt,
             enabled,
-            preview_open,
             game_running,
             p,
             kit,
@@ -765,6 +809,22 @@ fn option_card<S: 'static>(
         card = card.child(choice_row);
     }
 
+    if has_preview {
+        let opt_id_prev = opt.id.clone();
+        let split_default = opt.split.unwrap_or(50);
+        card = card.child(preview_toggle_bar(
+            format!("opt-preview-btn-{}", opt.id),
+            if preview_open {
+                i18n::preview_hide()
+            } else {
+                i18n::preview_show()
+            },
+            preview_open,
+            p,
+            move |s: &mut S| lens(s).toggle_preview(&opt_id_prev, split_default),
+        ));
+    }
+
     if preview_open {
         card = card.child(option_preview_drawer(state, opt, p, kit, lens));
     }
@@ -779,7 +839,6 @@ fn option_card_top<S: 'static>(
     pack: Arc<PackLoad>,
     opt: &PackOption,
     enabled: bool,
-    preview_open: bool,
     game_running: bool,
     p: &Palette,
     kit: &Kit,
@@ -805,7 +864,6 @@ fn option_card_top<S: 'static>(
         })
     });
 
-    let has_preview = (opt.before.is_some() && opt.after.is_some()) || !opt.pics.is_empty();
     let mut top = row()
         .w_full()
         .gap(12.0)
@@ -865,28 +923,6 @@ fn option_card_top<S: 'static>(
             kit,
             perf_hooks,
         ));
-    }
-
-    if has_preview {
-        let opt_id_prev = opt.id.clone();
-        let split_default = opt.split.unwrap_or(50);
-        top = top.child(
-            el().key(format!("opt-preview-btn-{}", opt.id)).child(
-                Button::new(if preview_open {
-                    i18n::preview_hide()
-                } else {
-                    i18n::preview_show()
-                })
-                .variant(if preview_open {
-                    ButtonVariant::Outline
-                } else {
-                    ButtonVariant::Neutral
-                })
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| lens(s).toggle_preview(&opt_id_prev, split_default))
-                .build(kit),
-            ),
-        );
     }
 
     top
@@ -1199,7 +1235,7 @@ fn before_after_widget<S: 'static>(
     p: &Palette,
     lens: fn(&mut S) -> &mut CompLockState,
 ) -> El {
-    let split = state.compare_split.clamp(0.05, 0.95);
+    let split = state.compare_split_for(&opt.id, opt.split.unwrap_or(50));
     let split_x = PREVIEW_W * split;
 
     let mut before_el = el().w(PREVIEW_W).h(PREVIEW_H).fill(p.sunken);
@@ -1272,6 +1308,7 @@ fn before_after_widget<S: 'static>(
         .border(1.0, p.border_strong)
         .child(text(before_lbl.to_owned()).font(MICRO_MONO).color(p.text));
 
+    let drag_opt_id = opt.id.clone();
     let wipe_box = el()
         .key(format!("compare-stage-{}", opt.id))
         .w(PREVIEW_W)
@@ -1286,17 +1323,18 @@ fn before_after_widget<S: 'static>(
         .child(badge_before)
         .on_drag(move |s: &mut S, drag, _| {
             let ratio = (drag.x / drag.w.max(1.0)).clamp(0.05, 0.95);
-            lens(s).compare_split = ratio;
+            lens(s).set_compare_split(&drag_opt_id, ratio);
         });
 
     col()
         .w(PREVIEW_W)
         .gap(8.0)
         .child(wipe_box)
-        .child(before_after_presets(split, p, lens))
+        .child(before_after_presets(&opt.id, split, p, lens))
 }
 
 fn before_after_presets<S: 'static>(
+    opt_id: &str,
     split: f32,
     p: &Palette,
     lens: fn(&mut S) -> &mut CompLockState,
@@ -1311,8 +1349,9 @@ fn before_after_presets<S: 'static>(
     for pct in [15_u8, 35, 50, 65, 85] {
         let ratio = f32::from(pct) / 100.0;
         let active = (split - ratio).abs() < 0.08;
+        let id = opt_id.to_owned();
         stops = stops.child(
-            el().key(format!("split-preset-{pct}"))
+            el().key(format!("split-preset-{opt_id}-{pct}"))
                 .h(24.0)
                 .px(8.0)
                 .center()
@@ -1324,7 +1363,7 @@ fn before_after_presets<S: 'static>(
                 } else {
                     p.text_muted
                 }))
-                .on_press(move |s: &mut S| lens(s).compare_split = ratio),
+                .on_press(move |s: &mut S| lens(s).set_compare_split(&id, ratio)),
         );
     }
     stops
