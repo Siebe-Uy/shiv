@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+## [0.23.0](https://github.com/baxter-society/shiv/compare/v0.22.0...v0.23.0) - 2026-12-10
+
+### Features
+- *(ui)* adopt 47 OpenCode themes, searchable theme picker, and font/Omarchy selector
+- *(complock)* expand previews by default with prominent toggle bar and clearer wording
+- *(installed)* unify store layout, drag-and-drop reorder dialog, position locks, filters, bulk actions, and GameBanana linking
+- *(profiles,repair)* overhaul profiles and repair workflows with diffs, per-mod toggles, selective bulk actions, and conflict value previews
+- *(sources)* sync safe descriptor updates and prompt user to review new origins
+
+### Fixes
+- *(main)* drop accidental unstaged sync_descriptor hunk from branch
 ## [0.22.0](https://github.com/baxter-society/shiv/compare/v0.21.0...v0.22.0) - 2026-12-10
 
 ### Features
