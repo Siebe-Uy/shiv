@@ -25,6 +25,7 @@
     <binary>shiv</binary>
   </provides>
   <releases>
+    <release version="0.23.0" date="2026-12-10"/>
     <release version="0.22.0" date="2026-12-10"/>
     <release version="0.21.0" date="2026-12-09">
       <description>
