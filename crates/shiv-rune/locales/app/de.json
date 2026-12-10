@@ -1004,5 +1004,13 @@
   "repair.health.fixed_all_banner": "gameinfo-Mount behoben und {{count}} unvollständige Dateien bereinigt.",
   "repair.backup.show_files.one": "{{count}} Datei anzeigen",
   "repair.backup.show_files.other": "{{count}} Dateien anzeigen",
-  "repair.backup.hide_files": "Dateien ausblenden"
+  "repair.backup.hide_files": "Dateien ausblenden",
+  "settings.sources.update_banner": "Die benutzerdefinierte Quelle \"{{name}}\" fordert neue Download- oder API-Ursprünge an.",
+  "settings.sources.review_update_btn": "Update prüfen",
+  "settings.sources.update_modal_title": "AKTUALISIERTE QUELLEN-URSPRÜNGE PRÜFEN",
+  "settings.sources.update_modal_body": "Diese Quelle hat ihren Deskriptor um neue Hosts erweitert. Shiv behält deine bisher geprüften Ursprünge bei, bis du zustimmst.",
+  "settings.sources.update_added_kicker": "NEU ANGEFORDERTE URSPRÜNGE",
+  "settings.sources.update_previous_kicker": "BISHER VERTRAUTE URSPRÜNGE",
+  "settings.sources.update_approve": "Genehmigen & aktualisieren",
+  "settings.sources.update_keep": "Aktuelle behalten"
 }

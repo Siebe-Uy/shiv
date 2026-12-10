@@ -1130,5 +1130,13 @@
   "repair.backup.show_files.few": "Показать {{count}} файла",
   "repair.backup.show_files.many": "Показать {{count}} файлов",
   "repair.backup.show_files.other": "Показать {{count}} файлов",
-  "repair.backup.hide_files": "Скрыть файлы"
+  "repair.backup.hide_files": "Скрыть файлы",
+  "settings.sources.update_banner": "Пользовательский источник «{{name}}» запросил новые источники загрузок или API.",
+  "settings.sources.review_update_btn": "Проверить обновление",
+  "settings.sources.update_modal_title": "ПРОВЕРКА ОБНОВЛЁННЫХ ИСТОЧНИКОВ",
+  "settings.sources.update_modal_body": "Этот источник обновил дескриптор и добавил новые хосты. Shiv сохраняет ранее одобренные хосты до вашего подтверждения.",
+  "settings.sources.update_added_kicker": "НОВЫЕ ЗАПРОШЕННЫЕ ХОСТЫ",
+  "settings.sources.update_previous_kicker": "РАНЕЕ ОДОБРЕННЫЕ ХОСТЫ",
+  "settings.sources.update_approve": "Одобрить и обновить",
+  "settings.sources.update_keep": "Оставить текущие"
 }

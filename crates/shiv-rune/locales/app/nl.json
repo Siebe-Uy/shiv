@@ -1004,5 +1004,13 @@
   "repair.health.fixed_all_banner": "gameinfo-mount hersteld en {{count}} onvolledige bestanden opgeruimd.",
   "repair.backup.show_files.one": "{{count}} bestand tonen",
   "repair.backup.show_files.other": "{{count}} bestanden tonen",
-  "repair.backup.hide_files": "Bestanden verbergen"
+  "repair.backup.hide_files": "Bestanden verbergen",
+  "settings.sources.update_banner": "Aangepaste bron \"{{name}}\" vraagt nieuwe download- of API-origins aan.",
+  "settings.sources.review_update_btn": "Update bekijken",
+  "settings.sources.update_modal_title": "BIJGEWERKTE BRON-ORIGINS BEOORDELEN",
+  "settings.sources.update_modal_body": "Deze bron heeft nieuwe hosts aan zijn descriptor toegevoegd. Shiv houdt je eerder goedgekeurde origins actief totdat je goedkeurt.",
+  "settings.sources.update_added_kicker": "NIEUW AANGEVRAAGDE ORIGINS",
+  "settings.sources.update_previous_kicker": "EERDER VERTROUWDE ORIGINS",
+  "settings.sources.update_approve": "Goedkeuren & bijwerken",
+  "settings.sources.update_keep": "Huidige behouden"
 }

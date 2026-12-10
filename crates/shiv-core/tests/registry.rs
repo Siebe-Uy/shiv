@@ -280,3 +280,87 @@ fn set_enabled_and_apply_enabled_persist_across_reloads() {
     assert!(final_state.find("a.test", "one").unwrap().enabled);
     assert!(!final_state.find("b.test", "two").unwrap().enabled);
 }
+
+#[test]
+fn sync_safe_descriptor_auto_applies_renames_and_narrowing_but_holds_new_origins_for_review() {
+    let paths = env();
+    let mut registries = registry::Registry::load(&paths).unwrap();
+    let mut multi = source("a.test", "one");
+    multi.download_origins = vec!["https://a.test".into(), "https://old-cdn.a.test".into()];
+    registries.add(multi).unwrap();
+    registries.add(source("b.test", "two")).unwrap();
+
+    // Unchanged descriptor is a no-op.
+    assert_eq!(
+        registries
+            .sync_safe_descriptor(
+                "a.test",
+                "one",
+                "Source one",
+                &["https://a.test".into()],
+                &["https://a.test".into(), "https://old-cdn.a.test".into()],
+            )
+            .unwrap(),
+        None
+    );
+
+    // Cosmetic rename + origin narrowing applies automatically without expanding trust.
+    assert_eq!(
+        registries
+            .sync_safe_descriptor(
+                "a.test",
+                "one",
+                "Zeta Source",
+                &["https://a.test".into()],
+                &["https://a.test".into()],
+            )
+            .unwrap(),
+        None
+    );
+    let after_safe = registry::Registry::load(&paths).unwrap();
+    assert_eq!(after_safe.sources()[0].source_id, "two");
+    assert_eq!(after_safe.sources()[1].name, "Zeta Source");
+    assert_eq!(
+        after_safe.find("a.test", "one").unwrap().download_origins,
+        vec!["https://a.test".to_owned()]
+    );
+
+    // Adding a new download or API origin NEVER auto-saves; returns a review payload and leaves disk untouched.
+    let mut registries = after_safe;
+    let pending = registries
+        .sync_safe_descriptor(
+            "a.test",
+            "one",
+            "Zeta Source v2",
+            &["https://a.test".into(), "https://api.a.test".into()],
+            &["https://a.test".into(), "https://cdn.a.test".into()],
+        )
+        .unwrap()
+        .expect("new origins must require explicit user review");
+    assert!(pending.expands_trust());
+    assert_eq!(pending.added_api_origins, ["https://api.a.test"]);
+    assert_eq!(pending.added_download_origins, ["https://cdn.a.test"]);
+    assert_eq!(
+        pending.added_origins(),
+        ["https://cdn.a.test", "https://api.a.test"]
+    );
+    let still_pinned = registry::Registry::load(&paths).unwrap();
+    let one = still_pinned.find("a.test", "one").unwrap();
+    assert_eq!(one.name, "Zeta Source");
+    assert_eq!(one.api_origins, vec!["https://a.test".to_owned()]);
+    assert_eq!(one.download_origins, vec!["https://a.test".to_owned()]);
+
+    // Explicit approval persists the reviewed origins and name.
+    assert!(registries.approve_descriptor_update(&pending).unwrap());
+    let approved = registry::Registry::load(&paths).unwrap();
+    let one = approved.find("a.test", "one").unwrap();
+    assert_eq!(one.name, "Zeta Source v2");
+    assert_eq!(
+        one.api_origins,
+        vec!["https://a.test".to_owned(), "https://api.a.test".to_owned()]
+    );
+    assert_eq!(
+        one.download_origins,
+        vec!["https://a.test".to_owned(), "https://cdn.a.test".to_owned()]
+    );
+}

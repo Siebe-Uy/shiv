@@ -142,6 +142,82 @@ impl AddedSource {
     }
 }
 
+/// Differences between a saved [`AddedSource`] and a freshly fetched live descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceDescriptorUpdate {
+    pub origin: String,
+    pub source_id: String,
+    pub descriptor_url: String,
+    pub previous_name: String,
+    pub next_name: String,
+    pub previous_api_origins: Vec<String>,
+    pub next_api_origins: Vec<String>,
+    pub previous_download_origins: Vec<String>,
+    pub next_download_origins: Vec<String>,
+    /// Newly declared API origins not present in the reviewed saved entry.
+    pub added_api_origins: Vec<String>,
+    /// Newly declared download origins not present in the reviewed saved entry.
+    pub added_download_origins: Vec<String>,
+}
+
+impl SourceDescriptorUpdate {
+    /// True when the live descriptor requests any origin the user has not yet reviewed.
+    #[must_use]
+    pub fn expands_trust(&self) -> bool {
+        !self.added_api_origins.is_empty() || !self.added_download_origins.is_empty()
+    }
+
+    /// Combined deduplicated list of newly requested origins across API and download lists.
+    #[must_use]
+    pub fn added_origins(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        for o in self
+            .added_download_origins
+            .iter()
+            .chain(self.added_api_origins.iter())
+        {
+            if !out
+                .iter()
+                .any(|existing: &&str| existing.eq_ignore_ascii_case(o))
+            {
+                out.push(o.as_str());
+            }
+        }
+        out
+    }
+
+    /// Combined deduplicated list of previously reviewed origins.
+    #[must_use]
+    pub fn previous_origins(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        for o in self
+            .previous_download_origins
+            .iter()
+            .chain(self.previous_api_origins.iter())
+        {
+            if !out
+                .iter()
+                .any(|existing: &&str| existing.eq_ignore_ascii_case(o))
+            {
+                out.push(o.as_str());
+            }
+        }
+        out
+    }
+}
+
+fn newly_added_origins(previous: &[String], next: &[String]) -> Vec<String> {
+    let mut added = Vec::new();
+    for cand in next {
+        let known = previous.iter().any(|p| p.eq_ignore_ascii_case(cand));
+        let seen = added.iter().any(|a: &String| a.eq_ignore_ascii_case(cand));
+        if !known && !seen {
+            added.push(cand.clone());
+        }
+    }
+    added
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registry {
     path: PathBuf,
@@ -206,13 +282,117 @@ impl Registry {
         self.sources
             .retain(|s| !(s.origin == source.origin && s.source_id == source.source_id));
         self.sources.push(source);
+        self.sort_sources();
+        self.save()
+    }
+
+    /// Compare a saved source against a freshly fetched live descriptor without
+    /// mutating state. Returns `None` when the source is unknown or unchanged.
+    #[must_use]
+    pub fn inspect_descriptor_update(
+        &self,
+        origin: &str,
+        source_id: &str,
+        name: &str,
+        api_origins: &[String],
+        download_origins: &[String],
+    ) -> Option<SourceDescriptorUpdate> {
+        let existing = self.find(origin, source_id)?;
+        let changed = existing.name != name
+            || existing.api_origins != api_origins
+            || existing.download_origins != download_origins;
+        if !changed {
+            return None;
+        }
+        Some(SourceDescriptorUpdate {
+            origin: existing.origin.clone(),
+            source_id: existing.source_id.clone(),
+            descriptor_url: existing.descriptor_url.clone(),
+            previous_name: existing.name.clone(),
+            next_name: name.to_owned(),
+            previous_api_origins: existing.api_origins.clone(),
+            next_api_origins: api_origins.to_vec(),
+            previous_download_origins: existing.download_origins.clone(),
+            next_download_origins: download_origins.to_vec(),
+            added_api_origins: newly_added_origins(&existing.api_origins, api_origins),
+            added_download_origins: newly_added_origins(
+                &existing.download_origins,
+                download_origins,
+            ),
+        })
+    }
+
+    /// Apply safe, non-trust-expanding updates (display name edits or origin
+    /// narrowing) automatically; when the live descriptor requests any new
+    /// unreviewed origin, leave the saved source untouched on disk and return
+    /// `Ok(Some(update))` for explicit user review.
+    ///
+    /// # Errors
+    ///
+    /// [`RegistryError::Io`] or [`RegistryError::Parse`] when saving a safe update fails.
+    pub fn sync_safe_descriptor(
+        &mut self,
+        origin: &str,
+        source_id: &str,
+        name: &str,
+        api_origins: &[String],
+        download_origins: &[String],
+    ) -> Result<Option<SourceDescriptorUpdate>, RegistryError> {
+        let Some(update) =
+            self.inspect_descriptor_update(origin, source_id, name, api_origins, download_origins)
+        else {
+            return Ok(None);
+        };
+        if update.expands_trust() {
+            return Ok(Some(update));
+        }
+        let _ = self.approve_descriptor_update(&update)?;
+        Ok(None)
+    }
+
+    /// Persist a user-reviewed [`SourceDescriptorUpdate`] (name and declared origins).
+    ///
+    /// Returns `true` when the saved entry was updated.
+    ///
+    /// # Errors
+    ///
+    /// [`RegistryError::Io`] or [`RegistryError::Parse`] when saving fails.
+    pub fn approve_descriptor_update(
+        &mut self,
+        update: &SourceDescriptorUpdate,
+    ) -> Result<bool, RegistryError> {
+        let Some(source) = self
+            .sources
+            .iter_mut()
+            .find(|s| s.origin == update.origin && s.source_id == update.source_id)
+        else {
+            return Ok(false);
+        };
+        let name_changed = source.name != update.next_name;
+        let origins_changed = source.api_origins != update.next_api_origins
+            || source.download_origins != update.next_download_origins;
+        if !name_changed && !origins_changed {
+            return Ok(false);
+        }
+        source.name.clone_from(&update.next_name);
+        source.api_origins.clone_from(&update.next_api_origins);
+        source
+            .download_origins
+            .clone_from(&update.next_download_origins);
+        if name_changed {
+            self.sort_sources();
+        }
+        self.save()?;
+        Ok(true)
+    }
+
+    fn sort_sources(&mut self) {
         self.sources.sort_by(|a, b| {
             a.name
                 .bytes()
                 .map(|b| b.to_ascii_lowercase())
                 .cmp(b.name.bytes().map(|b| b.to_ascii_lowercase()))
         });
-        self.save()
     }
 
     /// Forget a reviewed source; removing one that is not there succeeds.

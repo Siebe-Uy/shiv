@@ -1004,5 +1004,13 @@
   "repair.health.fixed_all_banner": "Montaje gameinfo corregido y {{count}} archivos parciales eliminados.",
   "repair.backup.show_files.one": "Mostrar {{count}} archivo",
   "repair.backup.show_files.other": "Mostrar {{count}} archivos",
-  "repair.backup.hide_files": "Ocultar archivos"
+  "repair.backup.hide_files": "Ocultar archivos",
+  "settings.sources.update_banner": "La fuente personalizada «{{name}}» solicitó nuevos orígenes de descarga o API.",
+  "settings.sources.review_update_btn": "Revisar actualización",
+  "settings.sources.update_modal_title": "REVISAR ORÍGENES ACTUALIZADOS",
+  "settings.sources.update_modal_body": "Esta fuente actualizó su descriptor para declarar nuevos hosts. Shiv mantuvo activos tus orígenes aprobados anteriormente hasta que confirmes.",
+  "settings.sources.update_added_kicker": "NUEVOS ORÍGENES SOLICITADOS",
+  "settings.sources.update_previous_kicker": "ORÍGENES YA APROBADOS",
+  "settings.sources.update_approve": "Aprobar y actualizar",
+  "settings.sources.update_keep": "Mantener actual"
 }

@@ -6,7 +6,7 @@ mod discord;
 mod sources;
 mod system;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use rune::tok::{TextStyle, type_};
@@ -14,7 +14,7 @@ use rune::{El, ScrollSpec, TextEdit, col, row, text};
 use rune_kit::{Kit, ScrollBar};
 use shiv_api::SourceDescriptor;
 use shiv_app::rpc::RpcStatus;
-use shiv_core::registry::AddedSource;
+use shiv_core::registry::{AddedSource, SourceDescriptorUpdate};
 use shiv_core::settings::{AppSettings, HeroPortraitStyle, NavLayout, StartupScreen};
 use shiv_core::steam_user::{SteamAccount, TrackerSite};
 
@@ -68,6 +68,9 @@ pub(crate) struct SettingsUiState {
     pub(crate) add_source_busy: bool,
     pub(crate) add_source_status: Option<String>,
     pub(crate) pending_source_review: Option<SourceDescriptor>,
+    pub(crate) pending_source_updates: Vec<SourceDescriptorUpdate>,
+    pub(crate) dismissed_source_updates: BTreeSet<(String, String)>,
+    pub(crate) active_source_update: Option<SourceDescriptorUpdate>,
     pub(crate) uri_registered: bool,
     pub(crate) uri_busy: bool,
     pub(crate) uri_error: Option<String>,
@@ -100,6 +103,9 @@ impl SettingsUiState {
             add_source_busy: false,
             add_source_status: None,
             pending_source_review: None,
+            pending_source_updates: Vec::new(),
+            dismissed_source_updates: BTreeSet::new(),
+            active_source_update: None,
             uri_registered: false,
             uri_busy: false,
             uri_error: None,
@@ -208,6 +214,9 @@ pub(crate) struct SourcesHooks<S: 'static> {
     pub(crate) cancel_add_source: fn(&mut S),
     pub(crate) toggle_source: fn(&mut S, String, String, bool),
     pub(crate) remove_source: fn(&mut S, String, String),
+    pub(crate) review_source_update: fn(&mut S, &str, &str),
+    pub(crate) approve_source_update: fn(&mut S),
+    pub(crate) keep_current_source_origins: fn(&mut S),
 }
 
 impl<S: 'static> Clone for SourcesHooks<S> {
@@ -291,4 +300,4 @@ pub(crate) fn view<S: 'static>(
         .scroll_bar_styled(ui_kit::scrollbar_style(p, ctx.kit))
 }
 
-pub(crate) use sources::registries_manager_body;
+pub(crate) use sources::{registries_manager_body, source_update_modal};

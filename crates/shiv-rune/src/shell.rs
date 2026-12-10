@@ -167,6 +167,9 @@ const fn sources_hooks() -> settings::SourcesHooks<State> {
         cancel_add_source: State::cancel_custom_source,
         toggle_source: State::toggle_custom_source,
         remove_source: State::remove_custom_source,
+        review_source_update: State::open_source_update_review,
+        approve_source_update: State::approve_active_source_update,
+        keep_current_source_origins: State::keep_current_source_origins,
     }
 }
 
@@ -180,6 +183,9 @@ fn active_overlay(s: &State, p: &Palette, kit: &Kit) -> Option<El> {
             State::confirm_builder_upload,
             State::cancel_builder_upload,
         ));
+    }
+    if let Some(dlg) = settings::source_update_modal(&s.settings_ui, p, kit, sources_hooks()) {
+        return Some(dlg);
     }
     if let Some(ov) =
         installed::overlay_view(&s.installed, s.launch.running, p, kit, installed_hooks())

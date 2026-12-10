@@ -1004,5 +1004,13 @@
   "repair.health.fixed_all_banner": "Fixed gameinfo mount and cleaned {{count}} partial files.",
   "repair.backup.show_files.one": "Show {{count}} file",
   "repair.backup.show_files.other": "Show {{count}} files",
-  "repair.backup.hide_files": "Hide files"
+  "repair.backup.hide_files": "Hide files",
+  "settings.sources.update_banner": "Custom source \"{{name}}\" requested new download or API origins.",
+  "settings.sources.review_update_btn": "Review update",
+  "settings.sources.update_modal_title": "REVIEW UPDATED SOURCE ORIGINS",
+  "settings.sources.update_modal_body": "This source updated its descriptor to declare new hosts. Shiv kept your previously reviewed origins active until you approve.",
+  "settings.sources.update_added_kicker": "NEWLY REQUESTED ORIGINS",
+  "settings.sources.update_previous_kicker": "PREVIOUSLY TRUSTED ORIGINS",
+  "settings.sources.update_approve": "Approve & update",
+  "settings.sources.update_keep": "Keep current"
 }

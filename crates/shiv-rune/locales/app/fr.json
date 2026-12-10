@@ -1004,5 +1004,13 @@
   "repair.health.fixed_all_banner": "Montage gameinfo corrigé et {{count}} fichiers partiels nettoyés.",
   "repair.backup.show_files.one": "Afficher {{count}} fichier",
   "repair.backup.show_files.other": "Afficher {{count}} fichiers",
-  "repair.backup.hide_files": "Masquer les fichiers"
+  "repair.backup.hide_files": "Masquer les fichiers",
+  "settings.sources.update_banner": "La source personnalisée « {{name}} » demande de nouvelles origines de téléchargement ou d'API.",
+  "settings.sources.review_update_btn": "Examiner la mise à jour",
+  "settings.sources.update_modal_title": "EXAMINER LES ORIGINES MISES À JOUR",
+  "settings.sources.update_modal_body": "Cette source a mis à jour son descripteur avec de nouveaux hôtes. Shiv conserve vos origines déjà vérifiées jusqu'à votre approbation.",
+  "settings.sources.update_added_kicker": "NOUVELLES ORIGINES DEMANDÉES",
+  "settings.sources.update_previous_kicker": "ORIGINES PRÉCÉDEMMENT APPROUVÉES",
+  "settings.sources.update_approve": "Approuver et mettre à jour",
+  "settings.sources.update_keep": "Conserver l'actuel"
 }
