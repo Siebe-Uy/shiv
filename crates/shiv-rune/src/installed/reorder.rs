@@ -1,6 +1,6 @@
 //! Drag-and-drop Load Order dialog with position locking and live pak file rename preview.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rune::tok::{radius, type_};
@@ -28,19 +28,24 @@ pub(crate) struct ReorderEntry {
     pub(crate) managed: bool,
     pub(crate) current_paks: Vec<u32>,
     pub(crate) preview_paks: Vec<u32>,
-    pub(crate) locked: bool,
+    pub(crate) locked_paks: Option<Vec<u32>>,
 }
 
 impl ReorderEntry {
+    pub(crate) fn is_locked(&self) -> bool {
+        self.locked_paks.is_some()
+    }
+
     pub(crate) fn default_locked(&self) -> bool {
         self.source_kind == SourceKind::CompLock
     }
 
     pub(crate) fn desired_lock_pref(&self) -> Option<bool> {
-        if self.locked == self.default_locked() {
+        let locked = self.is_locked();
+        if locked == self.default_locked() {
             None
         } else {
-            Some(self.locked)
+            Some(locked)
         }
     }
 }
@@ -67,6 +72,7 @@ impl ReorderModal {
             }
             let mut current_paks: Vec<u32> = raw.vpks.iter().filter_map(|v| v.pak).collect();
             current_paks.sort_unstable();
+            let locked_paks = row.position_locked.then(|| current_paks.clone());
             entries.push(ReorderEntry {
                 raw_index,
                 mod_id: row.id.clone(),
@@ -76,7 +82,7 @@ impl ReorderModal {
                 managed: row.managed,
                 preview_paks: current_paks.clone(),
                 current_paks,
-                locked: row.position_locked,
+                locked_paks,
             });
         }
         let initial_entries = entries.clone();
@@ -95,11 +101,14 @@ impl ReorderModal {
         self.entries.iter().map(|e| e.raw_index).collect()
     }
 
-    pub(crate) fn locked_indices(&self) -> BTreeSet<usize> {
+    pub(crate) fn pinned_paks(&self) -> BTreeMap<usize, Vec<u32>> {
         self.entries
             .iter()
-            .filter(|e| e.locked)
-            .map(|e| e.raw_index)
+            .filter_map(|e| {
+                e.locked_paks
+                    .as_ref()
+                    .map(|paks| (e.raw_index, paks.clone()))
+            })
             .collect()
     }
 
@@ -107,12 +116,12 @@ impl ReorderModal {
         let initial_by_id: BTreeMap<&str, bool> = self
             .initial_entries
             .iter()
-            .map(|e| (e.mod_id.as_str(), e.locked))
+            .map(|e| (e.mod_id.as_str(), e.is_locked()))
             .collect();
         self.entries
             .iter()
             .filter(|e| {
-                e.managed && initial_by_id.get(e.mod_id.as_str()).copied() != Some(e.locked)
+                e.managed && initial_by_id.get(e.mod_id.as_str()).copied() != Some(e.is_locked())
             })
             .map(|e| (e.mod_id.clone(), e.desired_lock_pref()))
             .collect()
@@ -134,43 +143,13 @@ impl ReorderModal {
         addons_dir: &Path,
         raw_mods: &[InstalledMod],
     ) {
-        let Some(pos) = self.entries.iter().position(|e| e.mod_id == mod_id) else {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.mod_id == mod_id) else {
             return;
         };
-        let next_locked = !self.entries[pos].locked;
-        self.entries[pos].locked = next_locked;
-        if next_locked {
-            // Restore a newly locked item to its original visual slot while keeping
-            // all other locked items pinned in place.
-            if let Some(orig_pos) = self.initial_entries.iter().position(|e| e.mod_id == mod_id)
-                && orig_pos != pos
-            {
-                let item = self.entries.remove(pos);
-                let mut unlocked: Vec<ReorderEntry> =
-                    self.entries.iter().filter(|e| !e.locked).cloned().collect();
-                let mut locked_map: BTreeMap<usize, ReorderEntry> = BTreeMap::new();
-                for (i, e) in self.initial_entries.iter().enumerate() {
-                    if e.mod_id == mod_id {
-                        locked_map.insert(i, item.clone());
-                    } else if let Some(cur) = self
-                        .entries
-                        .iter()
-                        .find(|x| x.mod_id == e.mod_id && x.locked)
-                    {
-                        locked_map.insert(i, cur.clone());
-                    }
-                }
-                let mut rebuilt = Vec::with_capacity(self.initial_entries.len());
-                let mut u_iter = unlocked.drain(..);
-                for slot in 0..self.initial_entries.len() {
-                    if let Some(pinned) = locked_map.remove(&slot) {
-                        rebuilt.push(pinned);
-                    } else if let Some(u) = u_iter.next() {
-                        rebuilt.push(u);
-                    }
-                }
-                self.entries = rebuilt;
-            }
+        if entry.locked_paks.is_some() {
+            entry.locked_paks = None;
+        } else {
+            entry.locked_paks = Some(entry.preview_paks.clone());
         }
         self.error = None;
         self.recompute_preview(addons_dir, raw_mods);
@@ -185,15 +164,15 @@ impl ReorderModal {
         if mv.is_noop()
             || mv.from_index >= self.entries.len()
             || mv.to_index >= self.entries.len()
-            || self.entries[mv.from_index].locked
+            || self.entries[mv.from_index].is_locked()
         {
             return;
         }
-        let pinned_slots: Vec<bool> = self.entries.iter().map(|e| e.locked).collect();
+        let pinned_slots: Vec<bool> = self.entries.iter().map(ReorderEntry::is_locked).collect();
         let mut tmp = self.entries.clone();
         let moved = tmp.remove(mv.from_index);
         tmp.insert(mv.to_index, moved);
-        let mut unlocked_iter = tmp.into_iter().filter(|e| !e.locked);
+        let mut unlocked_iter = tmp.into_iter().filter(|e| !e.is_locked());
         for (slot, is_pinned) in pinned_slots.into_iter().enumerate() {
             if !is_pinned && let Some(next) = unlocked_iter.next() {
                 self.entries[slot] = next;
@@ -209,8 +188,8 @@ impl ReorderModal {
             return;
         }
         let desired = self.desired_indices();
-        let locked = self.locked_indices();
-        match sidecar::plan_reorder_mods(addons_dir, raw_mods, &desired, &locked) {
+        let pinned = self.pinned_paks();
+        match sidecar::plan_reorder_mods(addons_dir, raw_mods, &desired, &pinned) {
             Ok(previews) => {
                 let mut renamed_by_mod: BTreeMap<usize, BTreeMap<u32, u32>> = BTreeMap::new();
                 for p in &previews {
@@ -261,7 +240,7 @@ fn reorder_row_badge(entry: &ReorderEntry, changed: bool, p: &Palette) -> El {
             p.accent.alpha(0.5),
             p.accent,
         )
-    } else if entry.locked {
+    } else if entry.is_locked() {
         ui_kit::pill(&cur_lbl, p.warn_soft, p.warn.alpha(0.45), p.warn)
     } else {
         ui_kit::pill(&cur_lbl, p.pill, p.border, p.text_muted)
@@ -275,32 +254,29 @@ fn reorder_lock_button<S: 'static>(
     write: fn(&mut S) -> &mut InstalledState,
 ) -> El {
     let lock_id = entry.mod_id.clone();
-    let lock_label = if entry.locked {
+    let locked = entry.is_locked();
+    let lock_label = if locked {
         i18n::installed_reorder_unlock_position()
     } else {
         i18n::installed_reorder_lock_position()
     };
-    let mut lock_btn = IconButton::new(if entry.locked {
-        &icons::LOCK
-    } else {
-        &icons::UNLOCK
-    })
-    .variant(if entry.locked {
-        IconButtonVariant::Neutral
-    } else {
-        IconButtonVariant::GhostMuted
-    })
-    .control_size(ControlSize::Small)
-    .label(lock_label)
-    .help(lock_label)
-    .on_press(move |s: &mut S| {
-        let st = write(s);
-        let addons = st.addons_dir.clone();
-        let raw_mods = st.raw_mods.clone();
-        if let Some(m) = &mut st.reorder_modal {
-            m.toggle_lock(&lock_id, &addons, &raw_mods);
-        }
-    });
+    let mut lock_btn = IconButton::new(if locked { &icons::LOCK } else { &icons::UNLOCK })
+        .variant(if locked {
+            IconButtonVariant::Neutral
+        } else {
+            IconButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Small)
+        .label(lock_label)
+        .help(lock_label)
+        .on_press(move |s: &mut S| {
+            let st = write(s);
+            let addons = st.addons_dir.clone();
+            let raw_mods = st.raw_mods.clone();
+            if let Some(m) = &mut st.reorder_modal {
+                m.toggle_lock(&lock_id, &addons, &raw_mods);
+            }
+        });
     if busy {
         lock_btn = lock_btn.state(KitState::Disabled);
     }
@@ -316,8 +292,9 @@ fn reorder_row<S: 'static>(
     hooks: Hooks<S>,
 ) -> SortableItem {
     let changed = entry.preview_paks != entry.current_paks;
+    let locked = entry.is_locked();
     let pak_badge = reorder_row_badge(entry, changed, p);
-    let grip_or_lock = if entry.locked {
+    let grip_or_lock = if locked {
         el().size(20.0, 20.0)
             .center()
             .child(icon(&icons::LOCK, 13.0).color(p.warn))
@@ -359,29 +336,24 @@ fn reorder_row<S: 'static>(
         .gap(8.0)
         .center_y()
         .radius(radius::SM)
-        .fill(if entry.locked { p.sunken } else { p.surface })
+        .fill(if locked { p.sunken } else { p.surface })
         .border(
             1.0,
             if changed {
                 p.accent.alpha(0.55)
-            } else if entry.locked {
+            } else if locked {
                 p.warn.alpha(0.35)
             } else {
                 p.border
             },
         )
-        .hover_fill(if entry.locked {
-            p.sunken
-        } else {
-            p.surface_raised
-        })
+        .hover_fill(if locked { p.sunken } else { p.surface_raised })
         .child(grip_or_lock)
         .child(pak_badge)
         .child(el().grow(1.0).min_w(0.0).shrink().child(meta_row))
         .child(reorder_lock_button(entry, busy, kit, hooks.write));
 
-    SortableItem::new(entry.mod_id.clone(), entry.name.clone(), content)
-        .draggable(!entry.locked && !busy)
+    SortableItem::new(entry.mod_id.clone(), entry.name.clone(), content).draggable(!locked && !busy)
 }
 
 fn preview_item_card(item: &PakRenamePreview, p: &Palette) -> El {

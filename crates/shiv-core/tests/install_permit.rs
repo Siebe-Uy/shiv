@@ -160,7 +160,7 @@ fn public_pak_entrypoints_require_install_permit() {
         &Path,
         &[InstalledMod],
         &[usize],
-        &std::collections::BTreeSet<usize>,
+        &std::collections::BTreeMap<usize, Vec<u32>>,
         InstallPermit<'_>,
     ) -> Result<Vec<sidecar::PakRenamePreview>, SidecarError> = sidecar::apply_reorder;
     let _: fn(

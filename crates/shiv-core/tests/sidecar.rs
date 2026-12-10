@@ -1183,7 +1183,7 @@ fn set_position_locked_persists_and_omits_when_none() {
 
 #[test]
 fn plan_and_apply_reorder_respect_locked_slots_and_match_preview() {
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
 
     let d = tempdir().unwrap();
     touch(
@@ -1204,11 +1204,11 @@ fn plan_and_apply_reorder_respect_locked_slots_and_match_preview() {
 
     let mods = sidecar::group(d.path());
     // Lock index 0 (hud at pak01) and index 2 (b at pak03); move d (4) before a (1) and c (3).
-    let locked: BTreeSet<usize> = [0, 2].into_iter().collect();
+    let pinned: BTreeMap<usize, Vec<u32>> = [(0, vec![1]), (2, vec![3])].into_iter().collect();
     let desired = [0, 4, 2, 1, 3];
 
     let before = snapshot(d.path());
-    let preview = sidecar::plan_reorder_mods(d.path(), &mods, &desired, &locked).unwrap();
+    let preview = sidecar::plan_reorder_mods(d.path(), &mods, &desired, &pinned).unwrap();
     assert_eq!(snapshot(d.path()), before, "planning must never touch disk");
     let summary: Vec<(&str, &str, &str)> = preview
         .iter()
@@ -1227,7 +1227,7 @@ fn plan_and_apply_reorder_respect_locked_slots_and_match_preview() {
         d.path(),
         &mods,
         &desired,
-        &locked,
+        &pinned,
         shiv_core::install::InstallGuard::acquire(d.path())
             .unwrap()
             .permit(),
@@ -1251,6 +1251,136 @@ fn plan_and_apply_reorder_respect_locked_slots_and_match_preview() {
         fs::read(d.path().join("pak05_dir.vpk.disabled")).unwrap(),
         b"pak04_dir.vpk.disabled"
     );
+}
+
+#[test]
+fn apply_reorder_pins_relocated_locked_mod_at_its_new_pak_slot() {
+    use std::collections::BTreeMap;
+
+    let d = tempdir().unwrap();
+    touch(
+        d.path(),
+        &[
+            "pak01_dir.vpk",
+            "pak02_dir.vpk",
+            "pak03_dir.vpk",
+            "pak04_dir.vpk",
+        ],
+    );
+    sidecar::write(d.path(), &sc("hud", &["pak01_dir.vpk"])).unwrap();
+    sidecar::write(d.path(), &sc("a", &["pak02_dir.vpk"])).unwrap();
+    sidecar::write(d.path(), &sc("b", &["pak03_dir.vpk"])).unwrap();
+    sidecar::write(d.path(), &sc("c", &["pak04_dir.vpk"])).unwrap();
+
+    let mods = sidecar::group(d.path());
+    // Simulate unlocking `hud` (pak01), moving it to pak03, re-locking it there,
+    // and then dragging `c` (pak04) to the front while `hud` stays pinned at pak03.
+    let desired = [3, 1, 0, 2];
+    let pinned: BTreeMap<usize, Vec<u32>> = [(0, vec![3])].into_iter().collect();
+
+    let preview = sidecar::plan_reorder_mods(d.path(), &mods, &desired, &pinned).unwrap();
+    let summary: Vec<(&str, &str, &str)> = preview
+        .iter()
+        .map(|p| (p.mod_id.as_str(), p.from_name.as_str(), p.to_name.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("c", "pak04_dir.vpk", "pak01_dir.vpk"),
+            ("hud", "pak01_dir.vpk", "pak03_dir.vpk"),
+            ("b", "pak03_dir.vpk", "pak04_dir.vpk"),
+        ]
+    );
+
+    let applied = sidecar::apply_reorder(
+        d.path(),
+        &mods,
+        &desired,
+        &pinned,
+        shiv_core::install::InstallGuard::acquire(d.path())
+            .unwrap()
+            .permit(),
+    )
+    .unwrap();
+    assert_eq!(applied, preview);
+    assert_eq!(ids(d.path()), ["c", "a", "hud", "b"]);
+    assert_eq!(
+        fs::read(d.path().join("pak01_dir.vpk")).unwrap(),
+        b"pak04_dir.vpk"
+    );
+    assert_eq!(
+        fs::read(d.path().join("pak02_dir.vpk")).unwrap(),
+        b"pak02_dir.vpk"
+    );
+    assert_eq!(
+        fs::read(d.path().join("pak03_dir.vpk")).unwrap(),
+        b"pak01_dir.vpk"
+    );
+    assert_eq!(
+        fs::read(d.path().join("pak04_dir.vpk")).unwrap(),
+        b"pak03_dir.vpk"
+    );
+}
+
+#[test]
+fn plan_and_apply_reorder_refuse_invalid_or_duplicate_pinned_paks_without_touching_disk() {
+    use std::collections::BTreeMap;
+
+    let d = tempdir().unwrap();
+    touch(
+        d.path(),
+        &["pak01_dir.vpk", "pak02_dir.vpk", "pak03_dir.vpk"],
+    );
+    sidecar::write(d.path(), &sc("a", &["pak01_dir.vpk"])).unwrap();
+    sidecar::write(d.path(), &sc("b", &["pak02_dir.vpk", "pak03_dir.vpk"])).unwrap();
+    let mods = sidecar::group(d.path());
+    let desired = [0, 1];
+    let before = snapshot(d.path());
+
+    // Pinning an out-of-range mod index.
+    let bad_idx: BTreeMap<usize, Vec<u32>> = [(9, vec![1])].into_iter().collect();
+    assert!(matches!(
+        sidecar::plan_reorder_mods(d.path(), &mods, &desired, &bad_idx),
+        Err(SidecarError::InvalidReorder)
+    ));
+
+    // Pinning wrong VPK count for a multi-VPK mod.
+    let wrong_len: BTreeMap<usize, Vec<u32>> = [(1, vec![2])].into_iter().collect();
+    assert!(matches!(
+        sidecar::plan_reorder_mods(d.path(), &mods, &desired, &wrong_len),
+        Err(SidecarError::InvalidReorder)
+    ));
+
+    // Pinning a pak number outside the shard's existing pool.
+    let foreign_pak: BTreeMap<usize, Vec<u32>> = [(0, vec![99])].into_iter().collect();
+    assert!(matches!(
+        sidecar::plan_reorder_mods(d.path(), &mods, &desired, &foreign_pak),
+        Err(SidecarError::InvalidReorder)
+    ));
+
+    // Duplicate target pak across two pinned mods.
+    let dup_across: BTreeMap<usize, Vec<u32>> =
+        [(0, vec![2]), (1, vec![2, 3])].into_iter().collect();
+    assert!(matches!(
+        sidecar::plan_reorder_mods(d.path(), &mods, &desired, &dup_across),
+        Err(SidecarError::DuplicatePak(2))
+    ));
+
+    // Duplicate target pak within a single multi-VPK mod.
+    let dup_within: BTreeMap<usize, Vec<u32>> = [(1, vec![2, 2])].into_iter().collect();
+    assert!(matches!(
+        sidecar::apply_reorder(
+            d.path(),
+            &mods,
+            &desired,
+            &dup_within,
+            shiv_core::install::InstallGuard::acquire(d.path())
+                .unwrap()
+                .permit(),
+        ),
+        Err(SidecarError::DuplicatePak(2))
+    ));
+    assert_eq!(snapshot(d.path()), before);
 }
 
 #[test]
@@ -1295,15 +1425,32 @@ fn apply_reorder_invariants_hold_across_random_locked_permutations() {
                 (m.sidecar.as_ref().and_then(|s| s.position_locked) == Some(true)).then_some(i)
             })
             .collect();
-        let locked_before: BTreeMap<String, Vec<u32>> = locked
+
+        // Assign each pinned mod either its original paks or relocated disjoint paks from the shard pool.
+        let mut avail_pool: Vec<u32> = mods
             .iter()
-            .map(|&i| {
-                let id = mods[i].sidecar.as_ref().unwrap().mod_id.clone();
-                let mut paks: Vec<u32> = mods[i].vpks.iter().filter_map(|v| v.pak).collect();
-                paks.sort_unstable();
-                (id, paks)
-            })
+            .flat_map(|m| m.vpks.iter().filter_map(|v| v.pak))
             .collect();
+        avail_pool.sort_unstable();
+        let relocate_pins = case % 2 == 1;
+        let mut pinned: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+        let mut pinned_expected: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        for &i in &locked {
+            let id = mods[i].sidecar.as_ref().unwrap().mod_id.clone();
+            let count = mods[i].vpks.iter().filter(|v| v.pak.is_some()).count();
+            let mut target_paks = if relocate_pins {
+                let mut picked = Vec::with_capacity(count);
+                for _ in 0..count {
+                    picked.push(avail_pool.remove(rng.below(avail_pool.len() as u64) as usize));
+                }
+                picked
+            } else {
+                mods[i].vpks.iter().filter_map(|v| v.pak).collect()
+            };
+            target_paks.sort_unstable();
+            pinned.insert(i, target_paks.clone());
+            pinned_expected.insert(id, target_paks);
+        }
 
         // Fisher-Yates shuffle of all movable indices.
         let mut desired: Vec<usize> = (0..mods.len()).collect();
@@ -1312,12 +1459,12 @@ fn apply_reorder_invariants_hold_across_random_locked_permutations() {
             desired.swap(i, j);
         }
 
-        let preview = sidecar::plan_reorder_mods(d.path(), &mods, &desired, &locked).unwrap();
+        let preview = sidecar::plan_reorder_mods(d.path(), &mods, &desired, &pinned).unwrap();
         let applied = sidecar::apply_reorder(
             d.path(),
             &mods,
             &desired,
-            &locked,
+            &pinned,
             shiv_core::install::InstallGuard::acquire(d.path())
                 .unwrap()
                 .permit(),
@@ -1326,7 +1473,7 @@ fn apply_reorder_invariants_hold_across_random_locked_permutations() {
         assert_eq!(applied, preview, "case {case}");
 
         let after = sidecar::group(d.path());
-        for (id, expected_paks) in &locked_before {
+        for (id, expected_paks) in &pinned_expected {
             let m = after
                 .iter()
                 .find(|m| m.sidecar.as_ref().is_some_and(|s| &s.mod_id == id))
@@ -1335,12 +1482,14 @@ fn apply_reorder_invariants_hold_across_random_locked_permutations() {
             got.sort_unstable();
             assert_eq!(
                 &got, expected_paks,
-                "case {case}: locked mod {id} changed pak numbers"
+                "case {case}: pinned mod {id} did not land on its pinned pak numbers"
             );
-            assert!(
-                !preview.iter().any(|p| &p.mod_id == id),
-                "case {case}: locked mod {id} appeared in rename preview"
-            );
+            if !relocate_pins {
+                assert!(
+                    !preview.iter().any(|p| &p.mod_id == id),
+                    "case {case}: stationary locked mod {id} appeared in rename preview"
+                );
+            }
         }
         // Unlocked relative order matches the unlocked subsequence of `desired`.
         let expected_unlocked: Vec<String> = desired
@@ -1351,7 +1500,7 @@ fn apply_reorder_invariants_hold_across_random_locked_permutations() {
         let got_unlocked: Vec<String> = after
             .iter()
             .filter_map(|m| m.sidecar.as_ref())
-            .filter(|s| !locked_before.contains_key(&s.mod_id))
+            .filter(|s| !pinned_expected.contains_key(&s.mod_id))
             .map(|s| s.mod_id.clone())
             .collect();
         assert_eq!(
