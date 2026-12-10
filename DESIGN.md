@@ -111,8 +111,8 @@ Every screen reads from the resolved linear-sRGB `Palette` struct in `crates/shi
 
 The website serves two distinct jobs without mixing them:
 
-- **Landing page (`/`)**: Opens at `y = 0` on a full-bleed atmospheric Brass Noir canvas with a centered architectural `<h1>` (`clamp(3.1rem, 6.4vw, 5.75rem)`), concise factual copy (`<= 25` words), a single primary release download button, and an interactive **Shiv Workbench** built from `@ui-sdk/svelte` primitives so visitors can test catalog filtering, 990-pak overflow & conflict resolution, patch-day repair diffs, and all five app color themes directly above the fold.
-- **Documentation portal (`/docs/...`)**: Opens directly into readable structured documentation (`Features`, `Install`, `Comparison`, `Changelog`, `Design System`, `Performance`, `Engineering`) with zero hero banner, a `248 px` sticky sidebar on desktop, a `@ui-sdk/svelte/dialog` sheet drawer on mobile, and `<= 65ch` prose width.
+- **Landing page (`/`)**: Opens at `y = 0` on a Brass Noir canvas with a direct `<h1>` (`clamp(2.85rem, 6.2vw, 5.5rem)`), concise factual copy, a primary release download button, and an auto-rotating real-screenshot carousel (`AppShowcase.svelte`) built with `@ui-sdk/svelte/carousel` showing actual captures of Shiv (`CompLock`, `Mod Catalog`, `Installed Mods`, `Gameinfo.gi`).
+- **Documentation portal (`/docs/...`)**: Opens directly into concise user documentation (`Features`, `Install`, `Comparison`, `Benchmarks`, `Changelog`) with a `248 px` sticky sidebar on desktop, a `@ui-sdk/svelte/dialog` sheet drawer on mobile, and `<= 65ch` prose width. Internal contributor and engineering docs stay in the repository rather than cluttering user documentation.
 
 ### Colors (YAML Token Contract)
 
@@ -233,15 +233,10 @@ rounded:
 
 ```yaml
 components:
-  workbench-tabs: '@ui-sdk/svelte/tabs'
-  theme-preset-picker: '@ui-sdk/svelte/segmented-control'
-  category-filter: '@ui-sdk/svelte/segmented-control'
+  screenshot-carousel: '@ui-sdk/svelte/carousel'
   comparison-filter: '@ui-sdk/svelte/segmented-control'
   color-mode-toggle: '@ui-sdk/svelte/segmented-control'
   install-tabs: '@ui-sdk/svelte/tabs'
-  catalog-search: '@ui-sdk/svelte/field + @ui-sdk/svelte/input'
-  conflict-winner: '@ui-sdk/svelte/radio-group'
-  repair-toggles: '@ui-sdk/svelte/switch'
   copy-actions: '@ui-sdk/svelte/button'
   faq-list: '@ui-sdk/svelte/accordion'
   command-palette: '@ui-sdk/svelte/dialog + @ui-sdk/svelte/command (mod+k)'

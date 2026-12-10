@@ -1,0 +1,198 @@
+.carousel {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+}
+
+.indicators {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.35rem 0.5rem;
+}
+
+.indicator {
+  position: relative;
+  appearance: none;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  padding: 0.35rem 0.75rem 0;
+  white-space: nowrap;
+  cursor: pointer;
+  transition-property: color;
+  transition-duration: 150ms;
+  transition-timing-function: var(--ease-out);
+}
+
+.indicator:hover {
+  color: var(--text);
+}
+
+.indicator[data-selected] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.indicatorLabel {
+  line-height: 1.2;
+}
+
+.track {
+  position: relative;
+  width: 100%;
+  min-width: 68px;
+  height: 2px;
+  background-color: var(--border);
+  overflow: hidden;
+  border-radius: 1px;
+}
+
+.progress {
+  position: absolute;
+  inset: 0;
+  background-color: var(--accent);
+  transform-origin: left center;
+  transform: scaleX(1);
+}
+
+.carousel[data-playing] .progress {
+  animation: slideTimer var(--carousel-interval, 6000ms) linear forwards;
+}
+
+.carousel[data-paused] .progress {
+  animation-play-state: paused;
+}
+
+@keyframes slideTimer {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.navActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.iconBtn,
+.playBtn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition-property: color, border-color, background-color;
+  transition-duration: 150ms;
+  transition-timing-function: var(--ease-out);
+}
+
+.iconBtn {
+  width: 30px;
+  padding: 0;
+}
+
+.playBtn {
+  padding: 0 0.65rem;
+  min-width: 58px;
+}
+
+.iconBtn:hover,
+.playBtn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background-color: var(--surface-raised);
+}
+
+.frame {
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-sunken);
+  overflow: hidden;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.35);
+}
+
+.viewport {
+  width: 100%;
+  scrollbar-width: none;
+  cursor: grab;
+}
+
+.viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.viewport[data-dragging] {
+  cursor: grabbing;
+}
+
+.content {
+  display: flex;
+}
+
+.item {
+  flex: 0 0 100%;
+  min-width: 0;
+  overflow: clip;
+}
+
+.figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.image {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1892 / 1026;
+  background-color: var(--bg-sunken);
+  user-select: none;
+}
+
+.caption {
+  padding: 0.8rem 1rem;
+  border-top: 1px solid var(--border);
+  background-color: var(--surface);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  text-align: left;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .carousel[data-playing] .progress {
+    animation: none;
+    transform: scaleX(1);
+  }
+}

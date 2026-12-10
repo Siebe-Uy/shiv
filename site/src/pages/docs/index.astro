@@ -9,14 +9,14 @@ const groups = groupDocsBySection(meta.docs);
 
 <BaseLayout
   title="Documentation | Shiv"
-  description="Complete documentation, design system, hardware performance baselines, and engineering invariants for Shiv."
+  description="Features, install guide, honest comparison, benchmarks, and changelog for Shiv."
   currentPath={withBase('/docs/')}
 >
   <section class="container docs-index">
     <header class="index-head">
       <h1>Documentation</h1>
       <p>
-        Installation guides, feature mechanics, design specifications, and verified performance measurements for Shiv v{meta.version}.
+        Features, install instructions, comparison, benchmarks, and release history for Shiv v{meta.version}.
       </p>
     </header>
 
@@ -65,13 +65,8 @@ const groups = groupDocsBySection(meta.docs);
   .sections-grid {
     display: grid;
     grid-template-columns: 1fr;
-    gap: 2.5rem 3rem;
-  }
-
-  @media (min-width: 860px) {
-    .sections-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+    gap: 2.5rem;
+    max-width: 780px;
   }
 
   .section-block {

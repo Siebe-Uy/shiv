@@ -23,16 +23,18 @@ function assertAllNamed() {
   return components;
 }
 
-test('ComparisonMatrix filters dimensions cleanly via agent', async () => {
+test('ComparisonMatrix shows honest gaps and filters categories via agent', async () => {
   render(ComparisonMatrix);
   assertAllNamed();
 
+  expect(screen.getByText('Where Shiv is not good yet')).toBeTruthy();
+
   const res = await agent.act({
-    steps: [{ ref: 'Comparison category', action: 'setValue', args: ['Runtime'] }],
+    steps: [{ ref: 'Comparison category', action: 'setValue', args: ['Modding'] }],
   });
   expect(res.ok, res.error?.message).toBe(true);
-  expect(screen.getByText('Warm idle memory')).toBeTruthy();
-  expect(screen.queryByText('Resumable downloads')).toBeNull();
+  expect(screen.getByText('Installing mods')).toBeTruthy();
+  expect(screen.queryByText('Windows code signing')).toBeNull();
 });
 
 test('InstallTabs switches platforms and copies commands', async () => {
@@ -47,26 +49,37 @@ test('InstallTabs switches platforms and copies commands', async () => {
 
   const res = await agent.act({
     steps: [
-      { ref: 'Install platforms', action: 'setValue', args: ['Headless CLI'] },
-      { ref: 'Copy Headless CLI commands', action: 'press' },
+      { ref: 'Install platforms', action: 'setValue', args: ['CLI'] },
+      { ref: 'Copy CLI commands', action: 'press' },
     ],
   });
   expect(res.ok, res.error?.message).toBe(true);
   expect(writeText).toHaveBeenCalledWith(expect.stringContaining('shiv repair --apply'));
-  expect(screen.getByText('Copied Headless CLI')).toBeTruthy();
+  expect(screen.getByText('Copied CLI')).toBeTruthy();
 });
 
-test('FaqAccordion expands sections via keyboard', async () => {
+test('FaqAccordion expands and collapses sections via click and keyboard', async () => {
   const user = userEvent.setup();
   render(FaqAccordion);
   assertAllNamed();
 
-  const trigger = screen.getByRole('button', {
-    name: /Why build a custom GPU UI in Rune/,
+  expect(screen.getByText(/first-class Linux support/)).toBeTruthy();
+
+  const smartScreenTrigger = screen.getByRole('button', {
+    name: /Why does Windows SmartScreen warn/,
   });
-  trigger.focus();
+  await user.click(smartScreenTrigger);
+  expect(screen.getByText(/Authenticode-signed yet/)).toBeTruthy();
+
+  await user.click(smartScreenTrigger);
+  expect(smartScreenTrigger.getAttribute('aria-expanded')).toBe('false');
+
+  const steamTrigger = screen.getByRole('button', {
+    name: /Do I need to launch Deadlock through Shiv/,
+  });
+  steamTrigger.focus();
   await user.keyboard('{Enter}');
-  expect(screen.getByText(/keeps warm idle private heap around 62 MB/)).toBeTruthy();
+  expect(steamTrigger.getAttribute('aria-expanded')).toBe('true');
 });
 
 test('ModeToggle switches document color mode', async () => {
@@ -80,7 +93,7 @@ test('ModeToggle switches document color mode', async () => {
   expect(document.documentElement.dataset.mode).toBe('light');
 });
 
-test('CommandPalette opens, switches appearance, returns focus, and registers WebMCP tools', async () => {
+test('CommandPalette opens, returns focus, and registers WebMCP tools', async () => {
   const user = userEvent.setup();
   render(CommandPalette, {
     props: {

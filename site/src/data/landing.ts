@@ -1,47 +1,34 @@
-export interface WorkbenchMod {
-  id: string;
-  name: string;
-  hero: string;
-  category: 'Skins' | 'HUD' | 'Audio' | 'Crosshair';
-  source: string;
-  pak: string;
-  shard: string;
-  sizeMb: string;
-}
-
-export interface ConflictOption {
-  id: string;
-  modName: string;
-  pak: string;
-  summary: string;
-}
-
-export interface RepairDiffEntry {
-  file: string;
-  issue: string;
-  action: string;
-}
-
-export interface ArchitectureEntry {
+export interface MainFeature {
   title: string;
   detail: string;
-  hrefSlug: string;
-  linkLabel: string;
+  href?: string;
+  linkLabel?: string;
 }
 
-export interface ComparisonRow {
-  category: 'Runtime' | 'Mod library' | 'Competitive and CLI';
-  dimension: string;
+export interface ExtraTool {
+  name: string;
+  detail: string;
+}
+
+export interface BenchmarkRow {
+  metric: string;
+  note?: string;
   dmm: string;
   grimoire: string;
   shiv: string;
 }
 
-export interface HardwareMetric {
-  label: string;
-  value: string;
-  note: string;
-  barPercent: number;
+export interface HonestGap {
+  title: string;
+  detail: string;
+}
+
+export interface ComparisonRow {
+  category: 'Modding' | 'Performance & config' | 'Maturity & extras';
+  dimension: string;
+  dmm: string;
+  grimoire: string;
+  shiv: string;
 }
 
 export interface InstallMethod {
@@ -58,269 +45,209 @@ export interface FaqEntry {
   answer: string[];
 }
 
-export const WORKBENCH_MODS: WorkbenchMod[] = [
+export const MAIN_FEATURES: MainFeature[] = [
   {
-    id: 'baxter-coat',
-    name: 'Baxter Society Noir Shiv',
-    hero: 'Shiv',
-    category: 'Skins',
-    source: 'GameBanana',
-    pak: 'pak01_dir.vpk',
-    shard: 'addons',
-    sizeMb: '42.4 MB',
+    title: 'Install and update mods from anywhere',
+    detail:
+      'Browse and search over 13,000 Deadlock mods with local caching and a direct GameBanana fallback. Install from the catalog, drop local .zip/.rar/.7z/.vpk files onto the window, or paste GameBanana, 1-click, or direct download links. Check for updates in place, catch file conflicts, and go past Source 2\'s 99-pak limit.',
   },
   {
-    id: 'complock-hud',
-    name: 'CompLock Clean HUD++',
-    hero: 'All heroes',
-    category: 'HUD',
-    source: 'deadlockconfig.com',
-    pak: 'pak04_dir.vpk',
-    shard: 'addons',
-    sizeMb: '8.1 MB',
+    title: 'CompLock built right in',
+    detail:
+      'CompLock (deadlockconfig.com) is Deadlock\'s competitive performance config, delivering around 50% higher FPS through tuned engine settings, HUD++, and visual pruning. Shiv watches for CompLock config and mod updates and updates them directly in place without replacing your gameinfo.gi or making you swap pak files by hand. Custom HP Bar and Hitsound builds from the web builder also load straight into your mod list.',
   },
   {
-    id: 'haze-amber',
-    name: 'Amber Veil Haze Recolor',
-    hero: 'Haze',
-    category: 'Skins',
-    source: 'DMM Catalog',
-    pak: 'pak17_dir.vpk',
-    shard: 'addons',
-    sizeMb: '19.8 MB',
-  },
-  {
-    id: 'parry-bell',
-    name: 'Crisp Brass Parry Cue',
-    hero: 'All heroes',
-    category: 'Audio',
-    source: 'DMM Catalog',
-    pak: 'pak29_dir.vpk',
-    shard: 'addons',
-    sizeMb: '2.3 MB',
-  },
-  {
-    id: 'dot-reticle',
-    name: 'Zero-Bloom 2px Crosshair Pack',
-    hero: 'All heroes',
-    category: 'Crosshair',
-    source: 'Interchange',
-    pak: 'pak44_dir.vpk',
-    shard: 'addons',
-    sizeMb: '0.6 MB',
-  },
-  {
-    id: 'talon-ash',
-    name: 'Grey Talon Founder Quiver',
-    hero: 'Grey Talon',
-    category: 'Skins',
-    source: 'GameBanana',
-    pak: 'pak98_dir.vpk',
-    shard: 'addons',
-    sizeMb: '31.0 MB',
-  },
-  {
-    id: 'lash-bell',
-    name: 'Cathedral Ground Slam Audio',
-    hero: 'Lash',
-    category: 'Audio',
-    source: 'DMM Catalog',
-    pak: 'pak01_dir.vpk',
-    shard: 'addons2',
-    sizeMb: '5.7 MB',
-  },
-  {
-    id: 'minimap-clarity',
-    name: 'High-Contrast Lane Minimap',
-    hero: 'All heroes',
-    category: 'HUD',
-    source: 'dmm-source',
-    pak: 'pak12_dir.vpk',
-    shard: 'addons2',
-    sizeMb: '4.9 MB',
+    title: 'Much faster and lighter than the competition',
+    detail:
+      'Built as a native Rust GPU app instead of Electron or a WebView, Shiv beats both Deadlock Mod Manager and Grimoire by a wide margin on startup speed, memory, and background CPU. It opens in 44 ms, scrolls smoothly across the full catalog, and sits at ~0.008% CPU if you leave it open in the background. Runs on Linux and Windows, with Linux best tested today.',
+    href: '#benchmarks',
+    linkLabel: 'See the 3-way benchmarks',
   },
 ];
 
-export const SHARD_SLOTS = [
-  { folder: 'addons', range: 'pak01..pak99', count: 99, max: 99, status: 'Full' },
-  { folder: 'addons2', range: 'pak01..pak42', count: 42, max: 99, status: 'Active' },
-  { folder: 'addons3..10', range: '792 slots', count: 0, max: 792, status: 'Standby' },
-];
-
-export const CONFLICT_OPTIONS: ConflictOption[] = [
+export const EXTRA_TOOLS: ExtraTool[] = [
   {
-    id: 'complock-hud',
-    modName: 'CompLock Clean HUD++',
-    pak: 'addons/pak04_dir.vpk',
-    summary: 'Prioritizes minimal HP bars and clean ability timers on launch.',
+    name: 'Gameinfo.gi editor and FPS presets',
+    detail:
+      'Prefer not to use CompLock? Search and edit gameinfo.gi ConVars directly or apply built-in presets (Pretty, Balanced, Sweaty, Potato).',
   },
   {
-    id: 'minimap-clarity',
-    modName: 'High-Contrast Lane Minimap',
-    pak: 'addons2/pak12_dir.vpk',
-    summary: 'Keeps lane icons crisp while disabling the overlapping HUD copy.',
+    name: 'Themes and languages',
+    detail:
+      'Brass Noir, CompLock, Cursed Jade, Statlocker, Deadchaps, plus live System/Omarchy colors in dark or light mode across 8 languages.',
   },
   {
-    id: 'disable-both',
-    modName: 'Disable both entries',
-    pak: 'None',
-    summary: 'Leaves vanilla Deadlock minimap textures mounted until you reorder.',
+    name: 'Post-patch repair and Vanilla launch',
+    detail:
+      'Scan mods broken by Deadlock updates with a preview and undo, or launch without mods in one click.',
+  },
+  {
+    name: 'Crosshair editor and profiles',
+    detail:
+      'Live-preview crosshair builder, plus early profile support (note: profiles are not heavily tested yet).',
   },
 ];
 
-export const REPAIR_DIFFS: RepairDiffEntry[] = [
+export const BENCHMARK_META = {
+  shivVersion: '0.21.0',
+  dmmVersion: '2.4.0',
+  grimoireVersion: '1.35.1',
+  environment:
+    'Measured on 2026-12-10 on NixOS Linux (Wayland/Hyprland, Ryzen 7 9800X3D, RTX 4090, 60 GiB RAM), median of 3 runs per app.',
+  methodology:
+    'Each app ran with an isolated copy of its warm catalog cache (Shiv on Browse with 13,811 mods, DMM on Dashboard, Grimoire on Installed). Full process trees including Electron and WebKit subprocesses were measured via systemd cgroups while left open in the background for 60 seconds.',
+};
+
+export const BENCHMARK_ROWS: BenchmarkRow[] = [
   {
-    file: 'pak17_dir.vpk -> panorama/styles/hud.vcss_c',
-    issue: 'Stale patch 6860 root layout reference',
-    action: 'Re-index against current base manifest (backup saved)',
+    metric: 'Startup to window mapped',
+    note: 'Warm cache, exec to visible Wayland window',
+    dmm: '203 ms',
+    grimoire: '529 ms',
+    shiv: '44 ms',
   },
   {
-    file: 'pak04_dir.vpk -> materials/hud/health_pip.vtex_c',
-    issue: 'Truncated VPK directory entry after Steam verify',
-    action: 'Restore clean CRC chunk from local backup cache',
+    metric: 'Foreground RAM (PSS / RSS)',
+    note: 'Full process tree after 20 s',
+    dmm: '836 MB / 1,133 MB',
+    grimoire: '715 MB / 1,218 MB',
+    shiv: '175 MB / 259 MB',
   },
   {
-    file: 'gameinfo.gi',
-    issue: 'Missing addons2 overflow mount after game update',
-    action: 'Re-insert SearchPaths entries in deterministic pak order',
+    metric: 'Background RAM (PSS / RSS)',
+    note: 'Left open on another workspace for 60 s',
+    dmm: '752 MB / 1,049 MB',
+    grimoire: '594 MB / 1,099 MB',
+    shiv: '175 MB / 258 MB',
+  },
+  {
+    metric: 'Background CPU (60 s idle)',
+    note: 'Total cgroup CPU time (% of 1 core)',
+    dmm: '3.62 s (6.04%)',
+    grimoire: '1.17 s (1.96%)',
+    shiv: '0.005 s (0.008%)',
+  },
+  {
+    metric: 'GPU VRAM (FG / BG)',
+    note: 'NVIDIA RTX 4090; DMM WebKitGTK mostly CPU-rasterizes',
+    dmm: '6 MiB / 6 MiB',
+    grimoire: '103 MiB / 103 MiB',
+    shiv: '65 MiB / 49 MiB',
+  },
+  {
+    metric: 'Processes / threads (BG)',
+    note: 'Active OS processes and threads while idle',
+    dmm: '3 procs / 103 threads',
+    grimoire: '8 procs / 88 threads',
+    shiv: '1 proc / 11 threads',
+  },
+  {
+    metric: 'Install / runtime size',
+    note: 'Package size / Nix runtime closure on disk',
+    dmm: '76 MB / 1.2 GiB',
+    grimoire: '163 MB / 1.6 GiB',
+    shiv: '48 MB / 148 MiB',
   },
 ];
 
-export const ARCHITECTURE_ENTRIES: ArchitectureEntry[] = [
+export const HONEST_GAPS: HonestGap[] = [
   {
-    title: 'Sub-millisecond search over ten thousand mods',
+    title: 'New project (started November 2026)',
     detail:
-      'CatalogIndex builds a compact in-memory search index and stores HTTP ETag headers on disk. Opening Shiv offline or on a throttled connection still answers keystrokes in 0.38 ms median CPU time, with a direct GameBanana fallback when the catalog API stalls.',
-    hrefSlug: 'features',
-    linkLabel: 'Read catalog and cache architecture',
+      'Shiv is much younger than Deadlock Mod Manager and Grimoire, so you can still run into occasional bugs or rough edges. It is backed by a thorough automated test suite and bugs get fixed quickly.',
   },
   {
-    title: 'Overflow past Source 2\'s 99-pak ceiling',
+    title: 'No 3D models or mature skin support',
     detail:
-      'Source 2 stops reading pak numbers after pak99 inside a single addons directory. Shiv automatically spills new installs across addons2 through addons10 (up to 990 paks) and keeps gameinfo.gi search paths synchronized via compile-time InstallPermit guards.',
-    hrefSlug: 'engineering/code-quality',
-    linkLabel: 'Inspect pak slot invariants',
+      'There is no 3D model or particle viewer, no Hero Locker, and no skin shuffle or VFX recoloring. Use Grimoire if skins and cosmetics are your main focus.',
   },
   {
-    title: 'VPK conflict scanning without a 3D engine',
+    title: 'Profiles are not well tested',
     detail:
-      'Instead of embedding a heavy scene renderer, Shiv parses VPK directory headers directly in Rust. Overlapping game asset paths trigger a Resolve dialog before launch so you decide which mod wins priority.',
-    hrefSlug: 'features',
-    linkLabel: 'Explore conflict and repair tools',
+      'Profile switching and manager imports exist, but have not seen the real-world testing that DMM and Grimoire have.',
   },
   {
-    title: 'Zero-copy profiles and cross-manager imports',
+    title: 'No community suite extras',
     detail:
-      'Switching between ranked, testing, and cosmetic loadouts updates symlinks on Linux and NTFS junctions on Windows in milliseconds. Existing Deadlock Mod Manager, Grimoire, and Interchange bundles adopt files already sitting on disk.',
-    hrefSlug: 'features',
-    linkLabel: 'See profile and link formats',
+      'No server browser, server picker, match stats, or Discord Rich Presence. Use Deadlock Mod Manager if you want an all-in-one community suite.',
   },
   {
-    title: 'CompLock configs with restorable backups',
+    title: 'Unsigned Windows builds',
     detail:
-      'Stage CompLock engine settings, install CRC-checked HUD++ pak releases from deadlockconfig.com, and keep restorable gameinfo.gi backups on hand. External BuilderBridge drops pause for explicit confirmation before touching game files.',
-    hrefSlug: 'features',
-    linkLabel: 'Review competitive toolkit',
-  },
-  {
-    title: 'Zero memory footprint during live matches',
-    detail:
-      'Enable Launch & Close or drive Shiv from scripts via the headless CLI. Once Steam starts Deadlock, Shiv exits completely so zero megabytes of mod manager RAM or GPU context stay resident while you play.',
-    hrefSlug: 'performance/results',
-    linkLabel: 'Inspect lea hardware numbers',
+      'Windows .exe releases are not Authenticode-signed yet and will trigger SmartScreen (every release includes .minisig and .sha256 files).',
   },
 ];
 
 export const COMPARISON_ROWS: ComparisonRow[] = [
   {
-    category: 'Runtime',
-    dimension: 'UI stack and binary',
-    dmm: 'Tauri + React/TypeScript (WebView2 / WebKitGTK)',
-    grimoire: 'Electron + Vite (bundled Chromium)',
-    shiv: 'Native Rust + Rune (wgpu), 43.6 MiB Linux ELF',
+    category: 'Modding',
+    dimension: 'Installing mods',
+    dmm: 'DMM store, 1-click links, local files, custom sources',
+    grimoire: 'GameBanana browse, collections, 1-click links, local files',
+    shiv: 'Catalog + GameBanana fallback, drag-and-drop archives, pasted links, custom sources',
   },
   {
-    category: 'Runtime',
-    dimension: 'Warm idle memory',
-    dmm: 'Several hundred MB up to 2+ GB depending on WebView',
-    grimoire: 'Electron baseline overhead',
-    shiv: '~62 MB private heap (~150 MB PSS) on Linux, 0 MB in-match',
+    category: 'Modding',
+    dimension: 'Skins and cosmetics',
+    dmm: 'Hero Skins tab and Mod Foundry tools',
+    grimoire: 'Best in class: Hero Locker, live 3D previews, VFX recoloring, skin shuffle',
+    shiv: 'Basic mod installs only (no 3D viewer, no Hero Locker, no mature skin tooling)',
   },
   {
-    category: 'Runtime',
-    dimension: 'Linux and Steam Deck',
-    dmm: 'Windows-first; uneven WebKitGTK rendering',
-    grimoire: 'Windows and Linux (AUR, Flatpak, RPM)',
-    shiv: 'Linux-first (native Wayland/X11, AppImage, Flatpak, Nix)',
-  },
-  {
-    category: 'Mod library',
-    dimension: 'Catalog and offline fallback',
-    dmm: 'DMM API (fails if API is unreachable)',
-    grimoire: 'GameBanana + offline search',
-    shiv: 'ETag/304 disk cache + direct GameBanana fallback + dmm-source',
-  },
-  {
-    category: 'Mod library',
-    dimension: 'Resumable downloads',
-    dmm: 'Standard client (reports of 0% stalls)',
-    grimoire: 'GameBanana downloads and collections',
-    shiv: 'Native ureq with HTTP Range/If-Range resume and 3x retry',
-  },
-  {
-    category: 'Mod library',
+    category: 'Modding',
     dimension: '99-pak limit and conflicts',
-    dmm: 'Workarounds, basic load-order list',
-    grimoire: 'Overflow folders, VPK merge, file conflict view',
-    shiv: '990-pak shards (addons2..10) + header-level Prioritize/Disable',
+    dmm: 'Load-order list and basic management',
+    grimoire: 'Overflow folders, VPK merge, file overlap view',
+    shiv: 'Overflow shards (addons2..10, up to 990 paks) and VPK file conflict dialog',
   },
   {
-    category: 'Competitive and CLI',
-    dimension: 'Patch repair and Vanilla',
-    dmm: 'Experimental patch fixes',
-    grimoire: 'Targeted post-patch fixes',
-    shiv: 'Deterministic scanner with diff preview, backup/undo, and 1-click Vanilla',
+    category: 'Modding',
+    dimension: 'Profiles',
+    dmm: 'Mature profiles, share codes, Interchange bundles',
+    grimoire: 'Mature profiles, mp1: codes, .modprofile',
+    shiv: 'Supported (symlinks/junctions + imports), but early and not heavily tested yet',
   },
   {
-    category: 'Competitive and CLI',
-    dimension: 'Competitive and headless CLI',
-    dmm: 'No headless CLI; stays open in background',
-    grimoire: 'No headless CLI; Hero Locker 3D preview',
-    shiv: 'CompLock, FPS presets, crosshair editor, Launch & Close, full CLI',
+    category: 'Performance & config',
+    dimension: 'CompLock integration',
+    dmm: 'Manual mod/config install and manual file swaps on updates',
+    grimoire: 'Manual mod/config install and manual file swaps on updates',
+    shiv: 'Built in: detects CompLock config & mod updates and applies them in place without replacing gameinfo.gi or swapping paks; custom HP Bar & Hitsound builders load directly',
   },
   {
-    category: 'Competitive and CLI',
+    category: 'Performance & config',
+    dimension: 'Gameinfo.gi and FPS presets',
+    dmm: 'Performance / autoexec settings',
+    grimoire: 'Autoexec editor',
+    shiv: 'Built-in FPS presets (Pretty/Balanced/Sweaty/Potato) as an alternative to CompLock, plus a searchable gameinfo.gi editor',
+  },
+  {
+    category: 'Performance & config',
+    dimension: 'UI stack and speed',
+    dmm: 'Tauri + React (WebKitGTK / WebView2); heavier CPU/RAM on Linux',
+    grimoire: 'Electron + Chromium; 8 processes, higher RAM and VRAM',
+    shiv: 'Native Rust GPU UI (Rune); 44 ms startup, 175 MB PSS, 0.008% background CPU',
+  },
+  {
+    category: 'Maturity & extras',
+    dimension: 'Maturity and stability',
+    dmm: 'Established, widely tested across Windows and Linux',
+    grimoire: 'Established, widely tested across Windows and Linux',
+    shiv: 'Started November 2026; can still have bugs, backed by a strong test suite and fast bug fixes (Linux best tested)',
+  },
+  {
+    category: 'Maturity & extras',
+    dimension: 'Community extras',
+    dmm: 'Server browser, server picker, match stats, Discord RPC',
+    grimoire: 'Cosmetic locker and visual tools',
+    shiv: 'Focused on mods, CompLock, and speed (no server browser, stats, or Discord RPC)',
+  },
+  {
+    category: 'Maturity & extras',
     dimension: 'Windows code signing',
-    dmm: 'Signed via SignPath.io',
-    grimoire: 'Partial / community',
-    shiv: 'Unsigned .exe with .minisig verification (SignPath policy published)',
-  },
-];
-
-export const HARDWARE_METRICS: HardwareMetric[] = [
-  {
-    label: 'Warm idle private heap (Linux)',
-    value: '62.0 MB',
-    note: '150.1 MB PSS / 225.9 MB VmRSS on lea; 0 kB leak growth over 60 s idle',
-    barPercent: 18,
-  },
-  {
-    label: 'Search keystroke rebuild',
-    value: '0.38 ms',
-    note: 'Median frame CPU over 10,000+ mods; >7x headroom under 16 ms frame budget',
-    barPercent: 8,
-  },
-  {
-    label: 'Full-catalog scroll frame CPU (p50)',
-    value: '1.47 ms',
-    note: '3,601 frames at 60 Hz with 0 frames over 16 ms (2.66 ms p99)',
-    barPercent: 14,
-  },
-  {
-    label: 'In-match resident RAM (Launch & Close)',
-    value: '0 MB',
-    note: 'Shiv exits once Steam hands off Deadlock; reopen any time or drive via CLI',
-    barPercent: 0,
+    dmm: 'Signed (SignPath.io)',
+    grimoire: 'Community / partial',
+    shiv: 'Unsigned .exe (.minisig and .sha256 checksums provided)',
   },
 ];
 
@@ -329,84 +256,85 @@ export function getInstallMethods(version: string): InstallMethod[] {
     {
       id: 'linux',
       label: 'Linux',
-      summary: 'Run the self-updating AppImage, sandboxed Flatpak, or Nix flake directly on Wayland or X11.',
-      commands: `# AppImage (x86_64, minisign-verified self-updates)
+      summary: 'Run the self-updating AppImage, Flatpak, or Nix flake directly on Wayland or X11.',
+      commands: `# AppImage (x86_64)
 chmod +x Shiv-${version}-x86_64.AppImage
 ./Shiv-${version}-x86_64.AppImage
 
-# Nix flake (run directly without installing)
+# Nix flake
 nix run github:baxter-society/shiv`,
-      note: 'Flatpak and AUR (shiv-bin / shiv-git) instructions are maintained in the Install guide.',
+      note: 'Flatpak setup and Steam library overrides are documented in the Install guide.',
     },
     {
       id: 'windows',
       label: 'Windows',
-      summary: 'Choose either the per-user Inno installer or the single-file portable executable.',
-      commands: `# Per-user installer (no admin rights required)
+      summary: 'Use the per-user installer or the standalone portable executable.',
+      commands: `# Per-user installer (no admin rights needed)
 Shiv-${version}-x64-setup.exe
 
-# Or run the standalone portable binary
+# Or standalone portable binary
 Shiv-${version}-x64-portable.exe`,
-      note: 'Windows binaries are not Authenticode-signed yet; SmartScreen prompts can be verified against the published .minisig signature.',
+      note: 'Windows builds are not Authenticode-signed yet, so SmartScreen may prompt. Verify against the .minisig and .sha256 files on the release page.',
     },
     {
       id: 'source',
       label: 'From source',
-      summary: 'Build the entire workspace with Rust stable or the pinned Nix dev shell.',
+      summary: 'Build with stable Rust or the repository Nix dev shell.',
       commands: `git clone https://github.com/baxter-society/shiv.git
 cd shiv
 cargo build --release --locked -p shiv-rune --bin shiv`,
-      note: 'On Linux, nix develop provides every Vulkan, Wayland, and font dependency cleanly.',
+      note: 'On Linux, nix develop includes the required Wayland, Vulkan, and font libraries.',
     },
     {
       id: 'cli',
-      label: 'Headless CLI',
-      summary: 'Manage mods, repairs, profiles, and game launches from scripts or terminal bindings.',
+      label: 'CLI',
+      summary: 'Optional terminal commands for status, updates, repair, and profiles.',
       commands: `shiv status
 shiv update
 shiv repair --apply
-shiv profiles switch competitive
-shiv launch`,
-      note: 'Pair shiv launch with desktop shortcuts or Steam launch wrappers for zero-UI startups.',
+shiv profiles list`,
+      note: 'Once your mods and configs are applied, you can also launch Deadlock directly from Steam.',
     },
   ];
 }
 
 export const FAQ_ITEMS: FaqEntry[] = [
   {
-    value: 'vac-safety',
-    question: 'Does Shiv modify game binaries or risk VAC issues?',
+    value: 'why-another',
+    question: 'Why another mod manager?',
     answer: [
-      'No. Shiv only manages VPK packages inside Deadlock\'s addons folders (addons through addons10) and updates the SearchPaths block in gameinfo.gi, using the exact same Source 2 loading mechanism Deadlock supports for community mods.',
-      'Before installing CompLock or launching after an update, Shiv stages restorable backups of gameinfo.gi and offers 1-click Vanilla mode to launch completely unmodded whenever you want.',
+      'None of the other Deadlock mod managers focus on native performance and first-class Linux support. Both Deadlock Mod Manager and Grimoire run on browser engines, which shows up in startup time, memory usage, and background CPU on Linux.',
+      'And why not?',
     ],
   },
   {
-    value: 'why-rune',
-    question: 'Why build a custom GPU UI in Rune instead of Tauri or Electron?',
+    value: 'launch-steam',
+    question: 'Do I need to launch Deadlock through Shiv every time?',
     answer: [
-      'Shipping a WebView or Chromium runtime means dragging hundreds of megabytes of browser engine state along just to filter a mod list. Native Rust on Rune (wgpu) keeps warm idle private heap around 62 MB on Linux, renders virtualized lists at 0 dropped frames, and compiles into a single self-contained binary.',
+      'No. Once Shiv has installed your mods or applied CompLock and gameinfo.gi settings, you can launch Deadlock straight from Steam as usual.',
+      'If you do leave Shiv open in the background, it uses about 175 MB PSS and ~0.01% CPU on Linux.',
+    ],
+  },
+  {
+    value: 'vac-safety',
+    question: 'Does Shiv modify game binaries or risk VAC issues?',
+    answer: [
+      'No. Shiv only manages VPK files in Deadlock\'s addons folders and updates the SearchPaths block in gameinfo.gi, using the standard Source 2 mechanism for community mods.',
+      'Backups of gameinfo.gi are kept so you can undo changes or launch Vanilla without mods at any time.',
     ],
   },
   {
     value: 'migration',
-    question: 'Can I switch from Deadlock Mod Manager or Grimoire without re-downloading?',
+    question: 'Can I switch from Deadlock Mod Manager or Grimoire?',
     answer: [
-      'Yes. Use Detect Managers in Shiv or import a share code, mp1: profile code, .modprofile, or Deadlock Mod Interchange bundle. Shiv scans your existing addons directory and adopts VPK files already present on disk.',
-    ],
-  },
-  {
-    value: 'patch-day',
-    question: 'What happens when a Deadlock update breaks half my mods?',
-    answer: [
-      'Run the Repair scanner (or turn on Auto-fix on launch in Settings). Shiv inspects your installed VPKs deterministically, prints a preview of every file that needs adjustment, backs up the originals so you can undo at any time, and repairs gameinfo.gi search paths automatically.',
+      'Yes. Shiv scans your existing Deadlock addons directory and adopts VPK files already on disk, and supports importing DMM, Grimoire, and Interchange formats. Note that profile switching is still early and less tested than in DMM or Grimoire.',
     ],
   },
   {
     value: 'windows-signing',
     question: 'Why does Windows SmartScreen warn on the .exe releases?',
     answer: [
-      'Shiv is an independent GPL-3.0 project and its Windows executables are not Authenticode-signed yet. Every release file ships alongside a cryptographic .minisig signature and SHA-256 checksum, and our planned SignPath.io process is documented in CODE-SIGNING-POLICY.md.',
+      'Shiv is an independent GPL-3.0 project and its Windows executables are not Authenticode-signed yet. Every release ships with a .minisig signature and SHA-256 checksum on GitHub Releases.',
     ],
   },
 ];

@@ -2,9 +2,10 @@
 """Assemble the Astro documentation content directory, site metadata, and brand assets.
 
 Reads the live version from `crates/shiv-rune/Cargo.toml`, extracts the Install
-guide from `README.md`, stages curated docs and `DESIGN.md` with clean Astro
-Content Collection frontmatter, emits `site-meta.json` for navigation, and
-copies brand SVGs/PNGs into the static public directory.
+guide from `README.md`, stages user-facing docs (`features`, `comparison`,
+`benchmarks`, `changelog`) with Astro Content Collection frontmatter, emits
+`site-meta.json` for navigation, and copies brand assets and real app screenshots
+into the static public directory.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import argparse
 import json
 import re
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +24,24 @@ import data_release
 DEFAULT_REPO = "baxter-society/shiv"
 DEFAULT_BASE = "/shiv"
 VERSION_FILE = "crates/shiv-rune/Cargo.toml"
+
+CHANGELOG_BODY_TEMPLATE = """{% if commits | length > 0 -%}
+{% if version -%}
+## [{{ version }}](https://github.com/<REPO>/releases/tag/{{ version }}) ({{ timestamp | date(format="%Y-%m-%d") }})
+{% else -%}
+## Unreleased
+{% endif %}
+{% for entry in commits | commit_groups(groups=commit_parsers_groups) %}
+### {{ entry.group | striptags | trim | upper_first }}
+
+{% for commit in entry.commits -%}
+- {% if commit.breaking %}**Breaking change:** {% endif %}{{ commit.message | upper_first }}
+{% endfor -%}
+{% endfor -%}
+{% if previous.version and version %}
+**Full Changelog**: [{{ previous.version }}...{{ version }}](https://github.com/<REPO>/compare/{{ previous.version }}...{{ version }})
+{% endif %}
+{% endif -%}"""
 
 FRONTMATTER_RE = re.compile(r"^\ufeff?---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|$)", re.DOTALL)
 LEADING_H1_RE = re.compile(r"^(?:[ \t]*\r?\n)*#\s+(.+?)\r?\n+")
@@ -114,6 +134,31 @@ def doc_slug(dest_rel: str) -> str:
     return dest_rel.removesuffix(".md").removesuffix(".mdx")
 
 
+def generate_changelog_from_git(root: Path, *, repo: str) -> str | None:
+    """Generate release notes from git tags using `git-cliff` when installed."""
+    cliff = shutil.which("git-cliff")
+    if not cliff or not (root / ".git").exists():
+        return None
+    res = subprocess.run(
+        [
+            cliff,
+            "--tag-pattern",
+            "^v[0-9]",
+            "--strip",
+            "header",
+            "--body",
+            CHANGELOG_BODY_TEMPLATE,
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    return res.stdout.replace("<REPO>", repo).strip()
+
+
 def render_changelog(changelog_text: str | None, *, repo: str) -> str:
     body = (changelog_text or "").strip()
     if not body:
@@ -124,9 +169,9 @@ def render_changelog(changelog_text: str | None, *, repo: str) -> str:
         )
     return with_frontmatter(
         "Changelog",
-        "Release history generated directly from Conventional Commits via git-cliff.",
+        "Release history generated from Conventional Commits via git-cliff.",
         "Overview",
-        4,
+        5,
         body,
     )
 
@@ -238,89 +283,36 @@ def build_site_docs(
             "docs/features.md",
             "features.md",
             "Features",
-            "Catalog search, overflow shards, VPK conflict scanner, patch repair, profiles, CompLock, and CLI.",
+            "Mod installation, CompLock integration, speed, gameinfo.gi editing, themes, and repair.",
             "Overview",
             1,
+            {
+                "(perf-results.md)": "(../benchmarks/)",
+            },
         ),
         DocSpec(
             "docs/comparison.md",
             "comparison.md",
-            "Comparison: DMM vs. Grimoire vs. Shiv",
-            "Side-by-side comparison of Deadlock Mod Manager, Grimoire, and Shiv.",
+            "Comparison",
+            "Honest comparison of Shiv, Deadlock Mod Manager, and Grimoire, including where Shiv is still early.",
             "Overview",
             3,
             {
                 "`CODE-SIGNING-POLICY.md`": f"[CODE-SIGNING-POLICY.md](https://github.com/{repo}/blob/main/CODE-SIGNING-POLICY.md)",
+                "(perf-results.md)": "(../benchmarks/)",
             },
-        ),
-        DocSpec(
-            "DESIGN.md",
-            "design.md",
-            "Shiv Design System",
-            "Unified Brass Noir design system for the native Rune desktop client and the website.",
-            "Design",
-            1,
         ),
         DocSpec(
             "docs/perf-results.md",
-            "performance/results.md",
-            "Release performance results",
-            "Measured hardware baselines on lea, Criterion A/B bench results, and CI regression gates.",
-            "Performance",
-            1,
-            {"(perf-history.md)": "(../history/)"},
-        ),
-        DocSpec(
-            "docs/proof-plan.md",
-            "performance/proof-plan.md",
-            "The Shiv proof plan",
-            "Performance gates, allocation ceilings, review protocol, and proof obligations.",
-            "Performance",
-            2,
-        ),
-        DocSpec(
-            "docs/perf-history.md",
-            "performance/history.md",
-            "Release performance history",
-            "Archived hardware baselines and performance experiments prior to the current summary.",
-            "Performance",
-            3,
-            {
-                "(perf-results.md)": "(../results/)",
-                "(proof-plan.md)": "(../proof-plan/)",
-            },
-        ),
-        DocSpec(
-            "docs/code-quality.md",
-            "engineering/code-quality.md",
-            "How Shiv stays correct",
-            "Bug-to-enforcer registry and compile-time/CI invariants across Shiv crates.",
-            "Engineering",
-            1,
-        ),
-        DocSpec(
-            "docs/engineering-core.md",
-            "engineering/engineering-core.md",
-            "Reusable Engineering Core (v1)",
-            "Project-agnostic engineering rules covering visibility, boundaries, fail-closed checks, and proofs.",
-            "Engineering",
-            2,
-        ),
-        DocSpec(
-            "docs/repair-port.md",
-            "engineering/repair-port.md",
-            "Repair engine port",
-            "How shiv-repair and source2-model track upstream Deadlock Mod Manager fixes.",
-            "Engineering",
-            3,
-        ),
-        DocSpec(
-            "docs/toolkit.md",
-            "engineering/toolkit.md",
-            "Toolkit decision",
-            "Historical Task 0 toolkit spike documenting the early UI renderer decision.",
-            "Engineering",
+            "benchmarks.md",
+            "Benchmarks",
+            "Side-by-side measurements of Shiv, DMM, and Grimoire on Linux (Wayland) plus Shiv frame and search probes.",
+            "Overview",
             4,
+            {
+                "(perf-history.md)": f"(https://github.com/{repo}/blob/main/docs/perf-history.md)",
+                "`scripts/bench_compare.py`": f"[scripts/bench_compare.py](https://github.com/{repo}/blob/main/scripts/bench_compare.py)",
+            },
         ),
     ]
 
@@ -345,13 +337,13 @@ def build_site_docs(
         "install.md",
         with_frontmatter(
             "Install",
-            "Install Shiv on Windows, Linux (AppImage, Flatpak, Nix), or build from source.",
+            "Install Shiv on Linux (AppImage, Flatpak, Nix), Windows, or build from source.",
             "Overview",
             2,
             readme_install,
         ),
         title="Install",
-        description="Install Shiv on Windows, Linux (AppImage, Flatpak, Nix), or build from source.",
+        description="Install Shiv on Linux (AppImage, Flatpak, Nix), Windows, or build from source.",
         section="Overview",
         order=2,
     )
@@ -360,12 +352,12 @@ def build_site_docs(
         "changelog.md",
         render_changelog(changelog_text, repo=repo),
         title="Changelog",
-        description="Release history generated directly from Conventional Commits via git-cliff.",
+        description="Release history generated from Conventional Commits via git-cliff.",
         section="Overview",
-        order=4,
+        order=5,
     )
 
-    section_order = {"Overview": 0, "Design": 1, "Performance": 2, "Engineering": 3}
+    section_order = {"Overview": 0}
     manifest.sort(
         key=lambda item: (
             section_order.get(str(item["section"]), 99),
@@ -414,12 +406,15 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    repo_root = Path(__file__).resolve().parent.parent
     changelog_text: str | None = None
     if args.changelog_file:
         changelog_text = Path(args.changelog_file).read_text(encoding="utf-8")
+    else:
+        changelog_text = generate_changelog_from_git(repo_root, repo=args.repo)
 
     written = build_site_docs(
-        Path("."),
+        repo_root,
         Path(args.out),
         meta_path=Path(args.meta) if args.meta else None,
         public_dir=Path(args.public) if args.public else None,

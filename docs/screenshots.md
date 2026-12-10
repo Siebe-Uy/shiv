@@ -1,21 +1,19 @@
 # Screenshots
 
-![Shiv — Deadlock mod manager. Lean, fast, no bloat. Built in Rust.](./assets/shiv-banner-dark.png)
+Real captures of Shiv (`v0.21.0`) running natively on Linux (Wayland) in the Brass Noir theme.
 
-> Screenshots below have slots ready — drop any `.png` or `.webp` capture into `docs/assets/` and reference `./assets/<filename>` here; the GitHub Pages workflow picks them up automatically.
+## CompLock Pack Studio
 
-## Catalog & Instant Search
+![Shiv CompLock Pack Studio](./assets/shiv-complock.webp)
 
-_Capture slot: `docs/assets/catalog.png` — 10,000+ mod catalog view with Brass Noir theme, hero/category filters, and scroll-settled preview streaming._
+## Mod Catalog
 
-## Installed Mods & Conflict Scanner
+![Shiv Mod Catalog](./assets/shiv-browse.webp)
 
-_Capture slot: `docs/assets/conflicts.png` — Installed library view showing pak load order, overflow shards (`addons2..=addons10`), and the VPK conflict resolution dialog._
+## Installed Mods
 
-## CompLock & Crosshair Editor
+![Shiv Installed Mods](./assets/shiv-installed.webp)
 
-_Capture slot: `docs/assets/complock.png` — CompLock HUD++/pak manager and live-preview crosshair editor._
+## Gameinfo.gi Editor
 
-## Patch Repair & Profiles
-
-_Capture slot: `docs/assets/repair.png` — Post-patch health check with diff preview, 1-click Vanilla mode, and symlink/junction profile switcher._
+![Shiv Gameinfo.gi Editor](./assets/shiv-performance.webp)

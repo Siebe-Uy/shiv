@@ -13,7 +13,7 @@
 <Accordion
   class={styles.accordion}
   aria-label="Frequently asked questions"
-  defaultValue={['vac-safety']}
+  defaultValue={['why-another']}
 >
   {#each FAQ_ITEMS as item (item.value)}
     <AccordionItem class={styles.item} value={item.value}>
