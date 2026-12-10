@@ -3203,6 +3203,38 @@ pub(crate) fn settings_sources_err_spawn() -> &'static str {
     tr(k!("settings.sources.err_spawn"))
 }
 
+pub(crate) fn settings_sources_update_banner(name: &str) -> String {
+    fmt(k!("settings.sources.update_banner"), &[("name", &name)])
+}
+
+pub(crate) fn settings_sources_review_update_btn() -> &'static str {
+    tr(k!("settings.sources.review_update_btn"))
+}
+
+pub(crate) fn settings_sources_update_modal_title() -> &'static str {
+    tr(k!("settings.sources.update_modal_title"))
+}
+
+pub(crate) fn settings_sources_update_modal_body() -> &'static str {
+    tr(k!("settings.sources.update_modal_body"))
+}
+
+pub(crate) fn settings_sources_update_added_kicker() -> &'static str {
+    tr(k!("settings.sources.update_added_kicker"))
+}
+
+pub(crate) fn settings_sources_update_previous_kicker() -> &'static str {
+    tr(k!("settings.sources.update_previous_kicker"))
+}
+
+pub(crate) fn settings_sources_update_approve() -> &'static str {
+    tr(k!("settings.sources.update_approve"))
+}
+
+pub(crate) fn settings_sources_update_keep() -> &'static str {
+    tr(k!("settings.sources.update_keep"))
+}
+
 pub(crate) fn settings_game_folder_label() -> &'static str {
     tr(k!("settings.game.folder_label"))
 }

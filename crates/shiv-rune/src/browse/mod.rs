@@ -403,6 +403,7 @@ pub(crate) struct BrowseState {
     pub(crate) active_installs: BTreeMap<String, ActiveInstall>,
     pub(crate) download_picker: Option<DownloadPickerModal>,
     pub(crate) registries_modal_open: bool,
+    pub(crate) pending_source_update: Option<(String, String, String)>,
     pub(crate) banner: Option<(Tone, String)>,
     pub(crate) thumbs: ThumbPool,
     pub(crate) thumb_pixels: ThumbPixels,
@@ -456,6 +457,7 @@ impl BrowseState {
             active_installs: BTreeMap::new(),
             download_picker: None,
             registries_modal_open: false,
+            pending_source_update: None,
             banner: None,
             thumbs: ThumbPool::new(),
             thumb_pixels: ThumbPixels::new(PIXEL_CACHE_CAP),
@@ -1124,6 +1126,8 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) toggle_favorite: fn(&mut S, String),
     pub(crate) set_view_mode: fn(&mut S, BrowseViewMode),
     pub(crate) on_installed_changed: fn(&mut S),
+    pub(crate) review_source_update: fn(&mut S, &str, &str),
+    pub(crate) dismiss_source_update_banner: fn(&mut S, &str, &str),
 }
 
 impl<S: 'static> Clone for Hooks<S> {
@@ -1193,6 +1197,28 @@ pub(crate) fn view<S: 'static>(
             hooks,
             overlay_layer,
         ));
+
+    if let Some((origin, source_id, name)) = &state.pending_source_update {
+        let rev_origin = origin.clone();
+        let rev_sid = source_id.clone();
+        let dis_origin = origin.clone();
+        let dis_sid = source_id.clone();
+        let rev_cb = hooks.review_source_update;
+        let dis_cb = hooks.dismiss_source_update_banner;
+        page = page.child(ui_kit::banner(
+            "browse-source-update-banner",
+            Tone::Warn,
+            i18n::settings_sources_update_banner(name),
+            None,
+            Some((
+                i18n::settings_sources_review_update_btn(),
+                Box::new(move |s: &mut S| rev_cb(s, &rev_origin, &rev_sid)),
+            )),
+            Some(Box::new(move |s: &mut S| dis_cb(s, &dis_origin, &dis_sid))),
+            p,
+            kit,
+        ));
+    }
 
     if let Some((tone, msg)) = &state.banner {
         page = page.child(ui_kit::banner(

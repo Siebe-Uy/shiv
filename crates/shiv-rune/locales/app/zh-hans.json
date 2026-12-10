@@ -944,5 +944,13 @@
   "repair.health.fix_all_btn": "修复所有安全问题",
   "repair.health.fixed_all_banner": "已修复 gameinfo 挂载并清理了 {{count}} 个残缺文件。",
   "repair.backup.show_files.other": "查看 {{count}} 个文件",
-  "repair.backup.hide_files": "隐藏文件"
+  "repair.backup.hide_files": "隐藏文件",
+  "settings.sources.update_banner": "自定义源“{{name}}”请求添加新的下载或 API 源站。",
+  "settings.sources.review_update_btn": "审查更新",
+  "settings.sources.update_modal_title": "审查更新后的源站列表",
+  "settings.sources.update_modal_body": "此源更新了描述文件并声明了新的主机。在你批准之前，Shiv 会继续沿用之前审查过的源站。",
+  "settings.sources.update_added_kicker": "新请求的源站",
+  "settings.sources.update_previous_kicker": "先前已信任的源站",
+  "settings.sources.update_approve": "批准并更新",
+  "settings.sources.update_keep": "保持当前"
 }

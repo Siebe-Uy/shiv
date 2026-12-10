@@ -16,7 +16,7 @@ use super::{
 use crate::i18n;
 use crate::icons;
 use crate::theme::Palette;
-use crate::ui_kit::InputSpec;
+use crate::ui_kit::{self, InputSpec};
 
 fn sources_docs_bar<S: 'static>(p: &Palette, kit: &Kit) -> El {
     row()
@@ -258,7 +258,11 @@ pub(crate) fn registries_manager_body<S: 'static>(
                 .get(&(src.origin.clone(), src.source_id.clone()))
                 .copied()
                 .unwrap_or(0);
-            card = card.child(source_registry_row(p, kit, src, count, hooks));
+            let has_update = ui
+                .pending_source_updates
+                .iter()
+                .any(|u| u.origin == src.origin && u.source_id == src.source_id);
+            card = card.child(source_registry_row(p, kit, src, count, has_update, hooks));
         }
     }
 
@@ -356,6 +360,7 @@ fn source_registry_row<S: 'static>(
     kit: &Kit,
     src: &AddedSource,
     count: usize,
+    has_update: bool,
     hooks: SourcesHooks<S>,
 ) -> El {
     let (origin, sid, enabled) = (src.origin.clone(), src.source_id.clone(), src.enabled);
@@ -368,7 +373,7 @@ fn source_registry_row<S: 'static>(
         .on_press(move |s: &mut S| remove_cb(s, origin2.clone(), sid2.clone()))
         .build(kit);
 
-    source_list_row(
+    let mut row_el = source_list_row(
         p,
         kit,
         SourceRowSpec {
@@ -384,5 +389,160 @@ fn source_registry_row<S: 'static>(
             }),
             action_slot: remove_btn,
         },
-    )
+    );
+
+    if has_update {
+        let rev_origin = src.origin.clone();
+        let rev_sid = src.source_id.clone();
+        let rev_cb = hooks.review_source_update;
+        let review_strip = row()
+            .w_full()
+            .px(10.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(p.warn_soft)
+            .border(1.0, p.warn.alpha(0.45))
+            .child(icon(&icons::ALERT, 13.0).color(p.warn))
+            .child(
+                text(i18n::settings_sources_update_banner(&src.name))
+                    .font(type_::LABEL)
+                    .color(p.warn)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            )
+            .child(
+                Button::new(i18n::settings_sources_review_update_btn())
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut S| rev_cb(s, &rev_origin, &rev_sid))
+                    .build(kit),
+            );
+        row_el = col().w_full().gap(6.0).child(row_el).child(review_strip);
+    }
+    row_el
+}
+
+/// Modal prompting the user to review and approve newly requested custom-source origins.
+pub(crate) fn source_update_modal<S: 'static>(
+    ui: &SettingsUiState,
+    p: &Palette,
+    kit: &Kit,
+    hooks: SourcesHooks<S>,
+) -> Option<El> {
+    let update = ui.active_source_update.as_ref()?;
+    let approve = hooks.approve_source_update;
+    let keep = hooks.keep_current_source_origins;
+
+    let added_box = origin_diff_box(
+        i18n::settings_sources_update_added_kicker(),
+        &update.added_origins(),
+        "+ ",
+        p.warn,
+        p.warn_soft,
+        p.warn.alpha(0.45),
+        p,
+    );
+    let prev = update.previous_origins();
+
+    let mut card = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(i18n::settings_sources_update_modal_title())
+                .font(KICKER)
+                .color(p.warn),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(
+                    text(update.next_name.clone())
+                        .font(CARD_TITLE)
+                        .color(p.text),
+                )
+                .child(
+                    text(update.descriptor_url.clone())
+                        .font(MICRO_MONO)
+                        .color(p.text_subtle)
+                        .truncate(),
+                ),
+        )
+        .child(
+            text(i18n::settings_sources_update_modal_body())
+                .font(type_::LABEL)
+                .color(p.text_muted)
+                .w_full()
+                .wrap(),
+        )
+        .child(added_box);
+
+    if !prev.is_empty() {
+        card = card.child(origin_diff_box(
+            i18n::settings_sources_update_previous_kicker(),
+            &prev,
+            "",
+            p.text_muted,
+            p.sunken,
+            p.border,
+            p,
+        ));
+    }
+
+    let mut approve_btn = Button::new(i18n::settings_sources_update_approve())
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| approve(s));
+    if ui.add_source_busy {
+        approve_btn = approve_btn.state(KitState::Disabled);
+    }
+
+    card = card.child(ui_kit::modal_footer(vec![
+        Button::new(i18n::settings_sources_update_keep())
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| keep(s))
+            .build(kit),
+        approve_btn.build(kit),
+    ]));
+
+    Some(ui_kit::modal_backdrop(
+        "source-origin-review-modal",
+        520.0,
+        p,
+        card,
+        Some(Box::new(move |s: &mut S| keep(s))),
+    ))
+}
+
+fn origin_diff_box(
+    kicker: &str,
+    origins: &[&str],
+    prefix: &str,
+    fg: rune::Color,
+    fill: rune::Color,
+    border: rune::Color,
+    p: &Palette,
+) -> El {
+    let mut box_el = col()
+        .w_full()
+        .padding(10.0)
+        .gap(4.0)
+        .radius(radius::SM)
+        .fill(fill)
+        .border(1.0, border)
+        .child(text(kicker.to_owned()).font(KICKER).color(p.text_subtle));
+    for origin in origins {
+        box_el = box_el.child(
+            text(format!("{prefix}{origin}"))
+                .font(MICRO_MONO)
+                .color(fg)
+                .w_full()
+                .truncate(),
+        );
+    }
+    box_el
 }

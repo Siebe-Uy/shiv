@@ -67,7 +67,7 @@ use shiv_app::runtime::{
 };
 use shiv_app::source_filter::{self, SourceKey};
 use shiv_core::activity::{self as core_activity, ActivityKind};
-use shiv_core::registry::{AddedSource, Registry};
+use shiv_core::registry::{AddedSource, Registry, SourceDescriptorUpdate};
 use shiv_core::settings::{
     self as core_settings, AppSettings, HeroPortraitStyle, NavLayout, StartupScreen,
 };
@@ -135,6 +135,7 @@ struct SourceLoadResult {
     loaded: Vec<(AddedSource, Vec<ModDto>)>,
     raw_listings: Vec<(AddedSource, NativeListing)>,
     counts: BTreeMap<(String, String), usize>,
+    pending_updates: Vec<SourceDescriptorUpdate>,
 }
 
 struct AppliedSourceData {
@@ -143,6 +144,7 @@ struct AppliedSourceData {
     bundle: CatalogBundle,
     raw_listings: Vec<(AddedSource, NativeListing)>,
     counts: BTreeMap<(String, String), usize>,
+    pending_updates: Vec<SourceDescriptorUpdate>,
 }
 
 struct SourceMeta {
@@ -150,6 +152,7 @@ struct SourceMeta {
     saved: Vec<AddedSource>,
     raw_listings: Vec<(AddedSource, NativeListing)>,
     counts: BTreeMap<(String, String), usize>,
+    pending_updates: Vec<SourceDescriptorUpdate>,
 }
 
 struct CatalogLoadData {
@@ -275,6 +278,7 @@ impl State {
 
     fn has_active_modal(&self) -> bool {
         self.pending_builder_upload.is_some()
+            || self.settings_ui.active_source_update.is_some()
             || self.launch.dialog_open
             || self.conflict.has_modal()
             || self.browse.download_picker.is_some()
@@ -1045,11 +1049,119 @@ impl State {
         self.save_app_settings();
     }
 
+    fn sync_browse_pending_source_banner(&mut self) {
+        self.browse.pending_source_update =
+            self.settings_ui.pending_source_updates.first().map(|u| {
+                (
+                    u.origin.clone(),
+                    u.source_id.clone(),
+                    u.previous_name.clone(),
+                )
+            });
+    }
+
+    fn set_pending_source_updates(&mut self, updates: Vec<SourceDescriptorUpdate>) {
+        self.settings_ui.pending_source_updates = updates
+            .into_iter()
+            .filter(|u| {
+                !self
+                    .settings_ui
+                    .dismissed_source_updates
+                    .contains(&(u.origin.clone(), u.source_id.clone()))
+            })
+            .collect();
+        self.sync_browse_pending_source_banner();
+    }
+
+    fn open_source_update_review(&mut self, origin: &str, source_id: &str) {
+        if let Some(found) = self
+            .settings_ui
+            .pending_source_updates
+            .iter()
+            .find(|u| u.origin == origin && u.source_id == source_id)
+            .cloned()
+        {
+            self.settings_ui.active_source_update = Some(found);
+        }
+    }
+
+    fn dismiss_source_update_banner(&mut self, origin: &str, source_id: &str) {
+        self.settings_ui
+            .dismissed_source_updates
+            .insert((origin.to_owned(), source_id.to_owned()));
+        self.settings_ui
+            .pending_source_updates
+            .retain(|u| !(u.origin == origin && u.source_id == source_id));
+        self.sync_browse_pending_source_banner();
+    }
+
+    fn keep_current_source_origins(&mut self) {
+        if let Some(update) = self.settings_ui.active_source_update.take() {
+            self.dismiss_source_update_banner(&update.origin, &update.source_id);
+        }
+    }
+
+    fn approve_active_source_update(&mut self) {
+        let Some(update) = self.settings_ui.active_source_update.clone() else {
+            return;
+        };
+        if self.settings_ui.add_source_busy {
+            return;
+        }
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        self.settings_ui.add_source_busy = true;
+        let base_mods = self.browse.mods_arc();
+        let base_meta = Arc::clone(&self.browse.bundle.row_meta);
+        let catalog_len = self.browse.bundle.catalog_len;
+        spawn_worker(
+            "shiv-rune-approve-source",
+            move || -> Result<AppliedSourceData, String> {
+                let paths = locate_game().map_err(|e| e.to_string())?;
+                let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
+                reg.approve_descriptor_update(&update)
+                    .map_err(|e| e.to_string())?;
+                let src = fetch_sources_blocking()?;
+                let bundle = CatalogBundle::with_replaced_sources(
+                    &base_mods,
+                    &base_meta,
+                    catalog_len,
+                    src.loaded,
+                );
+                Ok(AppliedSourceData {
+                    detected: src.detected,
+                    saved: src.saved,
+                    bundle,
+                    raw_listings: src.raw_listings,
+                    counts: src.counts,
+                    pending_updates: src.pending_updates,
+                })
+            },
+            move |res| {
+                handle.update(move |s, _| {
+                    s.settings_ui.add_source_busy = false;
+                    match res {
+                        Ok(Ok(data)) => {
+                            s.settings_ui.active_source_update = None;
+                            s.apply_source_bundle(data);
+                        }
+                        Ok(Err(err)) | Err(err) => {
+                            s.settings_ui.active_source_update = None;
+                            s.browse.banner = Some((ui_kit::Tone::Danger, err));
+                        }
+                    }
+                });
+            },
+        );
+    }
+
     fn apply_source_bundle(&mut self, data: AppliedSourceData) {
         self.settings_ui.detected_game_path = data.detected;
         self.settings_ui.game_path_error = None;
         self.settings_ui.saved_sources = data.saved;
         self.settings_ui.source_counts = data.counts;
+        self.set_pending_source_updates(data.pending_updates);
         self.browse
             .apply_source_bundle(data.bundle, data.raw_listings);
         if self.screen == Screen::Installed || !self.installed.rows.is_empty() {
@@ -1084,6 +1196,7 @@ impl State {
                     bundle,
                     raw_listings: src.raw_listings,
                     counts: src.counts,
+                    pending_updates: src.pending_updates,
                 })
             },
             move |res| {
@@ -1180,6 +1293,7 @@ impl State {
                     bundle,
                     raw_listings: src.raw_listings,
                     counts: src.counts,
+                    pending_updates: src.pending_updates,
                 })
             },
             move |res| {
@@ -1249,6 +1363,7 @@ impl State {
                     bundle,
                     raw_listings: src.raw_listings,
                     counts: src.counts,
+                    pending_updates: src.pending_updates,
                 })
             },
             move |res| {
@@ -1297,6 +1412,7 @@ impl State {
                     bundle,
                     raw_listings: src.raw_listings,
                     counts: src.counts,
+                    pending_updates: src.pending_updates,
                 })
             },
             move |res| {
@@ -1495,6 +1611,7 @@ impl State {
                     saved: s.saved,
                     raw_listings: s.raw_listings,
                     counts: s.counts,
+                    pending_updates: s.pending_updates,
                 }),
             ),
             None => (Vec::new(), None),
@@ -1571,6 +1688,7 @@ impl State {
                             s.settings_ui.game_path_error = None;
                             s.settings_ui.saved_sources = meta.saved;
                             s.settings_ui.source_counts = meta.counts;
+                            s.set_pending_source_updates(meta.pending_updates);
                             meta.raw_listings
                         } else {
                             Vec::new()
@@ -1891,6 +2009,8 @@ pub(crate) fn browse_hooks() -> browse::Hooks<State> {
         toggle_favorite: State::toggle_browse_favorite,
         set_view_mode: State::set_browse_view_mode,
         on_installed_changed: State::on_mods_changed,
+        review_source_update: State::open_source_update_review,
+        dismiss_source_update_banner: State::dismiss_source_update_banner,
     }
 }
 
@@ -2049,19 +2169,37 @@ pub(crate) fn conflict_hooks() -> conflict::Hooks<State> {
 fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
     let paths = locate_game().map_err(|e| e.to_string())?;
     let detected = Some(paths.root.clone());
-    let reg = Registry::load(&paths).map_err(|e| e.to_string())?;
-    let saved = reg.sources().to_vec();
+    let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
+    let mut saved = reg.sources().to_vec();
     let client = NativeSourceClient::new();
     let mut loaded = Vec::new();
     let mut raw_listings = Vec::new();
     let mut counts = BTreeMap::new();
-    for src in &saved {
+    let mut pending_updates = Vec::new();
+    for src in &mut saved {
         if !src.enabled {
             continue;
         }
         let Ok(desc) = client.fetch_descriptor(&src.descriptor_url) else {
             continue;
         };
+        if desc.source_id == src.source_id {
+            match reg.sync_safe_descriptor(
+                &src.origin,
+                &src.source_id,
+                &desc.name,
+                &desc.api_origins,
+                &desc.download_origins,
+            ) {
+                Ok(Some(pending)) => pending_updates.push(pending),
+                Ok(None) => {
+                    if let Some(updated) = reg.find(&src.origin, &src.source_id) {
+                        *src = updated.clone();
+                    }
+                }
+                Err(_) => {}
+            }
+        }
         let Ok(listings) = client.fetch_catalog(&desc) else {
             continue;
         };
@@ -2081,10 +2219,11 @@ fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
     }
     Ok(SourceLoadResult {
         detected,
-        saved,
+        saved: reg.sources().to_vec(),
         loaded,
         raw_listings,
         counts,
+        pending_updates,
     })
 }
 
@@ -2199,6 +2338,12 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
         if let Some(modal) = st.pending_builder_upload.as_ref() {
             if !modal.busy {
                 st.cancel_builder_upload();
+            }
+            return true;
+        }
+        if st.settings_ui.active_source_update.is_some() {
+            if !st.settings_ui.add_source_busy {
+                st.settings_ui.active_source_update = None;
             }
             return true;
         }

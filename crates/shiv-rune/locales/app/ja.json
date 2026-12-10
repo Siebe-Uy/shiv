@@ -944,5 +944,13 @@
   "repair.health.fix_all_btn": "安全な問題をすべて修正",
   "repair.health.fixed_all_banner": "gameinfo マウントを修正し、{{count}} 件の不完全ファイルを削除しました。",
   "repair.backup.show_files.other": "{{count}} 件のファイルを表示",
-  "repair.backup.hide_files": "ファイルを隠す"
+  "repair.backup.hide_files": "ファイルを隠す",
+  "settings.sources.update_banner": "カスタムソース「{{name}}」が新しいダウンロードまたはAPIオリジンを要求しています。",
+  "settings.sources.review_update_btn": "更新を確認",
+  "settings.sources.update_modal_title": "更新されたソースオリジンの確認",
+  "settings.sources.update_modal_body": "このソースはディスクリプタを更新し新しいホストを宣言しました。承認するまで以前確認したオリジンが維持されます。",
+  "settings.sources.update_added_kicker": "新しく要求されたオリジン",
+  "settings.sources.update_previous_kicker": "以前信頼されたオリジン",
+  "settings.sources.update_approve": "承認して更新",
+  "settings.sources.update_keep": "現在のままにする"
 }
