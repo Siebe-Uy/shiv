@@ -355,10 +355,19 @@ mod tests {
             {"id": "opt1", "group": "g", "title": "Opt 1", "flag": "opt"}
           ]
         }"#;
-        let html = format!(
-            "<html><body><script id=\"pack-data\" type=\"application/json\">{pack_json}</script></body></html>"
+        let meta_json = r#"{"schema":1,"game":"6865","fetched":"2026-12-10","source":"https://deadlockconfig.com/","source_sha256":"25c7e583c9d839aaf9535b69b1929e0e336f8417c2bbb2d05820e48064010276"}"#;
+        let pack = complock::load_pack(
+            |url| {
+                if url == complock::MIRROR_META_URL {
+                    Ok(meta_json.to_owned())
+                } else if url == complock::MIRROR_PACK_URL {
+                    Ok(pack_json.to_owned())
+                } else {
+                    Err(format!("unexpected {url}"))
+                }
+            },
+            None,
         );
-        let pack = complock::load_pack(|_| Ok(html.clone()), None);
         assert_eq!(pack.origin(), complock::PackOrigin::Live);
         let without_opt =
             resolve_manifest(&pack, 0, false, "0", &BTreeSet::new(), &BTreeMap::new());

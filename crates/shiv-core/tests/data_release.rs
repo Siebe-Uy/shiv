@@ -105,16 +105,20 @@ fn apply_rewrites_only_the_app_version_and_is_idempotent() {
 }
 
 #[test]
-fn the_watch_publishes_a_prerelease_artifact_without_releasing_shiv() {
+fn the_watch_consumes_mirror_and_opens_pr_without_releasing_shiv() {
     let watch = fs::read_to_string(repo().join(".github/workflows/complock-watch.yml"))
         .expect("complock watch");
-    assert!(watch.contains("--prerelease"));
-    assert!(watch.contains("--latest=false"));
-    assert!(watch.contains("complock-data"));
+    assert!(watch.contains("baxter-society/complock"));
+    assert!(watch.contains("pull-requests: write"));
+    assert!(watch.contains("gh pr create"));
     assert!(watch.contains("scripts/complock_artifact.py"));
     for sim in ["needs-shiv", "bad-crc", "missing-pak"] {
         assert!(watch.contains(sim), "missing simulate option {sim}");
     }
+    assert!(
+        !watch.contains("gh release create"),
+        "the watch must not publish duplicate releases in shiv"
+    );
     assert!(
         !watch.contains("scripts/data_release.py"),
         "the watch must never compute or apply an app release"

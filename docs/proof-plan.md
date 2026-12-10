@@ -103,25 +103,26 @@ in `docs/perf-results.md` before a release tag.
   `crates/shiv-api/tests/{client,native}.rs` and `crates/shiv-app/src/thumbs.rs` pin
   exact request counts and refuse cross-origin redirects and HTTPS->HTTP
   downgrades.
-- **CompLock live fetch & artifacts are pinned, size-capped, SHA-256 verified, and model-gated.**
-  Proof: `complock_page_text` and `release_asset_text` enforce `COMPLOCK_SITE_ORIGIN`
-  (`https://deadlockconfig.com`) and `ASSET_ORIGINS` on every hop plus
-  `MAX_SITE_HTML_BYTES` (4 MiB), `MAX_META_BYTES` (16 KiB), and `MAX_PACK_BYTES`
-  (2 MiB) caps (`complock_page_text_and_pinned_text_enforce_origins_and_size_caps`
-  and `release_asset_text_and_pinned_text_enforce_origins_redirects_and_size_caps`
-  in `shiv-api`); `complock::load_pack` fetches directly from `deadlockconfig.com/`
-  first (event-driven 5-minute refresh on startup, screen entry, and focus with
-  a 30 s failure backoff via `PackStore`), falls back to `complock-data` (`meta.json`
-  `schema`/`model` gated with no-downgrade guard against newer cached site data
-  and `source_sha256` verification, while `complock-watch` publishes `SHA256SUMS`),
-  checks `app_min <= PACK_APP_VERSION` (`PACK_APP_VERSION = 3`), and leaves the
-  disk cache untouched when refused or waiting (`live_pack_data_prefers_site_then_artifact_then_cache_then_baked`,
+- **CompLock live fetch & mirror artifacts are pinned, size-capped, SHA-256 verified, and model-gated.**
+  Proof: `complock_mirror_text` and `release_asset_text` enforce `COMPLOCK_MIRROR_ORIGIN`
+  (`https://complock-mirror.luxus-1e2.workers.dev`) and `ASSET_ORIGINS` on every hop plus
+  `MAX_META_BYTES` (16 KiB), `MAX_ENHANCED_BYTES` (64 KiB), and `MAX_PACK_BYTES`
+  (2 MiB) caps (`release_asset_text_and_pinned_text_enforce_origins_redirects_and_size_caps`
+  in `shiv-api`); `complock::load_pack` fetches from the `baxter-society/complock`
+  Cloudflare Worker (`MIRROR_META_URL` + `MIRROR_PACK_URL`) first (event-driven
+  5-minute refresh on startup, screen entry, and focus with a 30 s failure backoff
+  via `PackStore`), falls back to `baxter-society/complock` GitHub Releases
+  (`ARTIFACT_META_URL` + `ARTIFACT_PACK_URL`, and `part_fallback_url` for `.z`
+  binaries), gates every source on `schema`, `model <= MODEL_LEVEL`, `source_sha256`,
+  pak completeness, `app_min <= PACK_APP_VERSION` (`PACK_APP_VERSION = 3`), and a
+  no-downgrade guard against newer cached data, leaving the disk cache untouched when
+  refused or waiting (`live_pack_data_loads_from_mirror_worker_caches_and_skips_rewrite_when_unchanged`,
+  `live_pack_data_uses_the_artifact_then_the_cache_then_the_baked_copy`,
   `app_min_above_the_pack_app_version_asks_for_an_update`,
   `newer_model_or_schema_refuses_without_clobbering_cache`,
   `malformed_or_oversized_artifacts_are_refused_without_touching_cache` in
-  `crates/shiv-core/tests/complock.rs`); `shiv-rune` keeps `complock-data` out of
-  self-updates and prompts update notices only once a supporting release tag
-  exists.
+  `crates/shiv-core/tests/complock.rs`); `shiv-rune` keeps non-semver tags out of
+  self-updates and prompts update notices only once a supporting release tag exists.
 
 ### Native & release profile
 

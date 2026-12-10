@@ -1,21 +1,22 @@
-//! CompLock's engine settings, from [deadlockconfig.com](https://deadlockconfig.com/):
-//! the ConVars of their published `gameinfo.gi`, staged into the Performance
-//! screen and written through [`crate::perf::apply`], and their pack options
-//! — the paks and per-option convar deltas the site's Pack Builder assembles
-//! into one zip.
+//! CompLock's engine settings, originally authored at
+//! [deadlockconfig.com](https://deadlockconfig.com/) and mirrored by
+//! `baxter-society/complock`: the ConVars of `gameinfo.gi`, staged into the
+//! Performance screen and written through [`crate::perf::apply`], and the pack
+//! options — paks and per-option convar deltas.
 //!
-//! Live updates are published by the `complock-watch` workflow to the rolling
-//! `complock-data` GitHub prerelease (`pack-data.json` and `meta.json`),
-//! gated on `schema`, `model` ([`MODEL_LEVEL`]), `source_sha256`, and
-//! `app_min` ([`PACK_APP_VERSION`]). The assets embedded at build time act as
-//! the first-paint and offline seed; their mod paks are ordinary mods Shiv
-//! manages like any other, downloaded through [`part_url`] and installed
-//! through [`crate::install::install_files`].
+//! Live updates are fetched from [`MIRROR_SITE`] (`meta.json`, `pack-data.json`,
+//! `enhanced.json`) with automatic fallback to [`MIRROR_REPO`]'s GitHub
+//! Releases, gated on `schema`, `model` ([`MODEL_LEVEL`]), `source_sha256`,
+//! pak completeness, and `app_min` ([`PACK_APP_VERSION`]). The assets embedded
+//! at build time act as the first-paint and offline seed; mod paks are ordinary
+//! mods Shiv manages like any other, downloaded through [`part_url`] (with
+//! [`part_fallback_url`] on mirror failure) and installed through
+//! [`crate::install::install_files`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use kv_parser::{ParseOptions, SourceDocument, SourceKind};
 use serde::{Deserialize, Serialize};
@@ -26,11 +27,21 @@ const GAMEINFO: &str = include_str!("../assets/complock-gameinfo.gi");
 const META: &str = include_str!("../assets/complock.json");
 const OPTIONS: &str = include_str!("../assets/complock-options.json");
 
-/// Where the pack data's part urls download from: they are site-relative.
+/// CompLock's upstream site origin (used for `/docs/...` attribution links).
 pub const SITE: &str = "https://deadlockconfig.com";
 
-/// Where the enhanced HUD++ mirror serves `enhanced.json` and enhanced `.z` parts.
+/// GitHub mirror repository publishing verified CompLock packs and releases.
+pub const MIRROR_REPO: &str = "baxter-society/complock";
+
+/// Primary Cloudflare Worker + R2 mirror serving `meta.json`, `pack-data.json`,
+/// `enhanced.json`, builders, and `.z` parts.
 pub const MIRROR_SITE: &str = "https://complock-mirror.luxus-1e2.workers.dev";
+
+/// Primary CompLock metadata (`meta.json`) on the mirror worker.
+pub const MIRROR_META_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/meta.json";
+
+/// Primary CompLock pack data (`pack-data.json`) on the mirror worker.
+pub const MIRROR_PACK_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/pack-data.json";
 
 /// Mirror web HP Bar Builder page (`Send to Shiv` bridge supported).
 pub const MIRROR_HPBAR_BUILDER_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/hpbars/";
@@ -39,8 +50,12 @@ pub const MIRROR_HPBAR_BUILDER_URL: &str = "https://complock-mirror.luxus-1e2.wo
 pub const MIRROR_HITSOUND_BUILDER_URL: &str =
     "https://complock-mirror.luxus-1e2.workers.dev/hitsound/";
 
-/// Published Enhanced HUD++ catalog URL on the mirror worker.
+/// Primary Enhanced HUD++ catalog URL on the mirror worker.
 pub const ENHANCED_HUD_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/enhanced.json";
+
+/// Fallback Enhanced HUD++ catalog URL on [`MIRROR_REPO`] GitHub Releases.
+pub const ARTIFACT_ENHANCED_HUD_URL: &str =
+    "https://github.com/baxter-society/complock/releases/latest/download/enhanced.json";
 
 /// Hard byte cap on `enhanced.json` before parsing.
 pub const MAX_ENHANCED_BYTES: usize = 64 * 1024;
@@ -110,25 +125,19 @@ pub const MODEL_LEVEL: u64 = 1;
 /// Current artifact wrapper schema supported by this build of Shiv.
 pub const ARTIFACT_SCHEMA: u64 = 1;
 
-/// Tag of the rolling prerelease that publishes CompLock pack data.
-pub const ARTIFACT_RELEASE_TAG: &str = "complock-data";
-
-/// Published artifact metadata (`meta.json`) on GitHub Releases.
+/// Fallback artifact metadata (`meta.json`) on [`MIRROR_REPO`] GitHub Releases.
 pub const ARTIFACT_META_URL: &str =
-    "https://github.com/baxter-society/shiv/releases/download/complock-data/meta.json";
+    "https://github.com/baxter-society/complock/releases/latest/download/meta.json";
 
-/// Published pack data (`pack-data.json`) on GitHub Releases.
+/// Fallback pack data (`pack-data.json`) on [`MIRROR_REPO`] GitHub Releases.
 pub const ARTIFACT_PACK_URL: &str =
-    "https://github.com/baxter-society/shiv/releases/download/complock-data/pack-data.json";
+    "https://github.com/baxter-society/complock/releases/latest/download/pack-data.json";
 
 /// Hard byte cap on `meta.json` before parsing.
 pub const MAX_META_BYTES: usize = 16 * 1024;
 
 /// Hard byte cap on `pack-data.json` before parsing.
 pub const MAX_PACK_BYTES: usize = 2 * 1024 * 1024;
-
-/// Hard byte cap on the live `deadlockconfig.com` HTML page before scanning.
-pub const MAX_SITE_HTML_BYTES: usize = 2 * 1024 * 1024;
 
 /// How long a successful look at the published artifact stays current while the screen is open.
 pub const PACK_REFRESH: Duration = Duration::from_mins(5);
@@ -353,8 +362,6 @@ struct RawEstScale {
 struct RawArtifact {
     #[serde(default)]
     app_min: Option<serde_json::Value>,
-    #[serde(default)]
-    game: String,
     gameinfo: String,
     #[serde(default)]
     est_scale: Option<RawEstScale>,
@@ -705,6 +712,7 @@ pub struct HudEnhancement {
 pub struct EnhancedHud {
     pub game: String,
     pub fetched: String,
+    pub release_tag: Option<String>,
     pub patches_sha256: String,
     pub enhancements: Vec<HudEnhancement>,
     pub default_pak: Option<Pak>,
@@ -777,6 +785,8 @@ struct RawEnhancedDoc {
     #[serde(default)]
     fetched: String,
     #[serde(default)]
+    release_tag: Option<String>,
+    #[serde(default)]
     patches_sha256: String,
     #[serde(default)]
     enhancements: Vec<RawEnhancement>,
@@ -847,9 +857,12 @@ impl EnhancedHud {
             return None;
         }
 
+        let release_tag = doc.release_tag.filter(|tag| is_safe_release_tag(tag));
+
         Some(Self {
             game: doc.game,
             fetched: doc.fetched,
+            release_tag,
             patches_sha256: doc.patches_sha256,
             enhancements: doc
                 .enhancements
@@ -1254,9 +1267,14 @@ enum Compatibility {
     AppMinExceeded,
 }
 
+const fn default_artifact_model() -> u64 {
+    1
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ArtifactMeta {
     schema: u64,
+    #[serde(default = "default_artifact_model")]
     model: u64,
     #[serde(default)]
     requires_shiv: Option<String>,
@@ -1265,6 +1283,8 @@ struct ArtifactMeta {
     #[serde(default)]
     source: String,
     source_sha256: String,
+    #[serde(default)]
+    release_tag: Option<String>,
 }
 
 /// One resolved pack: the options, the `gameinfo` text, and compatibility
@@ -1276,6 +1296,7 @@ pub struct PackLoad {
     game: String,
     fetched: String,
     source_sha256: String,
+    release_tag: Option<String>,
     gameinfo_text: String,
     data: PackData,
     entries: Arc<[ConfigEntry]>,
@@ -1342,6 +1363,12 @@ impl PackLoad {
     #[must_use]
     pub fn source_sha256(&self) -> &str {
         &self.source_sha256
+    }
+
+    /// Mirror GitHub release tag associated with this pack snapshot, if present.
+    #[must_use]
+    pub fn release_tag(&self) -> Option<&str> {
+        self.release_tag.as_deref()
     }
 
     /// The site's options, in the order the pack data lists them.
@@ -1517,6 +1544,7 @@ fn baked_pack_cell() -> &'static Arc<PackLoad> {
             game: game().to_owned(),
             fetched: fetched().to_owned(),
             source_sha256,
+            release_tag: None,
             gameinfo_text,
             data: parse_pack(OPTIONS).unwrap_or_default(),
             entries,
@@ -1552,207 +1580,64 @@ pub fn pack_refresh_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|then| now.saturating_duration_since(then) >= PACK_REFRESH)
 }
 
-/// Extract the JSON payload from CompLock's `<script id="pack-data" ...>`
-/// element in `html`, returning `None` when absent, empty, or above
-/// [`MAX_PACK_BYTES`].
-#[must_use]
-pub fn extract_pack_data_json(html: &str) -> Option<&str> {
-    let bytes = html.as_bytes();
-    let mut pos = 0usize;
-    while pos < bytes.len() {
-        let rel = find_ascii_ci(&bytes[pos..], b"<script")?;
-        let tag_start = pos + rel;
-        let after_kw = tag_start + b"<script".len();
-        let &next = bytes.get(after_kw)?;
-        if !next.is_ascii_whitespace() && next != b'>' {
-            pos = after_kw;
-            continue;
-        }
-        let open_end = find_tag_close(bytes, after_kw)?;
-        let attrs = &html[after_kw..open_end];
-        let body_start = open_end + 1;
-        let close_rel = find_ascii_ci(&bytes[body_start..], b"</script")?;
-        let close_start = body_start + close_rel;
-        if script_has_pack_data_id(attrs) {
-            let trimmed = html[body_start..close_start].trim();
-            if !trimmed.is_empty() && trimmed.len() <= MAX_PACK_BYTES {
-                return Some(trimmed);
-            }
-            return None;
-        }
-        pos = close_start + b"</script".len();
-    }
-    None
-}
-
-fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|w| w.eq_ignore_ascii_case(needle))
-}
-
-fn find_tag_close(bytes: &[u8], mut i: usize) -> Option<usize> {
-    let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(q) if b == q => quote = None,
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return Some(i),
-            Some(_) | None => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-fn script_has_pack_data_id(attrs: &str) -> bool {
-    let bytes = attrs.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'>'
-        {
-            i += 1;
-        }
-        let name = &attrs[name_start..i];
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if bytes.get(i) != Some(&b'=') {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let val = if let Some(&q @ (b'"' | b'\'')) = bytes.get(i) {
-            i += 1;
-            let v_start = i;
-            while i < bytes.len() && bytes[i] != q {
-                i += 1;
-            }
-            let slice = &attrs[v_start..i];
-            if i < bytes.len() {
-                i += 1;
-            }
-            slice
-        } else {
-            let v_start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            &attrs[v_start..i]
-        };
-        if name.eq_ignore_ascii_case("id") && val == "pack-data" {
-            return true;
-        }
-    }
-    false
-}
-
-/// Fetch live CompLock pack data directly from [`SITE_URL`] (as `CompLock-Updater`
-/// does), falling back to the `complock-data` GitHub prerelease (`meta.json` then
-/// `pack-data.json`), then the cache in `cache_dir`, then [`baked_pack`].
+/// Fetch live CompLock pack data from [`MIRROR_SITE`] (`meta.json` then
+/// `pack-data.json`), falling back to [`MIRROR_REPO`]'s GitHub Releases
+/// (`ARTIFACT_META_URL` then `ARTIFACT_PACK_URL`), then the cache in
+/// `cache_dir`, then [`baked_pack`].
 ///
-/// Direct site payloads are validated for required shape (`files`, `base`,
-/// `option`, `gameinfo`), `app_min <= PACK_APP_VERSION`, and pak completeness
-/// before caching. Fallback release artifacts are additionally gated on
-/// `schema`, `model <= MODEL_LEVEL`, `source_sha256`, and a no-downgrade check
-/// against any newer cached site copy. Refused or waiting payloads never
-/// clobber the disk cache.
+/// Both mirror sources are gated on `schema`, `model <= MODEL_LEVEL`,
+/// `source_sha256`, `app_min <= PACK_APP_VERSION`, pak completeness, and a
+/// no-downgrade check against any newer cached copy. Refused or waiting
+/// payloads never clobber the disk cache.
 #[must_use]
 pub fn load_pack(
     mut fetch: impl FnMut(&str) -> Result<String, String>,
     cache_dir: Option<&Path>,
 ) -> PackLoad {
-    match try_load_from_site(&mut fetch, cache_dir) {
-        SiteOutcome::Loaded(load) => return *load,
-        SiteOutcome::AppMinExceeded => {
-            let mut fallback = load_fallback(cache_dir);
-            fallback.compat = Compatibility::AppMinExceeded;
-            return fallback;
-        }
-        SiteOutcome::Unavailable => {}
-    }
-
-    let Ok(meta_text) = fetch(ARTIFACT_META_URL) else {
-        return load_fallback(cache_dir);
-    };
-    let Some(meta) = parse_artifact_meta(&meta_text) else {
-        return load_fallback(cache_dir);
-    };
-    if meta.schema != ARTIFACT_SCHEMA || meta.model > MODEL_LEVEL {
-        let mut fallback = load_fallback(cache_dir);
-        fallback.compat = Compatibility::Waiting {
-            requires_shiv: meta.requires_shiv,
-        };
-        return fallback;
-    }
-    if meta.model < baked_model() {
-        return load_fallback(cache_dir);
-    }
-    let cached = cache_dir.and_then(load_cached);
-    if let Some((ref cached_meta, ref cached_load)) = cached {
-        if cached_meta.source_sha256 == meta.source_sha256 {
-            if let Some(dir) = cache_dir {
-                let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &meta_text);
+    let mut stale_cache: Option<PackLoad> = None;
+    for (meta_url, pack_url) in [
+        (MIRROR_META_URL, MIRROR_PACK_URL),
+        (ARTIFACT_META_URL, ARTIFACT_PACK_URL),
+    ] {
+        match try_load_from_source(meta_url, pack_url, &mut fetch, cache_dir) {
+            SourceOutcome::Loaded(load) => return *load,
+            SourceOutcome::Waiting { requires_shiv } => {
+                let mut fallback = load_fallback(cache_dir);
+                fallback.compat = Compatibility::Waiting { requires_shiv };
+                return fallback;
             }
-            let mut live_from_cache = cached_load.clone();
-            live_from_cache.origin = PackOrigin::Live;
-            live_from_cache.game = meta.game;
-            live_from_cache.fetched = meta.fetched;
-            return live_from_cache;
+            SourceOutcome::AppMinExceeded => {
+                let mut fallback = load_fallback(cache_dir);
+                fallback.compat = Compatibility::AppMinExceeded;
+                return fallback;
+            }
+            SourceOutcome::StaleVsCache(cached) => {
+                stale_cache = Some(*cached);
+            }
+            SourceOutcome::Unavailable => {}
         }
-        if cached_is_newer(cached_meta, &meta) {
-            return cached_load.clone();
-        }
     }
-    let Ok(pack_text) = fetch(ARTIFACT_PACK_URL) else {
-        return cached.map_or_else(baked_pack, |(_, load)| load);
-    };
-    if pack_text.len() > MAX_PACK_BYTES || sha256_hex_of(pack_text.as_bytes()) != meta.source_sha256
-    {
-        return cached.map_or_else(baked_pack, |(_, load)| load);
-    }
-    let Some(artifact) = parse_artifact(&pack_text) else {
-        return cached.map_or_else(baked_pack, |(_, load)| load);
-    };
-    if artifact.app_min.as_ref().is_some_and(app_min_is_newer) {
-        let mut fallback = cached.map_or_else(baked_pack, |(_, load)| load);
-        fallback.compat = Compatibility::AppMinExceeded;
-        return fallback;
-    }
-    let load = pack_from_artifact(artifact, meta, PackOrigin::Live, Compatibility::Adopted);
-    if let Some(dir) = cache_dir
-        && write_cache_file(dir, PACK_CACHE_FILE, &pack_text).is_ok()
-    {
-        let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &meta_text);
-    }
-    load
+    stale_cache.unwrap_or_else(|| load_fallback(cache_dir))
 }
 
 /// Fetch the side-by-side Enhanced HUD++ catalog from [`ENHANCED_HUD_URL`],
-/// caching to `cache_dir/enhanced.json` on success and falling back to that
-/// cache when offline or unparseable.
+/// falling back to [`ARTIFACT_ENHANCED_HUD_URL`] on [`MIRROR_REPO`] GitHub
+/// Releases, caching to `cache_dir/enhanced.json` on success and falling back
+/// to that cache when offline or unparseable.
 #[must_use]
 pub fn load_enhanced_hud(
-    fetch: impl FnOnce(&str) -> Result<String, String>,
+    mut fetch: impl FnMut(&str) -> Result<String, String>,
     cache_dir: Option<&Path>,
 ) -> Option<EnhancedHud> {
-    if let Ok(text) = fetch(ENHANCED_HUD_URL)
-        && let Some(parsed) = EnhancedHud::parse(&text)
-    {
-        if let Some(dir) = cache_dir {
-            let _ = write_cache_file(dir, ENHANCED_CACHE_FILE, &text);
+    for url in [ENHANCED_HUD_URL, ARTIFACT_ENHANCED_HUD_URL] {
+        if let Ok(text) = fetch(url)
+            && let Some(parsed) = EnhancedHud::parse(&text)
+        {
+            if let Some(dir) = cache_dir {
+                let _ = write_cache_file(dir, ENHANCED_CACHE_FILE, &text);
+            }
+            return Some(parsed);
         }
-        return Some(parsed);
     }
     let dir = cache_dir?;
     let path = dir.join(ENHANCED_CACHE_FILE);
@@ -1764,99 +1649,77 @@ pub fn load_enhanced_hud(
     EnhancedHud::parse(&cached_text)
 }
 
-enum SiteOutcome {
+enum SourceOutcome {
     Loaded(Box<PackLoad>),
+    Waiting { requires_shiv: Option<String> },
     AppMinExceeded,
+    StaleVsCache(Box<PackLoad>),
     Unavailable,
 }
 
-fn try_load_from_site(
+fn try_load_from_source(
+    meta_url: &str,
+    pack_url: &str,
     fetch: &mut impl FnMut(&str) -> Result<String, String>,
     cache_dir: Option<&Path>,
-) -> SiteOutcome {
-    let Ok(html) = fetch(SITE_URL) else {
-        return SiteOutcome::Unavailable;
+) -> SourceOutcome {
+    let Ok(meta_text) = fetch(meta_url) else {
+        return SourceOutcome::Unavailable;
     };
-    if html.len() > MAX_SITE_HTML_BYTES {
-        return SiteOutcome::Unavailable;
-    }
-    let Some(pack_json) = extract_pack_data_json(&html) else {
-        return SiteOutcome::Unavailable;
+    let Some(meta) = parse_artifact_meta(&meta_text) else {
+        return SourceOutcome::Unavailable;
     };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(pack_json) else {
-        return SiteOutcome::Unavailable;
-    };
-    if !site_pack_shape(&val) {
-        return SiteOutcome::Unavailable;
+    if meta.schema != ARTIFACT_SCHEMA || meta.model > MODEL_LEVEL {
+        return SourceOutcome::Waiting {
+            requires_shiv: meta.requires_shiv,
+        };
     }
-    if val.get("app_min").is_some_and(app_min_is_newer) {
-        return SiteOutcome::AppMinExceeded;
+    if meta.model < baked_model() {
+        return SourceOutcome::Unavailable;
     }
-    let Ok(artifact) = RawArtifact::deserialize(&val) else {
-        return SiteOutcome::Unavailable;
-    };
-    if artifact.option.is_empty()
-        || !all_named_paks_present(&artifact.files, &artifact.base, &artifact.option)
-    {
-        return SiteOutcome::Unavailable;
-    }
-
-    let source_sha256 = sha256_hex_of(pack_json.as_bytes());
     let cached = cache_dir.and_then(load_cached);
-    let game = if !artifact.game.is_empty() && artifact.game.bytes().all(|b| b.is_ascii_digit()) {
-        artifact.game.clone()
-    } else {
-        String::new()
-    };
-    let fetched = latest_card_date(&artifact.base, &artifact.option)
-        .or_else(|| {
-            cached
-                .as_ref()
-                .filter(|(m, _)| m.source_sha256 == source_sha256 && is_iso_date(&m.fetched))
-                .map(|(m, _)| m.fetched.clone())
-        })
-        .unwrap_or_else(utc_today_iso_date);
-
-    let meta = ArtifactMeta {
-        schema: ARTIFACT_SCHEMA,
-        model: MODEL_LEVEL,
-        requires_shiv: None,
-        game,
-        fetched,
-        source: SITE_URL.to_owned(),
-        source_sha256: source_sha256.clone(),
-    };
-
-    if let Some(dir) = cache_dir
-        && !meta.game.is_empty()
-    {
-        let already_cached = cached
-            .as_ref()
-            .is_some_and(|(m, _)| m.source_sha256 == source_sha256 && m.game == meta.game);
-        if !already_cached
-            && write_cache_file(dir, PACK_CACHE_FILE, pack_json).is_ok()
-            && let Ok(meta_json) = serde_json::to_string_pretty(&meta)
-        {
-            let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &format!("{meta_json}\n"));
+    if let Some((ref cached_meta, ref cached_load)) = cached {
+        if cached_meta.source_sha256 == meta.source_sha256 {
+            if let Some(dir) = cache_dir {
+                let meta_path = dir.join(PACK_META_CACHE_FILE);
+                if std::fs::read_to_string(&meta_path).ok().as_deref() != Some(meta_text.as_str()) {
+                    let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &meta_text);
+                }
+            }
+            let mut live_from_cache = cached_load.clone();
+            live_from_cache.origin = PackOrigin::Live;
+            live_from_cache.game = meta.game;
+            live_from_cache.fetched = meta.fetched;
+            live_from_cache.release_tag = meta.release_tag;
+            return SourceOutcome::Loaded(Box::new(live_from_cache));
+        }
+        if cached_is_newer(cached_meta, &meta) {
+            return SourceOutcome::StaleVsCache(Box::new(cached_load.clone()));
         }
     }
-
-    SiteOutcome::Loaded(Box::new(pack_from_artifact(
-        artifact,
-        meta,
-        PackOrigin::Live,
-        Compatibility::Adopted,
-    )))
-}
-
-fn site_pack_shape(val: &serde_json::Value) -> bool {
-    val.is_object()
-        && val.get("files").is_some_and(serde_json::Value::is_object)
-        && val.get("base").is_some_and(serde_json::Value::is_array)
-        && val.get("option").is_some_and(serde_json::Value::is_array)
-        && val
-            .get("gameinfo")
-            .is_some_and(serde_json::Value::is_string)
+    let Ok(pack_text) = fetch(pack_url) else {
+        return SourceOutcome::Unavailable;
+    };
+    if pack_text.len() > MAX_PACK_BYTES || sha256_hex_of(pack_text.as_bytes()) != meta.source_sha256
+    {
+        return SourceOutcome::Unavailable;
+    }
+    let Some(artifact) = parse_artifact(&pack_text) else {
+        return SourceOutcome::Unavailable;
+    };
+    if artifact.app_min.as_ref().is_some_and(app_min_is_newer) {
+        return SourceOutcome::AppMinExceeded;
+    }
+    if !all_named_paks_present(&artifact.files, &artifact.base, &artifact.option) {
+        return SourceOutcome::Unavailable;
+    }
+    let load = pack_from_artifact(artifact, meta, PackOrigin::Live, Compatibility::Adopted);
+    if let Some(dir) = cache_dir
+        && write_cache_file(dir, PACK_CACHE_FILE, &pack_text).is_ok()
+    {
+        let _ = write_cache_file(dir, PACK_META_CACHE_FILE, &meta_text);
+    }
+    SourceOutcome::Loaded(Box::new(load))
 }
 
 fn all_named_paks_present(
@@ -1869,36 +1732,10 @@ fn all_named_paks_present(
         .all(|(_, pak)| files.contains_key(&pak))
 }
 
-fn latest_card_date(base: &[RawBase], option: &[RawOption]) -> Option<String> {
-    base.iter()
-        .filter_map(|b| b.updated.as_deref())
-        .chain(option.iter().filter_map(|o| o.updated.as_deref()))
-        .filter(|d| is_iso_date(d))
-        .max()
-        .map(str::to_owned)
-}
-
 fn cached_is_newer(cached: &ArtifactMeta, remote: &ArtifactMeta) -> bool {
     let cached_game = cached.game.parse::<u64>().unwrap_or(0);
     let remote_game = remote.game.parse::<u64>().unwrap_or(0);
     (cached_game, cached.fetched.as_str()) > (remote_game, remote.fetched.as_str())
-}
-
-fn utc_today_iso_date() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let days = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
-    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
-    let doe = u64::try_from(days - era * 146_097).unwrap_or(0);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = i64::try_from(yoe).unwrap_or(0) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    format!("{year:04}-{m:02}-{d:02}")
 }
 
 /// Whether `current` (`gameinfo.gi` settings on disk) already matches every
@@ -2008,8 +1845,22 @@ fn parse_artifact_meta(text: &str) -> Option<ArtifactMeta> {
     {
         return None;
     }
+    if let Some(tag) = &meta.release_tag
+        && !is_safe_release_tag(tag)
+    {
+        return None;
+    }
     meta.source_sha256.make_ascii_lowercase();
     Some(meta)
+}
+
+fn is_safe_release_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && !tag.contains("..")
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn is_iso_date(s: &str) -> bool {
@@ -2055,6 +1906,7 @@ fn pack_from_artifact(
         game: meta.game,
         fetched: meta.fetched,
         source_sha256: meta.source_sha256,
+        release_tag: meta.release_tag,
         gameinfo_text: raw.gameinfo,
         data,
         entries,
@@ -2106,9 +1958,9 @@ pub fn fov() -> Option<&'static Fov> {
     pack_data().gameinfo.as_ref().and_then(|c| c.fov.as_ref())
 }
 
-/// A part's url as a full download url. The pack data carries site-relative
-/// paths; an `https://` (or loopback `http://`) url passes through, and
-/// anything else is refused.
+/// A part's url as a full download url. Site-relative paths resolve against
+/// [`MIRROR_SITE`]; an `https://` (or loopback `http://`) url passes through,
+/// and anything else is refused.
 #[must_use]
 pub fn part_url(url: &str) -> Option<String> {
     if url.is_empty()
@@ -2125,7 +1977,45 @@ pub fn part_url(url: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
     }
-    Some(format!("{SITE}/{path}"))
+    Some(format!("{MIRROR_SITE}/{path}"))
+}
+
+/// Fallback [`MIRROR_REPO`] GitHub Release download URL for a mirror `/dl/pack/*.z`
+/// part when [`MIRROR_SITE`] is unavailable. Returns `None` for non-mirror URLs.
+#[must_use]
+pub fn part_fallback_url(url: &str, release_tag: Option<&str>) -> Option<String> {
+    if url.is_empty()
+        || url
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        || url.contains('\\')
+    {
+        return None;
+    }
+    let rel = url
+        .strip_prefix(MIRROR_SITE)
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(url);
+    let name = rel.strip_prefix("/dl/pack/")?;
+    if name.is_empty()
+        || name.contains('/')
+        || name == "."
+        || name == ".."
+        || !Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("z"))
+    {
+        return None;
+    }
+    if let Some(tag) = release_tag.filter(|t| is_safe_release_tag(t)) {
+        Some(format!(
+            "https://github.com/{MIRROR_REPO}/releases/download/{tag}/{name}"
+        ))
+    } else {
+        Some(format!(
+            "https://github.com/{MIRROR_REPO}/releases/latest/download/{name}"
+        ))
+    }
 }
 
 fn is_loopback_http(url: &str) -> bool {
