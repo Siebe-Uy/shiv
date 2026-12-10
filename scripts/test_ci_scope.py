@@ -53,6 +53,9 @@ class CiScopeTests(unittest.TestCase):
                     "scripts/x.py",
                     ".gitignore",
                     ".github/workflows/docs.yml",
+                    ".github/PULL_REQUEST_TEMPLATE.md",
+                    "release-plz.toml",
+                    "justfile",
                     "site/src/pages/index.astro",
                 ],
                 DEPS,
@@ -89,6 +92,7 @@ class CiScopeTests(unittest.TestCase):
 
         paths = [
             "Cargo.lock",
+            "CHANGELOG.md",
             "crates/shiv-rune/Cargo.toml",
             "packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml",
         ]
@@ -216,6 +220,7 @@ class CiScopeTests(unittest.TestCase):
     def test_decide_scope_skips_rust_and_windows_on_release_metadata_only(self) -> None:
         paths = [
             "Cargo.lock",
+            "CHANGELOG.md",
             "crates/shiv-rune/Cargo.toml",
             "packaging/flatpak/io.github.baxter_society.shiv.metainfo.xml",
         ]
@@ -380,6 +385,22 @@ class CiScopeTests(unittest.TestCase):
             manifest.write_text('[package]\nname = "shiv-rune"\nversion = "0.20.0"\n')
             self.assertTrue(cs.release_pending(root, latest_tag="v0.19.0"))
             self.assertFalse(cs.release_pending(root, latest_tag="v0.20.0"))
+
+    def test_format_summary_reports_scoped_and_skipped_jobs(self) -> None:
+        summary = cs.format_summary(
+            {
+                "run_check": "true",
+                "run_rust": "true",
+                "test_all": "false",
+                "test_args": "-p shiv-api -p shiv-app",
+                "run_windows": "false",
+                "run_perf": "false",
+                "perf_base": "",
+            },
+            event="pull_request",
+        )
+        self.assertIn("`shiv-api`, `shiv-app`", summary)
+        self.assertIn("| run | `shiv-api`, `shiv-app` | skipped | skipped |", summary)
 
 
 if __name__ == "__main__":

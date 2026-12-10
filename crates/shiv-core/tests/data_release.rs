@@ -141,12 +141,12 @@ fn the_watch_publishes_a_prerelease_artifact_without_releasing_shiv() {
 }
 
 #[test]
-fn release_tag_has_permission_to_dispatch_release() {
+fn release_plz_has_permission_to_dispatch_release() {
     let workflow =
-        fs::read_to_string(repo().join(".github/workflows/release-tag.yml")).expect("release-tag");
+        fs::read_to_string(repo().join(".github/workflows/release-plz.yml")).expect("release-plz");
     assert!(workflow.contains("gh workflow run release.yml"));
     assert!(
         workflow.contains("actions: write"),
-        "release-tag needs actions: write to workflow_dispatch release.yml"
+        "release-plz needs actions: write to workflow_dispatch release.yml"
     );
 }

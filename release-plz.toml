@@ -1,0 +1,46 @@
+[workspace]
+# Only `shiv-rune` is versioned and tagged; other workspace crates are internal.
+release = false
+# Determine versions from git tags (`vX.Y.Z`) and skip `cargo publish`.
+git_only = true
+# Only tag/release when a `release-plz-*` PR is merged.
+release_always = false
+semver_check = false
+# Keep `feat:` bumping minor even on 0.x versions.
+features_always_increment_minor = true
+# Only open/update a release PR for user-facing commits.
+release_commits = "^(feat|fix|perf)(\\([^)]*\\))?!?:|BREAKING CHANGE"
+# `.github/workflows/release.yml` builds, minisigns, and creates the GitHub Release.
+git_release_enable = false
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "shiv-rune"
+release = true
+changelog_path = "CHANGELOG.md"
+changelog_include = [
+  "shiv-app",
+  "shiv-core",
+  "shiv-api",
+  "shiv-repair",
+  "kv-parser",
+  "vpk-parser",
+  "source2-model",
+  "vpkmanager",
+]
+
+[changelog]
+trim = true
+protect_breaking_commits = true
+sort_commits = "oldest"
+commit_parsers = [
+  { message = '^feat', group = '<!-- 0 -->Features' },
+  { message = '^fix', group = '<!-- 1 -->Fixes' },
+  { message = '^perf', group = '<!-- 2 -->Performance' },
+  { message = '^chore\(complock\)', group = '<!-- 3 -->CompLock data' },
+  { message = '^chore', skip = true },
+  { message = '^ci', skip = true },
+  { message = '^test', skip = true },
+  { message = '^docs', skip = true },
+]
