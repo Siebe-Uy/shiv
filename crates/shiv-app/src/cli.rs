@@ -21,6 +21,10 @@ pub enum CliCommand {
     ProfilesList,
     /// Switch to a profile by id or exact name.
     ProfilesSwitch { target: String },
+    /// Run Discord Rich Presence headlessly until Deadlock closes.
+    Rpc,
+    /// Launch Steam's `%command%` with `-condebug` and run Discord Rich Presence headlessly.
+    LaunchWithCommand(Vec<String>),
 }
 
 /// What the command line asks for.
@@ -60,7 +64,11 @@ SUBCOMMANDS:
     profiles list
         List local mod profiles
     profiles switch <name|id>
-        Activate another local mod profile";
+        Activate another local mod profile
+    rpc | --rpc
+        Run Discord Rich Presence headlessly until Deadlock closes
+    --launch-with-command -- <cmd...>
+        Launch Steam's %command% with -condebug and run headless Discord RPC";
 
 /// Parse `args` (argv\[1..\]) into [`Cli`].
 #[must_use]
@@ -107,6 +115,14 @@ where
             }
         }
         "profiles" => parse_profiles(&items[1..]),
+        "rpc" | "--rpc" => {
+            if items.len() == 1 {
+                Cli::Command(CliCommand::Rpc)
+            } else {
+                Cli::Fail(format!("unexpected argument to `rpc`: {}", items[1]))
+            }
+        }
+        "--launch-with-command" => parse_launch_with_command(&items[1..]),
         other if items.len() == 1 && is_manager_uri(other) => Cli::Run {
             uri: Some(other.to_owned()),
         },
@@ -174,6 +190,21 @@ fn parse_profiles(args: &[String]) -> Cli {
     }
 }
 
+fn parse_launch_with_command(args: &[String]) -> Cli {
+    let Some(sep) = args.iter().position(|a| a == "--") else {
+        return Cli::Fail(format!(
+            "--launch-with-command requires `-- <command>`\n\n{USAGE}"
+        ));
+    };
+    let cmd = args[sep + 1..].to_vec();
+    if cmd.is_empty() {
+        return Cli::Fail(format!(
+            "--launch-with-command requires a command after `--`\n\n{USAGE}"
+        ));
+    }
+    Cli::Command(CliCommand::LaunchWithCommand(cmd))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Cli, CliCommand, parse};
@@ -239,6 +270,18 @@ mod tests {
                 target: "sweat".to_owned()
             })
         );
+        assert_eq!(parse(["rpc"], "0.1.0"), Cli::Command(CliCommand::Rpc));
+        assert_eq!(parse(["--rpc"], "0.1.0"), Cli::Command(CliCommand::Rpc));
+        assert_eq!(
+            parse(
+                ["--launch-with-command", "--", "deadlock", "-novid"],
+                "0.1.0"
+            ),
+            Cli::Command(CliCommand::LaunchWithCommand(vec![
+                "deadlock".to_owned(),
+                "-novid".to_owned(),
+            ]))
+        );
     }
 
     #[test]
@@ -247,6 +290,14 @@ mod tests {
         assert!(matches!(parse(["--help", "extra"], "0.1.0"), Cli::Fail(_)));
         assert!(matches!(
             parse(["launch", "--profile"], "0.1.0"),
+            Cli::Fail(_)
+        ));
+        assert!(matches!(
+            parse(["--launch-with-command"], "0.1.0"),
+            Cli::Fail(_)
+        ));
+        assert!(matches!(
+            parse(["--launch-with-command", "--"], "0.1.0"),
             Cli::Fail(_)
         ));
     }

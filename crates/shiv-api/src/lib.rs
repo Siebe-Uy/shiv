@@ -7,6 +7,7 @@
 )]
 
 mod client;
+mod deadlock_assets;
 mod deadlocker;
 mod dto;
 mod error;
@@ -18,6 +19,10 @@ mod query;
 mod signature;
 
 pub use client::{CatalogResponse, Client};
+pub use deadlock_assets::{
+    DEADLOCK_API_ORIGIN, HeroAsset, HeroIconEntry, fetch_hero_asset, fetch_hero_asset_from,
+    fetch_hero_icons, fetch_hero_icons_from, hero_display_fallback,
+};
 pub use deadlocker::DeadlockerClient;
 pub use dto::{
     DonationLink, DownloadFile, ModDto, ModMetadata, SharedProfile, SharedProfileDownload,

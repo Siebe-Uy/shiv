@@ -107,11 +107,29 @@ impl PixelBuffer for RgbaImage {
     }
 }
 
+/// True when `url`'s path does not point at a vector SVG file (Shiv decodes raster PNG/JPEG/WebP).
+#[must_use]
+pub fn is_raster_image_url(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    !path
+        .get(path.len().saturating_sub(4)..)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(".svg"))
+}
+
 /// Thumbnail URL for a mod. `GameBanana` screenshots are rewritten to their
 /// 530 px variant, which is a fraction of the full image's size.
 #[must_use]
 pub fn thumb_url(m: &ModDto) -> Option<String> {
-    m.effective_thumbnail_url().map(small_variant)
+    let raw = m
+        .effective_thumbnail_url()
+        .filter(|s| is_raster_image_url(s))
+        .or_else(|| {
+            m.images
+                .iter()
+                .map(String::as_str)
+                .find(|s| !s.is_empty() && is_raster_image_url(s))
+        })?;
+    Some(small_variant(raw))
 }
 
 /// The 530 px variant of a `GameBanana` screenshot; other URLs unchanged.
@@ -830,6 +848,39 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn thumb_url_skips_svg_placeholders_for_raster_screenshots() {
+        assert!(!is_raster_image_url(
+            "https://luxus.github.io/deadlock-mods/images/commend.svg"
+        ));
+        assert!(!is_raster_image_url(
+            "https://example.com/preview.SVG?v=2#top"
+        ));
+        assert!(is_raster_image_url(
+            "https://luxus.github.io/deadlock-mods/images/commend.webp"
+        ));
+
+        let mixed = ModDto {
+            thumbnail_url: Some("https://luxus.github.io/deadlock-mods/images/commend.svg".into()),
+            images: vec![
+                "https://luxus.github.io/deadlock-mods/images/commend.svg".into(),
+                "https://luxus.github.io/deadlock-mods/images/commend.png".into(),
+            ],
+            ..ModDto::default()
+        };
+        assert_eq!(
+            thumb_url(&mixed).as_deref(),
+            Some("https://luxus.github.io/deadlock-mods/images/commend.png")
+        );
+
+        let svg_only = ModDto {
+            thumbnail_url: Some("https://luxus.github.io/deadlock-mods/images/commend.svg".into()),
+            images: vec!["https://luxus.github.io/deadlock-mods/images/commend.svg".into()],
+            ..ModDto::default()
+        };
+        assert_eq!(thumb_url(&svg_only), None);
     }
 
     /// The gallery cache: images fit inside the box with their aspect kept

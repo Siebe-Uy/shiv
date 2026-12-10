@@ -2,6 +2,7 @@
 //! start section dropdown, 7 hideable section toggles), Updates, Game folder, Steam & Trackers.
 
 mod appearance;
+mod discord;
 mod sources;
 mod system;
 
@@ -12,8 +13,9 @@ use rune::tok::{TextStyle, type_};
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
 use rune_kit::{Kit, ScrollBar};
 use shiv_api::SourceDescriptor;
+use shiv_app::rpc::RpcStatus;
 use shiv_core::registry::AddedSource;
-use shiv_core::settings::{AppSettings, NavLayout, StartupScreen};
+use shiv_core::settings::{AppSettings, HeroPortraitStyle, NavLayout, StartupScreen};
 use shiv_core::steam_user::{SteamAccount, TrackerSite};
 
 use crate::i18n::{self, LangPref};
@@ -48,6 +50,11 @@ pub(crate) enum HiddenSection {
 pub(crate) struct SettingsUiState {
     pub(crate) startup_dropdown_open: bool,
     pub(crate) lang_dropdown_open: bool,
+    pub(crate) rpc_portrait_dropdown_open: bool,
+    pub(crate) rpc_profile_dropdown_open: bool,
+    pub(crate) rpc_status: RpcStatus,
+    pub(crate) rpc_steam_launch_cmd: String,
+    pub(crate) rpc_cmd_copied: bool,
     pub(crate) detected_game_path: Option<PathBuf>,
     pub(crate) game_path_error: Option<String>,
     pub(crate) game_path_input: TextEdit,
@@ -69,6 +76,15 @@ impl SettingsUiState {
         Self {
             startup_dropdown_open: false,
             lang_dropdown_open: false,
+            rpc_portrait_dropdown_open: false,
+            rpc_profile_dropdown_open: false,
+            rpc_status: if app.discord_rpc.enabled {
+                RpcStatus::Idle
+            } else {
+                RpcStatus::Disabled
+            },
+            rpc_steam_launch_cmd: "shiv --launch-with-command -- %command%".into(),
+            rpc_cmd_copied: false,
             detected_game_path: None,
             game_path_error: None,
             game_path_input: TextEdit::new(app.game_path_override.as_deref().unwrap_or("")),
@@ -89,6 +105,11 @@ impl SettingsUiState {
     pub(crate) fn seed_showcase(&mut self) {
         self.startup_dropdown_open = false;
         self.lang_dropdown_open = false;
+        self.rpc_portrait_dropdown_open = false;
+        self.rpc_profile_dropdown_open = false;
+        self.rpc_status = RpcStatus::Disabled;
+        self.rpc_steam_launch_cmd = "shiv --launch-with-command -- %command%".into();
+        self.rpc_cmd_copied = false;
         self.detected_game_path = Some(PathBuf::from(
             "/home/luxus/.local/share/Steam/steamapps/common/Deadlock",
         ));
@@ -149,6 +170,16 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) auto_fix_mods: fn(&mut S, bool),
     pub(crate) close_on_launch: fn(&mut S, bool),
     pub(crate) toggle_uri_handler: fn(&mut S),
+    pub(crate) rpc_enabled: fn(&mut S, bool),
+    pub(crate) rpc_show_hero_image: fn(&mut S, bool),
+    pub(crate) rpc_show_match_timer: fn(&mut S, bool),
+    pub(crate) rpc_portrait_style: fn(&mut S, HeroPortraitStyle),
+    pub(crate) toggle_rpc_portrait_dropdown: fn(&mut S),
+    pub(crate) close_rpc_portrait_dropdown: fn(&mut S),
+    pub(crate) rpc_profile_site: fn(&mut S, Option<TrackerSite>),
+    pub(crate) toggle_rpc_profile_dropdown: fn(&mut S),
+    pub(crate) close_rpc_profile_dropdown: fn(&mut S),
+    pub(crate) copy_rpc_steam_cmd: fn(&mut S),
 }
 
 impl<S: 'static> Clone for Hooks<S> {
@@ -195,7 +226,7 @@ pub(crate) struct ViewCtx<'a> {
 /// Renders the scrollable, responsive Settings view (`Appearance`, `Navigation & Visibility`, `System`).
 pub(crate) fn view<S: 'static>(
     ctx: &ViewCtx<'_>,
-    hooks: Hooks<S>,
+    hooks: &Hooks<S>,
     select_layer: &mut Vec<El>,
 ) -> El {
     let p = ctx.p;
@@ -215,7 +246,7 @@ pub(crate) fn view<S: 'static>(
 
     let appearance = appearance::appearance_card(ctx, hooks, select_layer);
     let nav_vis = appearance::navigation_visibility_card(ctx, hooks, select_layer);
-    let system = system::system_section(ctx, hooks, wide);
+    let system = system::system_section(ctx, hooks, wide, select_layer);
 
     let mut content = col()
         .w_full()

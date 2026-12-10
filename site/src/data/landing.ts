@@ -169,7 +169,7 @@ export const HONEST_GAPS: HonestGap[] = [
   {
     title: 'No community suite extras',
     detail:
-      'No server browser, server picker, match stats, or Discord Rich Presence. Use Deadlock Mod Manager if you want an all-in-one community suite.',
+      'No server browser, server picker, or match stats. Use Deadlock Mod Manager if you want an all-in-one community suite.',
   },
   {
     title: 'Unsigned Windows builds',
@@ -237,10 +237,17 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
   },
   {
     category: 'Maturity & extras',
+    dimension: 'Discord Rich Presence',
+    dmm: 'Basic app / status presence',
+    grimoire: 'None',
+    shiv: 'Native zero-dep gameplay RPC (opt-in, 0 idle CPU): live hero portrait (5 styles), phase, match mode, party size, match timer, tracker button dropdown (Deadlock Labs, Deadchaps, Statlocker, Deadlock API), plus headless Steam %command% wrapper',
+  },
+  {
+    category: 'Maturity & extras',
     dimension: 'Community extras',
-    dmm: 'Server browser, server picker, match stats, Discord RPC',
+    dmm: 'Server browser, server picker, match stats',
     grimoire: 'Cosmetic locker and visual tools',
-    shiv: 'Focused on mods, CompLock, and speed (no server browser, stats, or Discord RPC)',
+    shiv: 'Focused on mods, CompLock, Discord RPC, and speed (no server browser or match stats)',
   },
   {
     category: 'Maturity & extras',

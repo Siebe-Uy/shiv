@@ -835,5 +835,19 @@
   "complock.builder_confirm_replace_btn": "pak を上書き",
   "complock.builder_confirm_install_btn": "pak をインストール",
   "complock.builder_kind_hitsound": "ヒット音",
-  "complock.builder_kind_hpbars": "HP バー"
+  "complock.builder_kind_hpbars": "HP バー",
+  "settings.rpc.kicker": "DISCORD RICH PRESENCE",
+  "settings.rpc.enable": "Deadlock のヒーロー・モード・フェーズを Discord に表示",
+  "settings.rpc.show_hero": "ヒーロー画像を表示",
+  "settings.rpc.show_timer": "マッチタイマーを表示",
+  "settings.rpc.portrait_style": "ヒーロー画像スタイル",
+  "settings.rpc.profile_button": "プロフィールリンクボタン",
+  "settings.rpc.off": "オフ",
+  "settings.rpc.copy": "コピー",
+  "settings.rpc.copied": "コピー済み",
+  "settings.rpc.steam_hint": "Shiv から起動すると -condebug が自動付与されます。Steam のプレイボタンから GUI なしで RPC を使うには、Deadlock の起動オプションに以下を貼り付けてください:",
+  "settings.rpc.status.idle": "待機中 — Deadlock 起動時に自動で有効になります",
+  "settings.rpc.status.waiting_log": "console.log 待機中 — Shiv から起動するか Steam に -condebug を追加してください",
+  "settings.rpc.status.connecting": "Discord 接続待ち — {{summary}}",
+  "settings.rpc.status.connected": "接続済み — {{summary}}"
 }

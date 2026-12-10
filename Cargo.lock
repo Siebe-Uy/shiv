@@ -3949,6 +3949,8 @@ version = "0.12.0"
 dependencies = [
  "image",
  "libc",
+ "serde",
+ "serde_json",
  "shiv-api",
  "shiv-core",
  "tempfile",

@@ -1,5 +1,6 @@
 //! Deadlock launching, pre-launch health inspection, vanilla launch, and running-game watcher.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -11,7 +12,7 @@ use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::{spawn_worker, wait_pid_exit};
 use shiv_core::game::{can_detect, running_at, running_pid_at};
 use shiv_core::health::{self, Finding, FindingKind};
-use shiv_core::launch::launch_cancellable;
+use shiv_core::launch::launch_cancellable_with_condebug;
 use shiv_core::mount::sync_shard_mounts;
 use shiv_core::vanilla;
 use shiv_repair::{OverlayState, RepairStatus, apply_with, game_build, overlay_state, scan};
@@ -42,6 +43,7 @@ pub(crate) struct LaunchState {
     pub(crate) dialog_open: bool,
     pub(crate) dialog_pending_launch: bool,
     pub(crate) fixing_mount: bool,
+    pub(crate) console_log: Option<PathBuf>,
     last_clean: Option<Instant>,
     cancel_flag: Arc<AtomicBool>,
     cancel_signal: Arc<(Mutex<bool>, Condvar)>,
@@ -64,6 +66,7 @@ impl LaunchState {
             dialog_open: false,
             dialog_pending_launch: false,
             fixing_mount: false,
+            console_log: None,
             last_clean: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cancel_signal: Arc::new((Mutex::new(false), Condvar::new())),
@@ -106,6 +109,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) open_repair: fn(&mut S),
     pub(crate) on_repair_finished: fn(&mut S),
     pub(crate) on_game_toggled: fn(&mut S),
+    pub(crate) use_condebug: fn(&S) -> bool,
 }
 
 impl<S: 'static> Clone for Hooks<S> {
@@ -144,10 +148,11 @@ pub(crate) fn check_health<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) 
             let stale = paths
                 .as_ref()
                 .is_some_and(|p| overlay_state(p) == OverlayState::Stale);
-            (running, findings, stale)
+            let console_log = paths.as_ref().map(shiv_core::game::GamePaths::console_log);
+            (running, findings, stale, console_log)
         },
         move |res| {
-            let Ok((running, findings, stale)) = res else {
+            let Ok((running, findings, stale, console_log)) = res else {
                 return;
             };
             let start_watch = running;
@@ -158,6 +163,7 @@ pub(crate) fn check_health<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) 
                     l.running = running;
                     l.findings = findings;
                     l.repair_stale = stale;
+                    l.console_log = console_log;
                     l.last_clean = (l.problem_count() == 0).then(Instant::now);
                     p
                 };
@@ -314,6 +320,7 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
+    let condebug = (hooks.use_condebug)(s);
     let st = write(s);
     st.dialog_open = false;
     st.dialog_pending_launch = false;
@@ -342,7 +349,7 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
             if vanilla_mode {
                 vanilla::enable(&paths).map_err(|e| e.to_string())?;
             }
-            if let Err(err) = launch_cancellable(&paths, &cancel) {
+            if let Err(err) = launch_cancellable_with_condebug(&paths, condebug, &cancel) {
                 if vanilla_mode {
                     let _ = vanilla::restore(&paths);
                 }
@@ -424,11 +431,13 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 running = running_at(&paths.root);
             }
 
+            let console_log = paths.console_log();
             handle.update(move |app, _| {
                 let l = write(app);
                 l.running = true;
                 l.waiting = false;
                 l.status_error = false;
+                l.console_log = Some(console_log);
                 l.status_text = Some(i18n::launch_status_running().into());
                 on_game_toggled(app);
             });

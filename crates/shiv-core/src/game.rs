@@ -38,6 +38,12 @@ impl GamePaths {
             root,
         }
     }
+
+    /// Path to Deadlock's console output file written when launched with `-condebug`.
+    #[must_use]
+    pub fn console_log(&self) -> PathBuf {
+        self.root.join("game").join("citadel").join("console.log")
+    }
 }
 
 /// Validate a user-selected Deadlock install folder (accepting either the

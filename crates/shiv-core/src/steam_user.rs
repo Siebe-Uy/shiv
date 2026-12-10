@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kv_parser::{KeyValuesObject, KeyValuesValue, ParseOptions, Parser};
+use serde::{Deserialize, Serialize};
 use steamlocate::SteamDir;
 
 use crate::platform;
@@ -43,7 +44,8 @@ impl SteamAccount {
 }
 
 /// Supported external Deadlock player profile trackers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum TrackerSite {
     DeadlockLabs,
     Deadchaps,
@@ -86,6 +88,17 @@ impl TrackerSite {
             Self::Deadchaps => "deadchaps.gg",
             Self::Statlocker => "statlocker.gg",
             Self::DeadlockApi => "deadlock-api.com",
+        }
+    }
+
+    /// Button label shown on a Discord Rich Presence profile card.
+    #[must_use]
+    pub const fn rpc_button_label(self) -> &'static str {
+        match self {
+            Self::DeadlockLabs => "View on Deadlock Labs",
+            Self::Deadchaps => "View on Deadchaps",
+            Self::Statlocker => "View on Statlocker",
+            Self::DeadlockApi => "View on Deadlock API",
         }
     }
 

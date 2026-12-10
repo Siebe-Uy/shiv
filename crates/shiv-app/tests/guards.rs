@@ -34,6 +34,7 @@ const MODULES_UNDER_GUARD: &[&str] = &[
     "ipc",
     "omarchy",
     "pack_store",
+    "rpc",
     "runtime",
     "source_filter",
     "thumbs",
@@ -493,7 +494,13 @@ impl<'s> Walker<'s> {
         let stat_class = call.starts_with("metadata(")
             || call.starts_with("symlink_metadata(")
             || call.starts_with("try_exists(");
-        if !stat_class {
+        // Bare `fs::File` type references do no I/O; `File::open`/`create`/`options` are caught by the `File` arm.
+        let bare_file_type = call.starts_with("File")
+            && !call
+                .as_bytes()
+                .get(4)
+                .is_some_and(|&b| is_word_byte(b) || b == b':');
+        if !stat_class && !bare_file_type {
             self.blocker(start, FILE_RULE);
         }
     }
@@ -691,11 +698,38 @@ fn read_source(path: &str) -> String {
     std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("could not read {path}: {e}"))
 }
 
+fn collect_rs_files(dir: &std::path::Path, prefix: &str, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let rel = format!("{prefix}/{name}");
+        if path.is_dir() {
+            collect_rs_files(&path, &rel, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(rel);
+        }
+    }
+}
+
 fn guarded_files() -> Vec<String> {
-    MODULES_UNDER_GUARD
-        .iter()
-        .map(|module| format!("src/{module}.rs"))
-        .collect()
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    for module in MODULES_UNDER_GUARD {
+        let single = format!("src/{module}.rs");
+        if manifest_dir.join(&single).is_file() {
+            out.push(single);
+        } else {
+            let dir_rel = format!("src/{module}");
+            collect_rs_files(&manifest_dir.join(&dir_rel), &dir_rel, &mut out);
+        }
+    }
+    out
 }
 
 #[test]
