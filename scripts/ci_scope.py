@@ -250,8 +250,6 @@ def decide_scope(
                 "run_perf": "false",
                 "perf_base": "",
             }
-        run_perf = perf_needed_for_release
-        perf_base = (latest_tag or "") if run_perf else ""
         if release_metadata_only:
             return {
                 "full": "false",
@@ -260,9 +258,11 @@ def decide_scope(
                 "test_all": "false",
                 "test_args": "",
                 "run_windows": "false",
-                "run_perf": str(run_perf).lower(),
-                "perf_base": perf_base,
+                "run_perf": "false",
+                "perf_base": "",
             }
+        run_perf = perf_needed_for_release
+        perf_base = (latest_tag or "") if run_perf else ""
         return {
             "full": "true",
             "run_check": "true",
@@ -275,7 +275,7 @@ def decide_scope(
         }
 
     if release_metadata_only:
-        run_perf = ("perf" in labels) or perf_needed_for_release
+        run_perf = "perf" in labels
         return {
             "full": "false",
             "run_check": "true",

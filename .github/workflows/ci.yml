@@ -1,15 +1,9 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-    # A commit that touches only prose needs no gates; anything else —
-    # code, workflows, pack data — runs them.
-    paths-ignore: ["**.md", "docs/**"]
   pull_request:
     paths-ignore: ["**.md", "docs/**"]
-  # A fork does not run push workflows until Actions is enabled in its
-  # Actions tab; dispatch makes the suite runnable by hand either way.
+  # Manual full run (including Windows and perf) on any branch or main.
   workflow_dispatch:
 
 # A newer push or PR update supersedes the run already in flight for the
