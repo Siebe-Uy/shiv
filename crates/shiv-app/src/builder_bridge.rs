@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use shiv_core::complock::{
-    BuilderPak, MIRROR_HITSOUND_BUILDER_URL, MIRROR_HPBAR_BUILDER_URL, MIRROR_SITE,
+    BuilderPak, MIRROR_HITSOUND_BUILDER_URL, MIRROR_HPBAR_BUILDER_URL, MIRROR_ORIGIN,
 };
 use shiv_core::game::{self, GamePaths};
 use shiv_core::install::{self, InstallGuard};
@@ -127,7 +127,7 @@ impl BuilderBridge {
     /// Returns [`io::Error`] if binding `127.0.0.1:0` or spawning the listener thread fails.
     pub fn start(on_pending: PendingCallback) -> io::Result<Arc<Self>> {
         Self::start_with(
-            MIRROR_SITE.to_owned(),
+            MIRROR_ORIGIN.to_owned(),
             Arc::new(|| locate_game().map_err(|e| e.to_string())),
             Arc::new(|paths| game::running_at(&paths.root)),
             on_pending,
@@ -946,7 +946,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let paths = test_paths(dir.path());
         let bridge = BuilderBridge::start_with(
-            MIRROR_SITE.to_owned(),
+            MIRROR_ORIGIN.to_owned(),
             Arc::new(move || Ok(paths.clone())),
             Arc::new(|_| false),
             Arc::new(|_| {}),
@@ -963,18 +963,18 @@ mod tests {
         let good_opt = raw_http(
             bridge.port(),
             format!(
-                "OPTIONS /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\n\r\n"
+                "OPTIONS /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_ORIGIN}\r\n\r\n"
             )
             .as_bytes(),
         );
         assert!(good_opt.starts_with("HTTP/1.1 204"));
         assert!(good_opt.contains("Access-Control-Allow-Private-Network: true"));
-        assert!(good_opt.contains(&format!("Access-Control-Allow-Origin: {MIRROR_SITE}")));
+        assert!(good_opt.contains(&format!("Access-Control-Allow-Origin: {MIRROR_ORIGIN}")));
 
         let bad_auth = raw_http(
             bridge.port(),
             format!(
-                "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer wrong\r\n\r\n"
+                "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_ORIGIN}\r\nAuthorization: Bearer wrong\r\n\r\n"
             )
             .as_bytes(),
         );
@@ -983,7 +983,7 @@ mod tests {
         let good_health = raw_http(
             bridge.port(),
             format!(
-                "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer {}\r\n\r\n",
+                "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_ORIGIN}\r\nAuthorization: Bearer {}\r\n\r\n",
                 bridge.token()
             )
             .as_bytes(),
@@ -1004,7 +1004,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let paths = test_paths(dir.path());
         let bridge = BuilderBridge::start_with(
-            MIRROR_SITE.to_owned(),
+            MIRROR_ORIGIN.to_owned(),
             Arc::new(move || Ok(paths.clone())),
             Arc::new(|_| false),
             Arc::new(|_| {}),
@@ -1019,7 +1019,7 @@ mod tests {
         let health = raw_http(
             bridge.port(),
             format!(
-                "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer {}\r\n\r\n",
+                "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_ORIGIN}\r\nAuthorization: Bearer {}\r\n\r\n",
                 bridge.token()
             )
             .as_bytes(),
@@ -1054,7 +1054,7 @@ mod tests {
         };
 
         let bridge = BuilderBridge::start_with(
-            MIRROR_SITE.to_owned(),
+            MIRROR_ORIGIN.to_owned(),
             Arc::clone(&locate_paths),
             Arc::new(move |_| running_ref.load(Ordering::Acquire)),
             Arc::new(move |up| {
@@ -1069,7 +1069,7 @@ mod tests {
 
         // 1. Fresh upload returns 202 Accepted and stages without modifying addons yet
         let mut req1 = format!(
-            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hpbars\r\nContent-Length: {}\r\n\r\n",
+            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_ORIGIN}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hpbars\r\nContent-Length: {}\r\n\r\n",
             bridge.token(),
             hp_bytes.len()
         )
@@ -1093,7 +1093,7 @@ mod tests {
         make_hpbars_vpk(&hp_vpk2, "DATA/* ---- HP Bar Builder style ---- */b{}");
         let hp2_bytes = fs::read(&hp_vpk2).unwrap();
         let mut req2 = format!(
-            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hpbars\r\nContent-Length: {}\r\n\r\n",
+            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_ORIGIN}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hpbars\r\nContent-Length: {}\r\n\r\n",
             bridge.token(),
             hp2_bytes.len()
         )
@@ -1119,7 +1119,7 @@ mod tests {
 
         // 3. Kind mismatch rejected cleanly
         let mut mismatch = format!(
-            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hitsound\r\nContent-Length: {}\r\n\r\n",
+            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_ORIGIN}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hitsound\r\nContent-Length: {}\r\n\r\n",
             bridge.token(),
             hp2_bytes.len()
         )
@@ -1130,7 +1130,7 @@ mod tests {
 
         // 4. Oversized Content-Length rejected with 413 without allocating
         let big = format!(
-            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hitsound\r\nContent-Length: {}\r\n\r\n",
+            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_ORIGIN}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hitsound\r\nContent-Length: {}\r\n\r\n",
             bridge.token(),
             MAX_BUILDER_PAK_BYTES + 1
         );
@@ -1143,7 +1143,7 @@ mod tests {
         let hs_bytes = fs::read(&hs_vpk).unwrap();
         running.store(true, Ordering::Release);
         let mut req_hs = format!(
-            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_SITE}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hitsound\r\nContent-Length: {}\r\n\r\n",
+            "POST /v1/builder-pak HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {MIRROR_ORIGIN}\r\nAuthorization: Bearer {}\r\nX-Shiv-Kind: hitsound\r\nContent-Length: {}\r\n\r\n",
             bridge.token(),
             hs_bytes.len()
         )

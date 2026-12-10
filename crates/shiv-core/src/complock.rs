@@ -5,12 +5,12 @@
 //! options — paks and per-option convar deltas.
 //!
 //! Live updates are fetched from [`MIRROR_SITE`] (`meta.json`, `pack-data.json`,
-//! `enhanced.json`) with automatic fallback to [`MIRROR_REPO`]'s GitHub
-//! Releases, gated on `schema`, `model` ([`MODEL_LEVEL`]), `source_sha256`,
+//! `enhanced.json` on GitHub Pages) with automatic fallback to [`MIRROR_REPO`]'s
+//! GitHub Releases, gated on `schema`, `model` ([`MODEL_LEVEL`]), `source_sha256`,
 //! pak completeness, and `app_min` ([`PACK_APP_VERSION`]). The assets embedded
 //! at build time act as the first-paint and offline seed; mod paks are ordinary
-//! mods Shiv manages like any other, downloaded through [`part_url`] (with
-//! [`part_fallback_url`] on mirror failure) and installed through
+//! mods Shiv manages like any other, downloaded from [`MIRROR_REPO`] GitHub
+//! Releases through [`part_url`] / [`part_url_for_tag`] and installed through
 //! [`crate::install::install_files`].
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,25 +33,27 @@ pub const SITE: &str = "https://deadlockconfig.com";
 /// GitHub mirror repository publishing verified CompLock packs and releases.
 pub const MIRROR_REPO: &str = "baxter-society/complock";
 
-/// Primary Cloudflare Worker + R2 mirror serving `meta.json`, `pack-data.json`,
-/// `enhanced.json`, builders, and `.z` parts.
-pub const MIRROR_SITE: &str = "https://complock-mirror.luxus-1e2.workers.dev";
+/// Browser `Origin` (scheme + host) of the GitHub Pages mirror builders.
+pub const MIRROR_ORIGIN: &str = "https://baxter-society.github.io";
 
-/// Primary CompLock metadata (`meta.json`) on the mirror worker.
-pub const MIRROR_META_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/meta.json";
+/// Primary GitHub Pages mirror serving `meta.json`, `pack-data.json`,
+/// `enhanced.json`, and the web builders.
+pub const MIRROR_SITE: &str = "https://baxter-society.github.io/complock";
 
-/// Primary CompLock pack data (`pack-data.json`) on the mirror worker.
-pub const MIRROR_PACK_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/pack-data.json";
+/// Primary CompLock metadata (`meta.json`) on GitHub Pages.
+pub const MIRROR_META_URL: &str = "https://baxter-society.github.io/complock/meta.json";
+
+/// Primary CompLock pack data (`pack-data.json`) on GitHub Pages.
+pub const MIRROR_PACK_URL: &str = "https://baxter-society.github.io/complock/pack-data.json";
 
 /// Mirror web HP Bar Builder page (`Send to Shiv` bridge supported).
-pub const MIRROR_HPBAR_BUILDER_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/hpbars/";
+pub const MIRROR_HPBAR_BUILDER_URL: &str = "https://baxter-society.github.io/complock/hpbars/";
 
 /// Mirror web Hitsound Builder page (`Send to Shiv` bridge supported).
-pub const MIRROR_HITSOUND_BUILDER_URL: &str =
-    "https://complock-mirror.luxus-1e2.workers.dev/hitsound/";
+pub const MIRROR_HITSOUND_BUILDER_URL: &str = "https://baxter-society.github.io/complock/hitsound/";
 
-/// Primary Enhanced HUD++ catalog URL on the mirror worker.
-pub const ENHANCED_HUD_URL: &str = "https://complock-mirror.luxus-1e2.workers.dev/enhanced.json";
+/// Primary Enhanced HUD++ catalog URL on GitHub Pages.
+pub const ENHANCED_HUD_URL: &str = "https://baxter-society.github.io/complock/enhanced.json";
 
 /// Fallback Enhanced HUD++ catalog URL on [`MIRROR_REPO`] GitHub Releases.
 pub const ARTIFACT_ENHANCED_HUD_URL: &str =
@@ -793,7 +795,10 @@ struct RawEnhancedDoc {
     hud: RawEnhancedHudTable,
 }
 
-fn convert_enhanced_entry(entry: RawEnhancedEntry) -> Option<(Pak, u32)> {
+fn convert_enhanced_entry(
+    entry: RawEnhancedEntry,
+    release_tag: Option<&str>,
+) -> Option<(Pak, u32)> {
     if entry.parts.is_empty() {
         return None;
     }
@@ -804,7 +809,7 @@ fn convert_enhanced_entry(entry: RawEnhancedEntry) -> Option<(Pak, u32)> {
         }
         let mut urls = Vec::with_capacity(part.url.len());
         for raw_url in part.url {
-            urls.push(resolve_enhanced_url(&raw_url)?);
+            urls.push(part_url_for_tag(&raw_url, release_tag)?);
         }
         parts.push(Part {
             name: part.name,
@@ -825,7 +830,7 @@ fn convert_enhanced_entry(entry: RawEnhancedEntry) -> Option<(Pak, u32)> {
 
 impl EnhancedHud {
     /// Parse and validate an `enhanced.json` payload, resolving relative `/dl/pack/*.z`
-    /// URLs against [`MIRROR_SITE`].
+    /// URLs against [`MIRROR_REPO`] GitHub Releases.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         if text.len() > MAX_ENHANCED_BYTES {
@@ -839,9 +844,11 @@ impl EnhancedHud {
             return None;
         }
 
+        let release_tag = doc.release_tag.filter(|tag| is_safe_release_tag(tag));
+
         let (default_pak, default_upstream_crc) = match doc.hud.default {
             Some(entry) => {
-                let (pak, crc) = convert_enhanced_entry(entry)?;
+                let (pak, crc) = convert_enhanced_entry(entry, release_tag.as_deref())?;
                 (Some(pak), Some(crc))
             }
             None => (None, None),
@@ -849,15 +856,13 @@ impl EnhancedHud {
         let mut variants = BTreeMap::new();
         let mut variant_upstream_crcs = BTreeMap::new();
         for (flag, entry) in doc.hud.variants {
-            let (pak, crc) = convert_enhanced_entry(entry)?;
+            let (pak, crc) = convert_enhanced_entry(entry, release_tag.as_deref())?;
             variants.insert(flag.clone(), pak);
             variant_upstream_crcs.insert(flag, crc);
         }
         if default_pak.is_none() && variants.is_empty() {
             return None;
         }
-
-        let release_tag = doc.release_tag.filter(|tag| is_safe_release_tag(tag));
 
         Some(Self {
             game: doc.game,
@@ -936,32 +941,6 @@ impl EnhancedHud {
     pub fn contains_revision(&self, rev: &str) -> bool {
         self.all_paks().any(|pak| revision(pak) == rev)
     }
-}
-
-fn resolve_enhanced_url(raw_url: &str) -> Option<String> {
-    if raw_url.is_empty()
-        || raw_url
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-        || raw_url.contains('\\')
-    {
-        return None;
-    }
-    if raw_url.starts_with("https://") || is_loopback_http(raw_url) {
-        return Some(raw_url.to_owned());
-    }
-    let name = raw_url.strip_prefix("/dl/pack/")?;
-    if name.is_empty()
-        || name.contains('/')
-        || name == "."
-        || name == ".."
-        || !Path::new(name)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("z"))
-    {
-        return None;
-    }
-    Some(format!("{MIRROR_SITE}{raw_url}"))
 }
 
 impl Hud {
@@ -1958,32 +1937,19 @@ pub fn fov() -> Option<&'static Fov> {
     pack_data().gameinfo.as_ref().and_then(|c| c.fov.as_ref())
 }
 
-/// A part's url as a full download url. Site-relative paths resolve against
-/// [`MIRROR_SITE`]; an `https://` (or loopback `http://`) url passes through,
-/// and anything else is refused.
+/// A part's url as a full download url. Relative `/dl/pack/*.z` paths resolve
+/// to [`MIRROR_REPO`]'s latest GitHub Release; an `https://` (or loopback
+/// `http://`) url passes through, and anything else is refused.
 #[must_use]
 pub fn part_url(url: &str) -> Option<String> {
-    if url.is_empty()
-        || url
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-    {
-        return None;
-    }
-    if url.starts_with("https://") || is_loopback_http(url) {
-        return Some(url.to_owned());
-    }
-    let path = url.strip_prefix('/')?;
-    if path.starts_with('/') {
-        return None;
-    }
-    Some(format!("{MIRROR_SITE}/{path}"))
+    part_url_for_tag(url, None)
 }
 
-/// Fallback [`MIRROR_REPO`] GitHub Release download URL for a mirror `/dl/pack/*.z`
-/// part when [`MIRROR_SITE`] is unavailable. Returns `None` for non-mirror URLs.
+/// Resolve a CompLock part URL against a specific [`MIRROR_REPO`] GitHub Release
+/// tag when `release_tag` is safe and present, or `releases/latest/download/`
+/// otherwise. Passes through `https://` and loopback `http://` URLs.
 #[must_use]
-pub fn part_fallback_url(url: &str, release_tag: Option<&str>) -> Option<String> {
+pub fn part_url_for_tag(url: &str, release_tag: Option<&str>) -> Option<String> {
     if url.is_empty()
         || url
             .bytes()
@@ -1992,11 +1958,10 @@ pub fn part_fallback_url(url: &str, release_tag: Option<&str>) -> Option<String>
     {
         return None;
     }
-    let rel = url
-        .strip_prefix(MIRROR_SITE)
-        .filter(|rest| rest.starts_with('/'))
-        .unwrap_or(url);
-    let name = rel.strip_prefix("/dl/pack/")?;
+    if url.starts_with("https://") || is_loopback_http(url) {
+        return Some(url.to_owned());
+    }
+    let name = url.strip_prefix("/dl/pack/")?;
     if name.is_empty()
         || name.contains('/')
         || name == "."

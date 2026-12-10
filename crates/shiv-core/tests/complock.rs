@@ -68,10 +68,11 @@ fn options_carry_ids_groups_and_unique_pak_urls() {
             assert!(part.size > 0, "{} names no size", option.id);
             for url in &part.urls {
                 assert!(
-                    complock::part_url(url).is_some_and(
-                        |full| full.starts_with(&format!("{}/", complock::MIRROR_SITE))
-                    ),
-                    "{}'s url {url} does not resolve on the mirror",
+                    complock::part_url(url).is_some_and(|full| full.starts_with(&format!(
+                        "https://github.com/{}/releases/latest/download/",
+                        complock::MIRROR_REPO
+                    ))),
+                    "{}'s url {url} does not resolve on the mirror releases",
                     option.id
                 );
                 assert!(urls.insert(url.as_str()), "{} repeats {url}", option.id);
@@ -379,10 +380,23 @@ fn unpack_pak_stops_when_the_output_or_the_download_does_not_match() {
 }
 
 #[test]
-fn part_urls_resolve_on_mirror_and_compute_github_release_fallback() {
+fn part_urls_resolve_on_mirror_releases_and_reject_unsafe_paths() {
     assert_eq!(
         complock::part_url("/dl/pack/hud.z").as_deref(),
-        Some("https://complock-mirror.luxus-1e2.workers.dev/dl/pack/hud.z")
+        Some("https://github.com/baxter-society/complock/releases/latest/download/hud.z")
+    );
+    assert_eq!(
+        complock::part_url_for_tag("/dl/pack/hud.24feaf7f4a.z", Some("packs-b6860-2ed68946"))
+            .as_deref(),
+        Some(
+            "https://github.com/baxter-society/complock/releases/download/packs-b6860-2ed68946/hud.24feaf7f4a.z"
+        )
+    );
+    assert_eq!(
+        complock::part_url_for_tag("/dl/pack/hud.24feaf7f4a.z", Some("../evil")).as_deref(),
+        Some(
+            "https://github.com/baxter-society/complock/releases/latest/download/hud.24feaf7f4a.z"
+        )
     );
     assert_eq!(
         complock::part_url("https://example.com/x.z").as_deref(),
@@ -395,46 +409,9 @@ fn part_urls_resolve_on_mirror_and_compute_github_release_fallback() {
     assert_eq!(complock::part_url("http://example.com/x.z"), None);
     assert_eq!(complock::part_url("http://127.0.0.1@evil.com/x.z"), None);
     assert_eq!(complock::part_url("//evil.com/x.z"), None);
+    assert_eq!(complock::part_url("/dl/pack/../secret.z"), None);
     assert_eq!(complock::part_url("dl/pack/hud.z"), None);
     assert_eq!(complock::part_url(""), None);
-
-    assert_eq!(
-        complock::part_fallback_url("/dl/pack/hud.24feaf7f4a.z", Some("packs-b6860-2ed68946"))
-            .as_deref(),
-        Some(
-            "https://github.com/baxter-society/complock/releases/download/packs-b6860-2ed68946/hud.24feaf7f4a.z"
-        )
-    );
-    assert_eq!(
-        complock::part_fallback_url(
-            "https://complock-mirror.luxus-1e2.workers.dev/dl/pack/hud_enhanced.c16279b7b3.z",
-            Some("packs-b6860-2ed68946")
-        )
-        .as_deref(),
-        Some(
-            "https://github.com/baxter-society/complock/releases/download/packs-b6860-2ed68946/hud_enhanced.c16279b7b3.z"
-        )
-    );
-    assert_eq!(
-        complock::part_fallback_url("/dl/pack/hud.24feaf7f4a.z", None).as_deref(),
-        Some(
-            "https://github.com/baxter-society/complock/releases/latest/download/hud.24feaf7f4a.z"
-        )
-    );
-    assert_eq!(
-        complock::part_fallback_url("/dl/pack/hud.24feaf7f4a.z", Some("../evil")).as_deref(),
-        Some(
-            "https://github.com/baxter-society/complock/releases/latest/download/hud.24feaf7f4a.z"
-        )
-    );
-    assert_eq!(
-        complock::part_fallback_url("/dl/pack/../secret.z", None),
-        None
-    );
-    assert_eq!(
-        complock::part_fallback_url("http://127.0.0.1:8080/x.z", None),
-        None
-    );
 }
 
 /// Every pak the embedded pack data names: the options', their choices',
@@ -1693,8 +1670,8 @@ fn enhanced_hud_parses_resolves_caches_and_integrates_with_pack_load() {
     assert_eq!(
         def_pak.parts[0].urls[0],
         format!(
-            "{}/dl/pack/hud_enhanced.1234567890.z",
-            complock::MIRROR_SITE
+            "https://github.com/{}/releases/download/packs-b6860-2ed68946/hud_enhanced.1234567890.z",
+            complock::MIRROR_REPO
         )
     );
     assert!(parsed.matches_upstream(hud, 1, &[]));
