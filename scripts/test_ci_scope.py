@@ -149,14 +149,22 @@ class CiScopeTests(unittest.TestCase):
         self.assertFalse(got)
 
     def test_needs_windows_detects_cfg_windows_and_unix(self) -> None:
-        for snippet in ["#[cfg(windows)]\nfn f() {}", "#[cfg(unix)]\nfn f() {}"]:
+        for snippet in ["+#[cfg(windows)]\n fn f() {}", "+#[cfg(unix)]\n fn f() {}"]:
             got = cs.needs_windows(
                 ["crates/shiv-core/src/platform.rs"],
                 {"shiv-core"},
-                file_contents=lambda _, s=snippet: s,
-                diff_text=lambda _: "",
+                file_contents=lambda _: "",
+                diff_text=lambda _, s=snippet: s,
             )
             self.assertTrue(got, snippet)
+
+        unrelated_edit = cs.needs_windows(
+            ["crates/shiv-rune/src/main.rs"],
+            {"shiv-rune"},
+            file_contents=lambda _: "#[cfg(windows)]\nfn win_only() {}\nfn theme() {}\n",
+            diff_text=lambda _: "+fn theme() {}\n",
+        )
+        self.assertFalse(unrelated_edit)
 
     def test_needs_windows_detects_diff_removing_cfg_windows(self) -> None:
         got = cs.needs_windows(

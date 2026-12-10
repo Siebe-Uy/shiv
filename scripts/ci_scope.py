@@ -203,10 +203,7 @@ def needs_windows(
             return True
         if path in ("Cargo.toml", "build.rs") or path.endswith(("/Cargo.toml", "/build.rs")):
             return True
-        if path.endswith(".rs") and (
-            WINDOWS_CODE_RE.search(file_contents(path))
-            or WINDOWS_CODE_RE.search(diff_text(path))
-        ):
+        if path.endswith(".rs") and WINDOWS_CODE_RE.search(diff_text(path)):
             return True
     return False
 
