@@ -28,8 +28,8 @@ pub const ASSET_ORIGINS: &[&str] = &[
     "https://release-assets.githubusercontent.com",
 ];
 
-/// The origin CompLock's Cloudflare Worker mirror is fetched from.
-pub const COMPLOCK_MIRROR_ORIGIN: &str = "https://complock-mirror.luxus-1e2.workers.dev";
+/// The origin CompLock's GitHub Pages mirror is fetched from.
+pub const COMPLOCK_MIRROR_ORIGIN: &str = "https://baxter-society.github.io";
 
 /// A release answer with its asset list stays far under this.
 const RELEASE_JSON_LIMIT: u64 = 2 * 1024 * 1024;
@@ -333,7 +333,7 @@ mod tests {
         assert!(!err.to_string().contains("could not parse"), "{err}");
 
         let mirror_http_err = complock_mirror_text(
-            "http://complock-mirror.luxus-1e2.workers.dev/enhanced.json",
+            "http://baxter-society.github.io/complock/enhanced.json",
             "shiv",
             1024,
         )
@@ -343,7 +343,7 @@ mod tests {
             "{mirror_http_err:?}"
         );
         let mirror_userinfo_err = complock_mirror_text(
-            "https://complock-mirror.luxus-1e2.workers.dev@evil.example/meta.json",
+            "https://baxter-society.github.io@evil.example/complock/meta.json",
             "shiv",
             1024,
         )
