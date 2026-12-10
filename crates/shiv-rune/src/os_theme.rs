@@ -15,6 +15,7 @@ use crate::theme::{Palette, contrast_fg, luminance, mix_color, rgb};
 pub(crate) struct OmarchyTheme {
     pub(crate) name: Option<String>,
     pub(crate) generation: Option<String>,
+    pub(crate) font: Option<String>,
     pub(crate) is_dark: bool,
     pub(crate) palette: Palette,
 }
@@ -23,7 +24,7 @@ pub(crate) struct OmarchyTheme {
 #[must_use]
 pub(crate) fn load_omarchy_theme() -> Option<OmarchyTheme> {
     let raw = read_raw_omarchy_theme()?;
-    build_omarchy_theme(&raw.kv, raw.name, raw.generation)
+    build_omarchy_theme(&raw.kv, raw.name, raw.generation, raw.font)
 }
 
 fn parse_hex_color(raw: &str) -> Option<Color> {
@@ -44,13 +45,15 @@ pub(crate) fn parse_omarchy_colors(
     generation: Option<String>,
 ) -> Option<OmarchyTheme> {
     let kv = parse_flat_kv(src);
-    build_omarchy_theme(&kv, name, generation)
+    let font = kv.get("font").cloned();
+    build_omarchy_theme(&kv, name, generation, font)
 }
 
 fn build_omarchy_theme(
     kv: &BTreeMap<String, String>,
     name: Option<String>,
     generation: Option<String>,
+    font: Option<String>,
 ) -> Option<OmarchyTheme> {
     let col = |key: &str| kv.get(key).and_then(|v| parse_hex_color(v));
 
@@ -149,6 +152,7 @@ fn build_omarchy_theme(
     Some(OmarchyTheme {
         name,
         generation,
+        font,
         is_dark,
         palette,
     })

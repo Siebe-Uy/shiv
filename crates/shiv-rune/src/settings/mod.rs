@@ -20,7 +20,7 @@ use shiv_core::steam_user::{SteamAccount, TrackerSite};
 
 use crate::i18n::{self, LangPref};
 use crate::prefs::UiPrefs;
-use crate::theme::{ColorMode, Palette, SystemThemeCtx, ThemeId};
+use crate::theme::{ColorMode, FontChoice, Palette, SystemThemeCtx, ThemeId};
 use crate::ui_kit;
 use crate::updater::UpdaterState;
 
@@ -50,6 +50,8 @@ pub(crate) enum HiddenSection {
 pub(crate) struct SettingsUiState {
     pub(crate) startup_dropdown_open: bool,
     pub(crate) lang_dropdown_open: bool,
+    pub(crate) font_dropdown_open: bool,
+    pub(crate) theme_filter: TextEdit,
     pub(crate) rpc_portrait_dropdown_open: bool,
     pub(crate) rpc_profile_dropdown_open: bool,
     pub(crate) rpc_status: RpcStatus,
@@ -76,6 +78,8 @@ impl SettingsUiState {
         Self {
             startup_dropdown_open: false,
             lang_dropdown_open: false,
+            font_dropdown_open: false,
+            theme_filter: TextEdit::new(""),
             rpc_portrait_dropdown_open: false,
             rpc_profile_dropdown_open: false,
             rpc_status: if app.discord_rpc.enabled {
@@ -141,7 +145,12 @@ impl SettingsUiState {
 /// Typed host callbacks for all Settings controls.
 pub(crate) struct Hooks<S: 'static> {
     pub(crate) mode: fn(&mut S, ColorMode, &mut rune::Tx),
+    pub(crate) font: fn(&mut S, FontChoice, &mut rune::Tx),
+    pub(crate) toggle_font_dropdown: fn(&mut S),
+    pub(crate) close_font_dropdown: fn(&mut S),
     pub(crate) theme: fn(&mut S, ThemeId),
+    pub(crate) theme_filter_edit: fn(&mut S) -> &mut TextEdit,
+    pub(crate) clear_theme_filter: fn(&mut S),
     pub(crate) lang: fn(&mut S, LangPref),
     pub(crate) toggle_lang_dropdown: fn(&mut S),
     pub(crate) close_lang_dropdown: fn(&mut S),

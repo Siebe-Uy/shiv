@@ -1,15 +1,21 @@
 //! Settings Appearance, Theme, Language, Startup Screen, Navigation Layout, and Visibility cards.
 
 use rune::tok::{radius, type_};
-use rune::{Cursor, El, col, el, icon, row, spacer, text};
-use rune_kit::{SegmentedControl, Select, SelectAppearance, State as KitState, Switch};
+use rune::{Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, ScrollBar as _, SegmentedControl, Select, SelectAppearance,
+    State as KitState, Switch,
+};
 use shiv_core::settings::{NavLayout, StartupScreen};
 use shiv_core::steam_user::TrackerSite;
 
 use super::{CARD_TITLE, HiddenSection, Hooks, KICKER, MICRO_MONO, ViewCtx};
 use crate::i18n::{self, LangPref};
 use crate::icons;
-use crate::theme::{ColorMode, Palette, ThemeId, resolve_palette};
+use crate::theme::{
+    ColorMode, FontChoice, Palette, ThemeId, ThemeSwatch, resolve_palette, theme_swatch,
+};
+use crate::ui_kit::{self, InputSpec};
 
 pub(super) fn appearance_card<S: 'static>(
     ctx: &ViewCtx<'_>,
@@ -19,6 +25,7 @@ pub(super) fn appearance_card<S: 'static>(
     let p = ctx.p;
     let wide_header = ctx.stage_width >= 1040.0;
     let mode = mode_section(ctx, hooks);
+    let font = font_section(ctx, hooks, select_layer);
     let lang = language_section(ctx, hooks, select_layer);
     let top_row = if wide_header {
         row()
@@ -27,9 +34,14 @@ pub(super) fn appearance_card<S: 'static>(
             .center_y()
             .child(mode)
             .child(spacer())
+            .child(font)
             .child(lang)
     } else {
-        col().w_full().gap(12.0).child(mode).child(lang)
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(mode)
+            .child(row().w_full().gap(12.0).center_y().child(font).child(lang))
     };
 
     col()
@@ -111,33 +123,46 @@ fn mode_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
         )
 }
 
-fn theme_card<S: 'static>(t: ThemeId, ctx: &ViewCtx<'_>, on_theme: fn(&mut S, ThemeId)) -> El {
+fn swatch_view(p: &Palette, s: ThemeSwatch) -> El {
+    row()
+        .size(60.0, 12.0)
+        .radius(3.0)
+        .border(1.0, p.border_strong)
+        .border_layout()
+        .clip_rounded(3.0)
+        .child(
+            el().w(13.0)
+                .h_full()
+                .fill(s.sidebar)
+                .border_sides([0.0, 1.0, 0.0, 0.0], p.border),
+        )
+        .child(el().grow(1.0).h_full().fill(s.stage))
+        .child(el().w(8.0).h_full().fill(s.surface))
+        .child(el().w(6.0).h_full().fill(s.primary))
+        .child(el().w(4.0).h_full().fill(s.accent))
+}
+
+fn active_theme_banner(ctx: &ViewCtx<'_>) -> El {
     let p = ctx.p;
-    let active = t == ctx.prefs.theme;
-    let preview_pal = resolve_palette(t, ctx.prefs.mode, &ctx.sys_theme);
-    let swatches = [
-        preview_pal.bg,
-        preview_pal.surface,
-        preview_pal.accent,
-        preview_pal.ok,
-    ];
-    let mut swatch_row = row().gap(5.0).center_y();
-    for color in swatches {
-        swatch_row = swatch_row.child(
-            el().size(15.0, 15.0)
-                .radius(4.0)
-                .fill(color)
-                .border(1.0, p.border_strong),
-        );
-    }
-    let omarchy_pill = if t == ThemeId::System
+    let active = ctx.prefs.theme;
+    let active_pal = resolve_palette(active, ctx.prefs.mode, &ctx.sys_theme);
+    let active_swatch = theme_swatch(active, ctx.prefs.mode, &ctx.sys_theme);
+
+    let mut title_row = row().w_full().gap(8.0).center_y().child(
+        text(i18n::theme_name(active))
+            .font(CARD_TITLE)
+            .color(p.text)
+            .shrink()
+            .truncate(),
+    );
+    if active == ThemeId::System
         && let Some(name) = ctx
             .sys_theme
             .omarchy
             .and_then(|o| o.name.as_deref())
             .filter(|n| !n.is_empty())
     {
-        Some(
+        title_row = title_row.child(
             el().px(6.0)
                 .py(2.0)
                 .radius(4.0)
@@ -150,19 +175,48 @@ fn theme_card<S: 'static>(t: ThemeId, ctx: &ViewCtx<'_>, on_theme: fn(&mut S, Th
                         .shrink()
                         .truncate(),
                 ),
-        )
-    } else {
-        None
-    };
+        );
+    }
+    title_row = title_row
+        .child(spacer())
+        .child(swatch_view(p, active_swatch));
 
-    let mut card = col()
+    row()
+        .key("settings-active-theme")
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .padding(12.0)
+        .radius(radius::MD)
+        .fill(p.surface_raised)
+        .border(1.0, p.accent.alpha(0.55))
+        .child(icons::shiv_logo(&active_pal, 28.0))
+        .child(
+            col().grow(1.0).min_w(0.0).gap(3.0).child(title_row).child(
+                text(i18n::theme_desc(active))
+                    .font(type_::LABEL)
+                    .color(p.text_muted)
+                    .w_full()
+                    .wrap(),
+            ),
+        )
+}
+
+fn theme_option<S: 'static>(t: ThemeId, ctx: &ViewCtx<'_>, on_theme: fn(&mut S, ThemeId)) -> El {
+    let p = ctx.p;
+    let active = t == ctx.prefs.theme;
+    let swatch = theme_swatch(t, ctx.prefs.mode, &ctx.sys_theme);
+    row()
         .key(format!("theme-{}", t.id()))
         .grow(1.0)
         .min_w(0.0)
         .shrink()
-        .padding(14.0)
         .gap(8.0)
-        .radius(radius::MD)
+        .px(10.0)
+        .py(8.0)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .radius(radius::SM)
         .fill(if active { p.surface_raised } else { p.sunken })
         .border(
             if active { 1.5 } else { 1.0 },
@@ -171,44 +225,58 @@ fn theme_card<S: 'static>(t: ThemeId, ctx: &ViewCtx<'_>, on_theme: fn(&mut S, Th
         .hover_fill(p.surface_raised)
         .press_scale(0.99)
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(icons::shiv_logo(&preview_pal, 24.0))
-                .child(
-                    text(i18n::theme_name(t))
-                        .font(CARD_TITLE)
-                        .color(p.text)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .shrink()
-                        .truncate(),
-                ),
-        )
-        .child(
-            text(i18n::theme_desc(t))
+            text(i18n::theme_name(t))
                 .font(type_::LABEL)
-                .color(p.text_muted)
-                .w_full()
-                .wrap(),
+                .color(if active { p.text } else { p.text_muted })
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink()
+                .truncate(),
         )
-        .child(swatch_row);
-
-    if let Some(pill) = omarchy_pill {
-        card = card.child(pill);
-    }
-
-    card.on_press(move |s: &mut S| on_theme(s, t))
+        .child(swatch_view(p, swatch))
+        .on_press(move |s: &mut S| on_theme(s, t))
 }
 
 fn theme_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
+    let (p, kit, ui) = (ctx.p, ctx.kit, ctx.ui);
+    let query = ui.theme_filter.text.trim().to_ascii_lowercase();
+    let filtered: Vec<ThemeId> = ThemeId::all_themes()
+        .filter(|&t| {
+            query.is_empty()
+                || i18n::theme_name(t).to_ascii_lowercase().contains(&query)
+                || t.id().contains(&query)
+        })
+        .collect();
+
+    let clear_cb = hooks.clear_theme_filter;
+    let search_input = InputSpec::new(
+        "settings-theme-filter",
+        &ui.theme_filter,
+        i18n::theme_search_placeholder(),
+        hooks.theme_filter_edit,
+    )
+    .label(i18n::section_theme())
+    .build(p, kit);
+
+    let mut filter_row = row().w_full().gap(8.0).center_y().child(search_input);
+    if !query.is_empty() {
+        filter_row = filter_row.child(
+            el().key("settings-theme-filter-clear").child(
+                Button::new(i18n::browse_clear_all())
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut S| clear_cb(s))
+                    .build(kit),
+            ),
+        );
+    }
+
     let cols = if ctx.stage_width >= 1000.0 { 3 } else { 2 };
-    let mut grid = col().w_full().gap(10.0);
-    for chunk in ThemeId::ALL.chunks(cols) {
-        let mut r = row().w_full().gap(10.0);
+    let mut grid = col().w_full().gap(6.0).pr(10.0);
+    for chunk in filtered.chunks(cols) {
+        let mut r = row().w_full().gap(6.0);
         for &t in chunk {
-            r = r.child(theme_card(t, ctx, hooks.theme));
+            r = r.child(theme_option(t, ctx, hooks.theme));
         }
         for _ in chunk.len()..cols {
             r = r.child(el().grow(1.0).min_w(0.0));
@@ -216,15 +284,79 @@ fn theme_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
         grid = grid.child(r);
     }
 
+    let picker_list = el()
+        .key("settings-theme-list")
+        .w_full()
+        .h(256.0)
+        .padding(8.0)
+        .radius(radius::SM)
+        .fill(p.bg)
+        .border(1.0, p.border)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(grid)
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit));
+
     col()
         .w_full()
         .gap(10.0)
         .child(
             text(i18n::section_theme())
                 .font(KICKER)
-                .color(ctx.p.text_subtle),
+                .color(p.text_subtle),
         )
-        .child(grid)
+        .child(active_theme_banner(ctx))
+        .child(filter_row)
+        .child(picker_list)
+}
+
+fn font_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>, select_layer: &mut Vec<El>) -> El {
+    let (p, kit, ui, pref) = (ctx.p, ctx.kit, ctx.ui, ctx.prefs.font);
+    let on_font = hooks.font;
+    let on_toggle_dd = hooks.toggle_font_dropdown;
+    let on_close_dd = hooks.close_font_dropdown;
+
+    let omarchy_font = ctx.sys_theme.omarchy.and_then(|o| o.font.as_deref());
+    let entries: Vec<(String, FontChoice)> = FontChoice::ALL
+        .into_iter()
+        .map(|choice| {
+            let label = if choice == FontChoice::System
+                && let Some(name) = omarchy_font
+            {
+                format!("{} ({name})", i18n::font_name(choice))
+            } else {
+                i18n::font_name(choice).to_owned()
+            };
+            (label, choice)
+        })
+        .collect();
+    let current_label = entries.iter().find(|(_, c)| *c == pref).map_or_else(
+        || i18n::font_name(FontChoice::System).to_owned(),
+        |(l, _)| l.clone(),
+    );
+    let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
+
+    let font_select = Select::new("settings-font-select-dd", &labels)
+        .appearance(SelectAppearance::Field)
+        .width(210.0)
+        .current(Some(current_label.as_str()))
+        .label(i18n::section_font())
+        .open(ui.font_dropdown_open)
+        .on_toggle(move |s: &mut S| on_toggle_dd(s))
+        .on_close(move |s: &mut S| on_close_dd(s))
+        .on_choose(move |s: &mut S, val: &str, tx| {
+            on_close_dd(s);
+            if let Some((_, next_font)) = entries.iter().find(|(l, _)| l == val) {
+                on_font(s, *next_font, tx);
+            }
+        })
+        .build(kit, select_layer);
+
+    col()
+        .gap(8.0)
+        .child(text(i18n::section_font()).font(KICKER).color(p.text_subtle))
+        .child(el().key("settings-font-select").child(font_select))
 }
 
 fn language_section<S: 'static>(

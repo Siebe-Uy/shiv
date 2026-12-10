@@ -849,5 +849,9 @@
   "settings.rpc.status.idle": "待機中 — Deadlock 起動時に自動で有効になります",
   "settings.rpc.status.waiting_log": "console.log 待機中 — Shiv から起動するか Steam に -condebug を追加してください",
   "settings.rpc.status.connecting": "Discord 接続待ち — {{summary}}",
-  "settings.rpc.status.connected": "接続済み — {{summary}}"
+  "settings.rpc.status.connected": "接続済み — {{summary}}",
+  "theme.community.desc": "OpenCode から採用したダーク／ライト対応のコミュニティテーマ。",
+  "theme.search_placeholder": "テーマを検索（例: Catppuccin、Nord、Dracula、Tokyo Night）...",
+  "section.font": "フォント",
+  "font.system": "システム / Omarchy"
 }

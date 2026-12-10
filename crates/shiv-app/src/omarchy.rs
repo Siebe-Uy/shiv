@@ -24,6 +24,7 @@ pub struct Rgba8 {
 pub struct RawOmarchyTheme {
     pub name: Option<String>,
     pub generation: Option<String>,
+    pub font: Option<String>,
     pub kv: BTreeMap<String, String>,
 }
 
@@ -93,9 +94,16 @@ pub fn read_raw_omarchy_from_dirs(dirs: &[PathBuf]) -> Option<RawOmarchyTheme> {
             .and_then(|p| read_bounded_utf8(&p.join("theme.generation"), MAX_META_BYTES))
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
+        let font = parent
+            .and_then(|p| read_bounded_utf8(&p.join("font.name"), MAX_META_BYTES))
+            .or_else(|| read_bounded_utf8(&dir.join("font.name"), MAX_META_BYTES))
+            .or_else(|| kv.get("font").cloned())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && !s.contains('\n') && !s.contains('\r'));
         return Some(RawOmarchyTheme {
             name,
             generation,
+            font,
             kv,
         });
     }

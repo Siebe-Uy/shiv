@@ -849,5 +849,9 @@
   "settings.rpc.status.idle": "就绪 — Deadlock 运行时自动启用",
   "settings.rpc.status.waiting_log": "等待 console.log — 请从 Shiv 启动或在 Steam 中添加 -condebug",
   "settings.rpc.status.connecting": "等待 Discord — {{summary}}",
-  "settings.rpc.status.connected": "已连接 — {{summary}}"
+  "settings.rpc.status.connected": "已连接 — {{summary}}",
+  "theme.community.desc": "来自 OpenCode 的社区配色方案，支持深色和浅色模式。",
+  "theme.search_placeholder": "搜索主题（例如 Catppuccin、Nord、Dracula、Tokyo Night）...",
+  "section.font": "字体",
+  "font.system": "系统 / Omarchy"
 }

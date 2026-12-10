@@ -13,7 +13,7 @@ use crate::i18n::LangPref;
 use crate::os_theme::{self, OmarchyTheme};
 use crate::prefs::UiPrefs;
 use crate::samples::render_mod_thumb;
-use crate::theme::{ColorMode, ThemeId};
+use crate::theme::{ColorMode, FontChoice, ThemeId};
 use crate::{Screen, State};
 
 pub(crate) type SceneEntry = (&'static str, fn(&mut State));
@@ -66,6 +66,7 @@ pub(crate) fn load_browse_dark(s: &mut State) {
         UiPrefs {
             theme: ThemeId::BrassNoir,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -106,6 +107,7 @@ pub(crate) fn load_installed_scene(s: &mut State) {
         UiPrefs {
             theme: ThemeId::BrassNoir,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -121,6 +123,7 @@ pub(crate) fn load_crosshair_scene(s: &mut State) {
         UiPrefs {
             theme: ThemeId::BrassNoir,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -136,6 +139,7 @@ pub(crate) fn load_complock_dark(s: &mut State) {
         UiPrefs {
             theme: ThemeId::CompLock,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -152,6 +156,7 @@ pub(crate) fn load_complock_light(s: &mut State) {
         UiPrefs {
             theme: ThemeId::CompLock,
             mode: ColorMode::Light,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -168,6 +173,7 @@ pub(crate) fn load_complock_compare(s: &mut State) {
         UiPrefs {
             theme: ThemeId::CompLock,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -189,6 +195,7 @@ pub(crate) fn load_gameinfo_scene(s: &mut State) {
         UiPrefs {
             theme: ThemeId::BrassNoir,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -204,6 +211,7 @@ pub(crate) fn load_repair_scene(s: &mut State) {
         UiPrefs {
             theme: ThemeId::BrassNoir,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -219,6 +227,7 @@ pub(crate) fn load_profiles_scene(s: &mut State) {
         UiPrefs {
             theme: ThemeId::BrassNoir,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -234,6 +243,7 @@ pub(crate) fn load_activity_scene(s: &mut State) {
         UiPrefs {
             theme: ThemeId::BrassNoir,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -249,6 +259,7 @@ pub(crate) fn load_sidebar_collapsed(s: &mut State) {
         UiPrefs {
             theme: ThemeId::BrassNoir,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: true,
             browse_list_view: false,
@@ -299,6 +310,7 @@ fn load_complock_locale(
         UiPrefs {
             theme,
             mode,
+            font: FontChoice::System,
             lang: LangPref::Fixed(locale_id),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -315,6 +327,7 @@ pub(crate) fn load_settings_dark(s: &mut State) {
         UiPrefs {
             theme: ThemeId::CursedJade,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -337,6 +350,7 @@ pub(crate) fn load_settings_brass(s: &mut State) {
         UiPrefs {
             theme: ThemeId::BrassNoir,
             mode: ColorMode::Dark,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,
@@ -352,6 +366,7 @@ pub(crate) fn load_settings_system(s: &mut State) {
         UiPrefs {
             theme: ThemeId::System,
             mode: ColorMode::System,
+            font: FontChoice::System,
             lang: LangPref::Fixed("en"),
             sidebar_collapsed: false,
             browse_list_view: false,

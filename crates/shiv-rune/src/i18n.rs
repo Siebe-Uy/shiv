@@ -10,7 +10,7 @@ use shiv_core::perf::Tier;
 use shiv_core::settings::NavLayout;
 use shiv_repair::{ModHealthSymptom, RepairPlanStage, RepairStatus};
 
-use crate::theme::{ColorMode, ThemeId};
+use crate::theme::{ColorMode, FontChoice, ThemeId};
 
 #[allow(clippy::all, clippy::pedantic)]
 mod generated {
@@ -142,6 +142,7 @@ pub(crate) fn theme_name(theme: ThemeId) -> &'static str {
         ThemeId::Deadchaps => tr(k!("theme.deadchaps.name")),
         ThemeId::Statlocker => tr(k!("theme.statlocker.name")),
         ThemeId::CursedJade => tr(k!("theme.jade.name")),
+        ThemeId::Community(_) => theme.community().map_or("", |t| t.name),
     }
 }
 
@@ -153,7 +154,22 @@ pub(crate) fn theme_desc(theme: ThemeId) -> &'static str {
         ThemeId::Deadchaps => tr(k!("theme.deadchaps.desc")),
         ThemeId::Statlocker => tr(k!("theme.statlocker.desc")),
         ThemeId::CursedJade => tr(k!("theme.jade.desc")),
+        ThemeId::Community(_) => tr(k!("theme.community.desc")),
     }
+}
+
+pub(crate) fn theme_search_placeholder() -> &'static str {
+    tr(k!("theme.search_placeholder"))
+}
+
+pub(crate) fn section_font() -> &'static str {
+    tr(k!("section.font"))
+}
+
+pub(crate) fn font_name(choice: FontChoice) -> &'static str {
+    choice
+        .fixed_label()
+        .unwrap_or_else(|| tr(k!("font.system")))
 }
 
 pub(crate) fn mode_name(mode: ColorMode) -> &'static str {

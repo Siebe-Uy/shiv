@@ -105,7 +105,12 @@ fn active_screen_content(
 const fn settings_hooks() -> settings::Hooks<State> {
     settings::Hooks {
         mode: State::set_mode,
+        font: State::set_font,
+        toggle_font_dropdown: State::toggle_font_dropdown,
+        close_font_dropdown: State::close_font_dropdown,
         theme: State::set_theme,
+        theme_filter_edit: |st| &mut st.settings_ui.theme_filter,
+        clear_theme_filter: |st| st.settings_ui.theme_filter = rune::TextEdit::new(""),
         lang: State::set_lang,
         toggle_lang_dropdown: State::toggle_lang_dropdown,
         close_lang_dropdown: State::close_lang_dropdown,
