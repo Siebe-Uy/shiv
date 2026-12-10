@@ -926,3 +926,50 @@ fn gamebanana_collection_parses_profile_page_items() {
     assert_eq!(col.items[1].id, "77220");
     assert_eq!(col.items[1].model_name, "Sound");
 }
+
+#[test]
+fn gamebanana_mod_summary_parses_profile_and_rejects_bad_ids() {
+    use shiv_api::GameBananaClient;
+
+    let body = r#"{
+        "_sName": "Crimson Haze",
+        "_sProfileUrl": "https://gamebanana.com/mods/723598",
+        "_aCategory": { "_sName": "Skins" },
+        "_aSubmitter": { "_sName": "Artist" },
+        "_nLikeCount": 42,
+        "_nDownloadCount": 1337,
+        "_bIsNsfw": true,
+        "_aPreviewMedia": {
+            "_aImages": [
+                { "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods", "_sFile": "hero.jpg" }
+            ]
+        },
+        "_tsDateModified": 1735689600,
+        "_aFiles": [
+            { "_sFile": "haze.zip", "_sDownloadUrl": "https://gamebanana.com/dl/1", "_bIsArchived": false }
+        ]
+    }"#;
+    let url = stub(1, move |req| {
+        assert_eq!(req.url(), "/Mod/723598/ProfilePage");
+        json(body)
+    });
+    let gb = GameBananaClient::new(&url);
+    let dto = gb.mod_summary("723598", false).unwrap();
+    assert_eq!(dto.id, "gb-723598");
+    assert_eq!(dto.remote_id, "723598");
+    assert_eq!(dto.name, "Crimson Haze");
+    assert_eq!(dto.author.as_deref(), Some("Artist"));
+    assert_eq!(dto.category.as_deref(), Some("Skins"));
+    assert_eq!(
+        dto.thumbnail_url.as_deref(),
+        Some("https://images.gamebanana.com/img/ss/mods/hero.jpg")
+    );
+    assert!(dto.is_nsfw);
+    assert!(dto.downloadable);
+    assert!(!dto.is_audio);
+
+    assert!(matches!(
+        gb.mod_summary("not-a-number", false),
+        Err(ApiError::Parse(_))
+    ));
+}

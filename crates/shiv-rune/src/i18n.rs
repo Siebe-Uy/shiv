@@ -1349,14 +1349,6 @@ pub(crate) fn installed_new_build() -> &'static str {
     tr(k!("installed.new_build"))
 }
 
-pub(crate) fn installed_downloading_pct(pct: u8) -> String {
-    fmt(k!("installed.downloading_pct"), &[("pct", &pct)])
-}
-
-pub(crate) fn installed_delete_files_confirm() -> &'static str {
-    tr(k!("installed.delete_files_confirm"))
-}
-
 pub(crate) fn installed_update_to(ver: &str) -> String {
     fmt(k!("installed.update_to"), &[("ver", &ver)])
 }
@@ -1529,6 +1521,182 @@ pub(crate) fn installed_clipboard_linked_mod() -> &'static str {
 
 pub(crate) fn installed_clipboard_deadlocker_mod() -> &'static str {
     tr(k!("installed.clipboard.deadlocker_mod"))
+}
+
+pub(crate) fn installed_search_placeholder() -> &'static str {
+    tr(k!("installed.search_placeholder"))
+}
+
+pub(crate) fn installed_filter_all(count: usize) -> String {
+    fmt(k!("installed.filter.all"), &[("count", &count)])
+}
+
+pub(crate) fn installed_filter_enabled(count: usize) -> String {
+    fmt(k!("installed.filter.enabled"), &[("count", &count)])
+}
+
+pub(crate) fn installed_filter_disabled(count: usize) -> String {
+    fmt(k!("installed.filter.disabled"), &[("count", &count)])
+}
+
+pub(crate) fn installed_empty_filtered() -> &'static str {
+    tr(k!("installed.empty_filtered"))
+}
+
+pub(crate) fn installed_badge_unknown() -> &'static str {
+    tr(k!("installed.badge.unknown"))
+}
+
+pub(crate) fn installed_badge_locked() -> &'static str {
+    tr(k!("installed.badge.locked"))
+}
+
+pub(crate) fn installed_select_mod(name: &str) -> String {
+    fmt(k!("installed.select_mod"), &[("name", &name)])
+}
+
+pub(crate) fn installed_bulk_selected(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.bulk.selected"), count as u64, &[])
+}
+
+pub(crate) fn installed_bulk_select_all() -> &'static str {
+    tr(k!("installed.bulk.select_all"))
+}
+
+pub(crate) fn installed_bulk_clear() -> &'static str {
+    tr(k!("installed.bulk.clear"))
+}
+
+pub(crate) fn installed_bulk_enable() -> &'static str {
+    tr(k!("installed.bulk.enable"))
+}
+
+pub(crate) fn installed_bulk_disable() -> &'static str {
+    tr(k!("installed.bulk.disable"))
+}
+
+pub(crate) fn installed_bulk_delete() -> &'static str {
+    tr(k!("installed.bulk.delete"))
+}
+
+pub(crate) fn installed_bulk_confirm_title() -> &'static str {
+    tr(k!("installed.bulk.confirm_title"))
+}
+
+pub(crate) fn installed_bulk_confirm_body(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.bulk.confirm_body"), count as u64, &[])
+}
+
+pub(crate) fn installed_bulk_enabled_done(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.bulk.enabled_done"), count as u64, &[])
+}
+
+pub(crate) fn installed_bulk_disabled_done(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.bulk.disabled_done"), count as u64, &[])
+}
+
+pub(crate) fn installed_bulk_deleted_done(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.bulk.deleted_done"), count as u64, &[])
+}
+
+pub(crate) fn installed_reorder_button() -> &'static str {
+    tr(k!("installed.reorder.button"))
+}
+
+pub(crate) fn installed_reorder_title() -> &'static str {
+    tr(k!("installed.reorder.title"))
+}
+
+pub(crate) fn installed_reorder_hint() -> &'static str {
+    tr(k!("installed.reorder.hint"))
+}
+
+pub(crate) fn installed_reorder_preview_title() -> &'static str {
+    tr(k!("installed.reorder.preview_title"))
+}
+
+pub(crate) fn installed_reorder_preview_empty() -> &'static str {
+    tr(k!("installed.reorder.preview_empty"))
+}
+
+pub(crate) fn installed_reorder_preview_count(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.reorder.preview_count"), count as u64, &[])
+}
+
+pub(crate) fn installed_reorder_lock_changes(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.reorder.lock_changes"), count as u64, &[])
+}
+
+pub(crate) fn installed_reorder_apply() -> &'static str {
+    tr(k!("installed.reorder.apply"))
+}
+
+pub(crate) fn installed_reorder_applying() -> &'static str {
+    tr(k!("installed.reorder.applying"))
+}
+
+pub(crate) fn installed_reorder_reset() -> &'static str {
+    tr(k!("installed.reorder.reset"))
+}
+
+pub(crate) fn installed_reorder_lock_position() -> &'static str {
+    tr(k!("installed.reorder.lock_position"))
+}
+
+pub(crate) fn installed_reorder_unlock_position() -> &'static str {
+    tr(k!("installed.reorder.unlock_position"))
+}
+
+pub(crate) fn installed_reorder_no_movable() -> &'static str {
+    tr(k!("installed.reorder.no_movable"))
+}
+
+pub(crate) fn installed_reorder_applied_ok() -> &'static str {
+    tr(k!("installed.reorder.applied_ok"))
+}
+
+pub(crate) fn installed_reorder_chunks(count: usize) -> String {
+    I18N.plural_format(p_k!("installed.reorder.chunks"), count as u64, &[])
+}
+
+pub(crate) fn installed_edit_lock_position() -> &'static str {
+    tr(k!("installed.edit.lock_position"))
+}
+
+pub(crate) fn installed_link_gb_action() -> &'static str {
+    tr(k!("installed.link_gb.action"))
+}
+
+pub(crate) fn installed_link_gb_title() -> &'static str {
+    tr(k!("installed.link_gb.title"))
+}
+
+pub(crate) fn installed_link_gb_hint() -> &'static str {
+    tr(k!("installed.link_gb.hint"))
+}
+
+pub(crate) fn installed_link_gb_placeholder() -> &'static str {
+    tr(k!("installed.link_gb.placeholder"))
+}
+
+pub(crate) fn installed_link_gb_submit() -> &'static str {
+    tr(k!("installed.link_gb.submit"))
+}
+
+pub(crate) fn installed_link_gb_linking() -> &'static str {
+    tr(k!("installed.link_gb.linking"))
+}
+
+pub(crate) fn installed_link_gb_err_empty() -> &'static str {
+    tr(k!("installed.link_gb.err_empty"))
+}
+
+pub(crate) fn installed_link_gb_err_not_gb() -> &'static str {
+    tr(k!("installed.link_gb.err_not_gb"))
+}
+
+pub(crate) fn installed_link_gb_linked_ok(name: &str) -> String {
+    fmt(k!("installed.link_gb.linked_ok"), &[("name", &name)])
 }
 
 // ---- CompLock (extra) ----

@@ -17,7 +17,7 @@ use shiv_app::format::fmt_count;
 use shiv_app::source_filter::SourceKey;
 
 pub(super) use super::cards::install_control;
-use super::cards::{GRID_ROW_PITCH, LIST_ROW_PITCH};
+use super::cards::{BROWSE_LIST_ROW_PITCH as LIST_ROW_PITCH, GRID_ROW_PITCH};
 use super::{
     BrowseContentTab, BrowseMenu, BrowseState, BrowseViewMode, FilterMode, HERO_NONE, Hooks,
     LoadStatus, SORTS,
@@ -818,46 +818,7 @@ fn view_mode_toggle<S: 'static>(
     kit: &Kit,
     set_view_mode: fn(&mut S, BrowseViewMode),
 ) -> El {
-    let is_grid = state.view_mode == BrowseViewMode::Grid;
-    let grid_btn = IconButton::new(&icons::BROWSE)
-        .variant(if is_grid {
-            IconButtonVariant::Submit
-        } else {
-            IconButtonVariant::GhostMuted
-        })
-        .control_size(ControlSize::Regular)
-        .label(i18n::browse_view_grid())
-        .help(i18n::browse_view_grid())
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            set_view_mode(s, BrowseViewMode::Grid);
-            tx.scroll_to_y("browse-scroll", 0.0);
-        })
-        .build(kit)
-        .key("browse-view-grid");
-    let list_btn = IconButton::new(&icons::LIST)
-        .variant(if is_grid {
-            IconButtonVariant::GhostMuted
-        } else {
-            IconButtonVariant::Submit
-        })
-        .control_size(ControlSize::Regular)
-        .label(i18n::browse_view_list())
-        .help(i18n::browse_view_list())
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            set_view_mode(s, BrowseViewMode::List);
-            tx.scroll_to_y("browse-scroll", 0.0);
-        })
-        .build(kit)
-        .key("browse-view-list");
-
-    row()
-        .gap(2.0)
-        .padding(2.0)
-        .radius(radius::SM)
-        .fill(if p.is_dark { p.sunken } else { p.surface })
-        .border(1.0, p.border_strong)
-        .child(grid_btn)
-        .child(list_btn)
+    crate::mod_cards::view_mode_toggle(state.view_mode, "browse-scroll", p, kit, set_view_mode)
 }
 
 fn active_filter_chip<S: 'static>(

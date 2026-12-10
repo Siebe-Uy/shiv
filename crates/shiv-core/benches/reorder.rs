@@ -21,6 +21,7 @@ fn sidecar_claiming(id: &str, vpk: &str) -> Sidecar {
         stamps: None,
         unverified: None,
         files: None,
+        position_locked: None,
     }
 }
 

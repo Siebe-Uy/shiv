@@ -1151,6 +1151,7 @@ fn a_pak_with_the_parts_bytes_is_reused_under_any_number() {
             stamps: None,
             unverified: None,
             files: None,
+            position_locked: None,
         },
     )
     .expect("write owner sidecar");

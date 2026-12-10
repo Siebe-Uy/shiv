@@ -56,6 +56,7 @@ RUNE_MODULES_UNDER_GUARD = {
     "icons",
     "installed",
     "launch",
+    "mod_cards",
     "os_theme",
     "performance",
     "prefs",

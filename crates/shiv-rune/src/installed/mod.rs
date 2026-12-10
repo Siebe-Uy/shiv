@@ -1,16 +1,20 @@
-//! Installed Mods manager: load order, pak slot editing, enable/disable + conflict prompts,
-//! drift/update detection, local & URL installs (`rfd` + `link_target`), and file drag-and-drop.
+//! Installed Mods manager: Store-aligned Grid & List views, search & enabled/disabled filters,
+//! multi-select bulk actions, drag-and-drop Load Order dialog with pak rename preview & position
+//! locking, GameBanana linking for unknown/local mods, and file drag-and-drop.
 
+mod cards;
+mod reorder;
 mod view;
 mod worker;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use rune::{AppHandle, TextEdit};
+use rune_kit::SortableState;
 use shiv_api::ModDto;
 use shiv_app::builder_bridge::BuilderKind;
 use shiv_app::describe;
@@ -24,10 +28,11 @@ use shiv_core::vpk_inspect::ConflictReport;
 use shiv_repair::RepairStatus;
 
 use crate::activity::ActivityState;
+use crate::browse::{BrowseState, BrowseViewMode};
 use crate::conflict::ConflictState;
 use crate::i18n;
-use crate::thumbs_pool::{ThumbPixels, ThumbPool};
 use crate::ui_kit::Tone;
+pub(crate) use reorder::ReorderModal;
 use worker::inspect_complock_facts;
 
 pub(super) const MAX_BLURB_CHARS: usize = 120;
@@ -40,15 +45,30 @@ pub(crate) enum SourceKind {
     Manual,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StatusFilter {
+    #[default]
+    All,
+    Enabled,
+    Disabled,
+}
+
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug)]
 pub(crate) struct RowItem {
     pub(crate) id: String,
     pub(crate) name: String,
+    pub(crate) author: Option<String>,
+    pub(crate) hero: Option<String>,
+    pub(crate) category: Option<String>,
+    pub(crate) is_audio: bool,
     pub(crate) version: Option<String>,
     pub(crate) notes: Option<String>,
     pub(crate) display_blurb: String,
     pub(crate) thumb_url: Option<String>,
+    pub(crate) pak_label: Option<String>,
+    pub(crate) pak_numbers: Vec<u32>,
+    pub(crate) position_locked: bool,
     pub(crate) nsfw: bool,
     pub(crate) enabled: bool,
     pub(crate) source_kind: SourceKind,
@@ -61,6 +81,13 @@ pub(crate) struct RowItem {
     pub(crate) has_update: bool,
     pub(crate) update_label: Option<String>,
     pub(crate) builder_pak: Option<BuilderPak>,
+}
+
+impl RowItem {
+    /// True when this mod can be linked to a `GameBanana` page (unmanaged VPK or local manual mod).
+    pub(crate) fn can_link_gamebanana(&self) -> bool {
+        !self.managed || self.source_kind == SourceKind::Manual
+    }
 }
 
 #[derive(Clone, Default)]
@@ -84,8 +111,31 @@ pub(crate) struct UpdateFileModal {
 #[derive(Clone)]
 pub(crate) struct ModEditModal {
     pub(crate) mod_id: String,
+    pub(crate) source_kind: SourceKind,
     pub(crate) adopt: bool,
+    pub(crate) position_locked: bool,
     pub(crate) error: Option<String>,
+}
+
+impl ModEditModal {
+    pub(crate) fn can_link_gb(&self) -> bool {
+        self.adopt || self.source_kind == SourceKind::Manual
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct LinkGameBananaModal {
+    pub(crate) mod_id: String,
+    pub(crate) mod_name: String,
+    pub(crate) vpk_summary: String,
+    pub(crate) busy: bool,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct DeleteConfirmModal {
+    pub(crate) targets: Vec<(String, String)>,
+    pub(crate) busy: bool,
 }
 
 #[derive(Clone)]
@@ -102,21 +152,25 @@ pub(crate) struct ActiveTransferBar {
     pub(crate) installing: bool,
 }
 
-/// Complete state for the Installed Mods screen, modals, and `DnD` file handling.
+/// Complete state for the Installed Mods screen, modals, multi-select, and `DnD` handling.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct InstalledState {
     pub(crate) loading: bool,
+    pub(crate) bulk_busy: bool,
     pub(crate) error: Option<String>,
     pub(crate) repair_stale: bool,
     pub(crate) health_by_id: BTreeMap<String, (RepairStatus, bool)>,
     pub(crate) rows: Vec<RowItem>,
-    pub(crate) pak_inputs: BTreeMap<String, TextEdit>,
+    pub(crate) filtered: Vec<usize>,
+    pub(crate) status_filter: StatusFilter,
+    pub(crate) search: TextEdit,
+    pub(crate) selected_ids: BTreeSet<String>,
     pub(crate) local_source_input: TextEdit,
     pub(crate) local_name_input: TextEdit,
     pub(crate) edit_name_input: TextEdit,
     pub(crate) edit_pak_input: TextEdit,
     pub(crate) edit_notes_input: TextEdit,
-    pub(crate) uninstall_confirm: Option<String>,
+    pub(crate) link_gb_input: TextEdit,
     pub(crate) banner: Option<(Tone, String)>,
     pub(crate) conflicts: Option<ConflictReport>,
     pub(crate) conflicts_modal_open: bool,
@@ -125,13 +179,18 @@ pub(crate) struct InstalledState {
     pub(crate) local_modal: Option<LocalInstallModal>,
     pub(crate) update_file_modal: Option<UpdateFileModal>,
     pub(crate) edit_modal: Option<ModEditModal>,
+    pub(crate) link_gb_modal: Option<LinkGameBananaModal>,
+    pub(crate) delete_confirm_modal: Option<DeleteConfirmModal>,
     pub(crate) restore_modal: Option<RestoreModal>,
+    pub(crate) reorder_modal: Option<ReorderModal>,
+    pub(crate) reorder_sortable: SortableState,
     pub(crate) batch_queue: VecDeque<String>,
     pub(crate) batch_running: bool,
     pub(crate) drag_hovering: bool,
     pub(crate) drop_queue: VecDeque<PathBuf>,
     pub(crate) show_nsfw: bool,
     pub(crate) list_version: u64,
+    pub(crate) addons_dir: PathBuf,
     id_to_index: HashMap<String, usize>,
     raw_mods: Vec<InstalledMod>,
 }
@@ -140,17 +199,21 @@ impl InstalledState {
     pub(crate) fn new(show_nsfw: bool) -> Self {
         Self {
             loading: false,
+            bulk_busy: false,
             error: None,
             repair_stale: false,
             health_by_id: BTreeMap::new(),
             rows: Vec::new(),
-            pak_inputs: BTreeMap::new(),
+            filtered: Vec::new(),
+            status_filter: StatusFilter::All,
+            search: TextEdit::new(""),
+            selected_ids: BTreeSet::new(),
             local_source_input: TextEdit::new(""),
             local_name_input: TextEdit::new(""),
             edit_name_input: TextEdit::new(""),
             edit_pak_input: TextEdit::new(""),
             edit_notes_input: TextEdit::new(""),
-            uninstall_confirm: None,
+            link_gb_input: TextEdit::new(""),
             banner: None,
             conflicts: None,
             conflicts_modal_open: false,
@@ -159,13 +222,18 @@ impl InstalledState {
             local_modal: None,
             update_file_modal: None,
             edit_modal: None,
+            link_gb_modal: None,
+            delete_confirm_modal: None,
             restore_modal: None,
+            reorder_modal: None,
+            reorder_sortable: SortableState::new(),
             batch_queue: VecDeque::new(),
             batch_running: false,
             drag_hovering: false,
             drop_queue: VecDeque::new(),
             show_nsfw,
             list_version: 0,
+            addons_dir: PathBuf::new(),
             id_to_index: HashMap::new(),
             raw_mods: Vec::new(),
         }
@@ -175,10 +243,23 @@ impl InstalledState {
         self.list_version = self.list_version.wrapping_add(1);
     }
 
-    pub(crate) fn view_version(&self) -> u64 {
+    pub(crate) fn virtual_version(&self, view_mode: BrowseViewMode, cols: usize) -> u64 {
+        let view_bit = match view_mode {
+            BrowseViewMode::Grid => 0_u64,
+            BrowseViewMode::List => 1_u64,
+        };
+        let filter_bits = match self.status_filter {
+            StatusFilter::All => 0_u64,
+            StatusFilter::Enabled => 1_u64,
+            StatusFilter::Disabled => 2_u64,
+        };
         self.list_version
-            ^ (self.rows.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-            ^ u64::from(self.show_nsfw)
+            ^ ((self.filtered.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            ^ ((cols as u64) << 32)
+            ^ (view_bit << 40)
+            ^ (u64::from(self.show_nsfw) << 41)
+            ^ (filter_bits << 42)
+            ^ ((self.selected_ids.len() as u64) << 44)
     }
 
     fn rebuild_index(&mut self) {
@@ -189,11 +270,52 @@ impl InstalledState {
         }
     }
 
-    pub(crate) fn set_rows(&mut self, rows: Vec<RowItem>, raw_mods: Vec<InstalledMod>) {
+    pub(crate) fn apply_filter(&mut self) {
+        let needle = self.search.text.trim().to_ascii_lowercase();
+        self.filtered.clear();
+        self.filtered.reserve(self.rows.len());
+        for (idx, item) in self.rows.iter().enumerate() {
+            let status_ok = match self.status_filter {
+                StatusFilter::All => true,
+                StatusFilter::Enabled => item.enabled,
+                StatusFilter::Disabled => !item.enabled,
+            };
+            if !status_ok {
+                continue;
+            }
+            if !needle.is_empty() && !row_matches_query(item, &needle) {
+                continue;
+            }
+            self.filtered.push(idx);
+        }
+        self.bump_list_version();
+    }
+
+    pub(crate) fn set_status_filter(&mut self, filter: StatusFilter) {
+        if self.status_filter != filter {
+            self.status_filter = filter;
+            self.apply_filter();
+        }
+    }
+
+    pub(crate) fn enabled_disabled_counts(&self) -> (usize, usize) {
+        let enabled = self.rows.iter().filter(|r| r.enabled).count();
+        (enabled, self.rows.len().saturating_sub(enabled))
+    }
+
+    pub(crate) fn set_rows(
+        &mut self,
+        rows: Vec<RowItem>,
+        raw_mods: Vec<InstalledMod>,
+        addons_dir: PathBuf,
+    ) {
+        self.addons_dir = addons_dir;
         self.raw_mods = raw_mods;
         self.rows = rows;
         self.rebuild_index();
-        self.bump_list_version();
+        self.selected_ids
+            .retain(|id| self.id_to_index.contains_key(id));
+        self.apply_filter();
     }
 
     pub(crate) fn set_health_map(&mut self, health: BTreeMap<String, (RepairStatus, bool)>) {
@@ -219,15 +341,86 @@ impl InstalledState {
         self.rows.iter().position(|r| r.id == id)
     }
 
-    pub(crate) fn row_key(&self, idx: usize) -> Cow<'_, str> {
-        self.rows
-            .get(idx)
+    pub(crate) fn filtered_row_key(&self, filtered_idx: usize) -> Cow<'_, str> {
+        self.filtered
+            .get(filtered_idx)
+            .and_then(|&idx| self.rows.get(idx))
             .map_or(Cow::Borrowed("missing"), |r| Cow::Borrowed(r.id.as_str()))
     }
 
-    pub(crate) fn set_uninstall_confirm(&mut self, id: Option<String>) {
-        self.uninstall_confirm = id;
+    pub(crate) fn grid_row_key(&self, row_idx: usize, cols: usize) -> Cow<'_, str> {
+        let start = row_idx.saturating_mul(cols);
+        self.filtered
+            .get(start)
+            .and_then(|&idx| self.rows.get(idx))
+            .map_or_else(
+                || Cow::Owned(format!("inst-grid-row-{row_idx}")),
+                |r| Cow::Owned(format!("inst-grid-{cols}-{}", r.id)),
+            )
+    }
+
+    pub(crate) fn toggle_select(&mut self, id: &str) {
+        if !self.selected_ids.remove(id) && self.id_to_index.contains_key(id) {
+            self.selected_ids.insert(id.to_owned());
+        }
         self.bump_list_version();
+    }
+
+    pub(crate) fn select_all_visible(&mut self) {
+        for &idx in &self.filtered {
+            if let Some(row) = self.rows.get(idx) {
+                self.selected_ids.insert(row.id.clone());
+            }
+        }
+        self.bump_list_version();
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        if !self.selected_ids.is_empty() {
+            self.selected_ids.clear();
+            self.bump_list_version();
+        }
+    }
+
+    pub(crate) fn selected_enable_disable_counts(&self) -> (usize, usize) {
+        let mut can_enable = 0_usize;
+        let mut can_disable = 0_usize;
+        for id in &self.selected_ids {
+            if let Some(idx) = self.index_of(id) {
+                if self.rows[idx].enabled {
+                    can_disable += 1;
+                } else {
+                    can_enable += 1;
+                }
+            }
+        }
+        (can_enable, can_disable)
+    }
+
+    pub(crate) fn open_delete_confirm_single(&mut self, mod_id: &str) {
+        let Some(idx) = self.index_of(mod_id) else {
+            return;
+        };
+        let row = &self.rows[idx];
+        self.delete_confirm_modal = Some(DeleteConfirmModal {
+            targets: vec![(row.id.clone(), row.name.clone())],
+            busy: false,
+        });
+    }
+
+    pub(crate) fn open_delete_confirm_selected(&mut self) {
+        let targets: Vec<(String, String)> = self
+            .rows
+            .iter()
+            .filter(|r| self.selected_ids.contains(&r.id))
+            .map(|r| (r.id.clone(), r.name.clone()))
+            .collect();
+        if !targets.is_empty() {
+            self.delete_confirm_modal = Some(DeleteConfirmModal {
+                targets,
+                busy: false,
+            });
+        }
     }
 
     pub(crate) fn open_local_modal(&mut self, source: &str, name: &str) {
@@ -249,9 +442,82 @@ impl InstalledState {
             .clone_into(&mut self.edit_notes_input.text);
         self.edit_modal = Some(ModEditModal {
             mod_id: item.id.clone(),
+            source_kind: item.source_kind,
             adopt: !item.managed,
+            position_locked: item.position_locked,
             error: None,
         });
+    }
+
+    pub(crate) fn open_link_gb_modal_by_id(&mut self, mod_id: &str) {
+        let Some(idx) = self.index_of(mod_id) else {
+            return;
+        };
+        let item = &self.rows[idx];
+        if !item.can_link_gamebanana() {
+            return;
+        }
+        self.edit_modal = None;
+        self.link_gb_input.text.clear();
+        let vpk_summary = item
+            .vpks
+            .iter()
+            .filter_map(|(p, _)| p.file_name().and_then(|n| n.to_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.link_gb_modal = Some(LinkGameBananaModal {
+            mod_id: item.id.clone(),
+            mod_name: item.name.clone(),
+            vpk_summary,
+            busy: false,
+            error: None,
+        });
+    }
+
+    pub(crate) fn open_reorder_modal(&mut self) {
+        self.reorder_sortable = SortableState::new();
+        self.reorder_modal = Some(ReorderModal::from_installed(
+            &self.addons_dir,
+            &self.rows,
+            &self.raw_mods,
+        ));
+    }
+
+    pub(crate) fn close_reorder_modal(&mut self) {
+        self.reorder_modal = None;
+        self.reorder_sortable = SortableState::new();
+    }
+
+    pub(crate) fn close_active_modal(&mut self) -> bool {
+        if self.reorder_modal.is_some() {
+            self.close_reorder_modal();
+            return true;
+        }
+        if self.link_gb_modal.is_some() {
+            self.link_gb_modal = None;
+            return true;
+        }
+        if self.delete_confirm_modal.is_some() {
+            self.delete_confirm_modal = None;
+            return true;
+        }
+        if self.edit_modal.is_some() {
+            self.edit_modal = None;
+            return true;
+        }
+        if self.local_modal.is_some() {
+            self.local_modal = None;
+            return true;
+        }
+        if self.restore_modal.is_some() {
+            self.restore_modal = None;
+            return true;
+        }
+        if self.conflicts_modal_open {
+            self.conflicts_modal_open = false;
+            return true;
+        }
+        false
     }
 
     pub(crate) fn set_conflicts(&mut self, mut report: ConflictReport) {
@@ -270,7 +536,10 @@ impl InstalledState {
         self.local_modal.is_some()
             || self.update_file_modal.is_some()
             || self.edit_modal.is_some()
+            || self.link_gb_modal.is_some()
+            || self.delete_confirm_modal.is_some()
             || self.restore_modal.is_some()
+            || self.reorder_modal.is_some()
             || self.conflicts_modal_open
     }
 
@@ -286,14 +555,24 @@ impl InstalledState {
         self.loading = false;
         self.error = None;
         self.repair_stale = false;
+        self.status_filter = StatusFilter::All;
+        self.search.text.clear();
+        self.selected_ids.clear();
         self.rows = vec![
             RowItem {
                 id: "complock-hud".into(),
                 name: "HUD++".into(),
+                author: Some("CompLock".into()),
+                hero: None,
+                category: Some("HUD".into()),
+                is_audio: false,
                 version: Some("6860".into()),
                 notes: Some("Cumulative damage variant".into()),
                 display_blurb: "Cumulative damage variant".into(),
                 thumb_url: None,
+                pak_label: Some("pak01".into()),
+                pak_numbers: vec![1],
+                position_locked: true,
                 nsfw: false,
                 enabled: true,
                 source_kind: SourceKind::CompLock,
@@ -310,10 +589,17 @@ impl InstalledState {
             RowItem {
                 id: "mod-0".into(),
                 name: "Haze Crimson Coat".into(),
+                author: Some("Artist".into()),
+                hero: Some("Haze".into()),
+                category: Some("Skins".into()),
+                is_audio: false,
                 version: Some("2026-11-28".into()),
                 notes: None,
-                display_blurb: "High-contrast crimson trenchcoat texture overhaul for Haze calibrated for clarity.".into(),
+                display_blurb: "High-contrast crimson trenchcoat texture overhaul for Haze.".into(),
                 thumb_url: None,
+                pak_label: Some("pak02".into()),
+                pak_numbers: vec![2],
+                position_locked: false,
                 nsfw: false,
                 enabled: true,
                 source_kind: SourceKind::GameBanana,
@@ -328,40 +614,62 @@ impl InstalledState {
                 builder_pak: None,
             },
             RowItem {
-                id: "local-custom".into(),
+                id: "file:pak03_dir.vpk".into(),
                 name: "Custom Menu Music".into(),
+                author: None,
+                hero: None,
+                category: Some("Music".into()),
+                is_audio: true,
                 version: None,
-                notes: Some("Installed from local archive".into()),
-                display_blurb: "Installed from local archive".into(),
+                notes: Some("Dropped manually into addons".into()),
+                display_blurb: "Dropped manually into addons".into(),
                 thumb_url: None,
+                pak_label: Some("pak03".into()),
+                pak_numbers: vec![3],
+                position_locked: false,
                 nsfw: false,
                 enabled: false,
                 source_kind: SourceKind::Manual,
                 source_label: "Manual".into(),
-                drift: Drift::Pristine,
+                drift: Drift::Untracked,
                 unverified: false,
                 can_restore: false,
-                managed: true,
+                managed: false,
                 vpks: Vec::new(),
                 has_update: false,
                 update_label: None,
                 builder_pak: None,
             },
         ];
-        self.pak_inputs.clear();
-        self.pak_inputs
-            .insert("complock-hud".into(), TextEdit::new("1"));
-        self.pak_inputs.insert("mod-0".into(), TextEdit::new("2"));
-        self.pak_inputs
-            .insert("local-custom".into(), TextEdit::new("3"));
         self.health_by_id.clear();
         self.health_by_id
             .insert("complock-hud".into(), (RepairStatus::Fixed, false));
         self.health_by_id
             .insert("mod-0".into(), (RepairStatus::Fixable, false));
         self.rebuild_index();
-        self.bump_list_version();
+        self.apply_filter();
     }
+}
+
+fn row_matches_query(item: &RowItem, needle: &str) -> bool {
+    item.name.to_ascii_lowercase().contains(needle)
+        || item.source_label.to_ascii_lowercase().contains(needle)
+        || item
+            .author
+            .as_deref()
+            .is_some_and(|a| a.to_ascii_lowercase().contains(needle))
+        || item
+            .hero
+            .as_deref()
+            .is_some_and(|h| h.to_ascii_lowercase().contains(needle))
+        || item
+            .notes
+            .as_deref()
+            .is_some_and(|n| n.to_ascii_lowercase().contains(needle))
+        || item
+            .pak_label
+            .as_deref()
+            .is_some_and(|p| p.to_ascii_lowercase().contains(needle))
 }
 
 type OpenLocalDetailFn<S> = fn(&mut S, String, Vec<(PathBuf, bool)>, Option<String>);
@@ -370,7 +678,8 @@ type OpenLocalDetailFn<S> = fn(&mut S, String, Vec<(PathBuf, bool)>, Option<Stri
 pub(crate) struct Hooks<S: 'static> {
     pub(crate) read: fn(&S) -> &InstalledState,
     pub(crate) write: fn(&mut S) -> &mut InstalledState,
-    pub(crate) read_thumbs: fn(&S) -> (&ThumbPool, &ThumbPixels),
+    pub(crate) read_browse: fn(&S) -> &BrowseState,
+    pub(crate) set_view_mode: fn(&mut S, BrowseViewMode),
     pub(crate) write_activity: fn(&mut S) -> &mut ActivityState,
     pub(crate) write_conflict: fn(&mut S) -> &mut ConflictState,
     pub(crate) handle_of: fn(&S) -> Option<AppHandle<S>>,
@@ -398,6 +707,15 @@ pub(crate) use view::{overlay_view, view};
 pub(crate) use worker::{
     enqueue_dropped_files, open_restore_modal_for_id, pump_batch_queue, reload,
 };
+
+fn format_pak_label(paks: &[u32]) -> Option<String> {
+    let first = *paks.first()?;
+    if paks.len() == 1 {
+        Some(format!("pak{first:02}"))
+    } else {
+        Some(format!("pak{first:02}+{}", paks.len() - 1))
+    }
+}
 
 fn format_display_blurb(
     m: &InstalledMod,
@@ -443,6 +761,28 @@ fn format_display_blurb(
         Some((cut, _)) => raw[..cut].to_owned(),
         None => raw,
     }
+}
+
+fn extract_row_facets(
+    sc: Option<&sidecar::Sidecar>,
+    cat_match: Option<&ModDto>,
+) -> (Option<String>, Option<String>, Option<String>, bool) {
+    let author = cat_match
+        .and_then(|c| c.author.clone())
+        .filter(|a| !a.trim().is_empty());
+    let hero = sc
+        .and_then(|s| s.hero.clone())
+        .or_else(|| cat_match.and_then(|c| c.hero.clone()))
+        .filter(|h| !h.trim().is_empty());
+    let category = sc
+        .and_then(|s| s.category.clone())
+        .or_else(|| cat_match.and_then(|c| c.category.clone()))
+        .filter(|c| !c.trim().is_empty());
+    let is_audio = cat_match.is_some_and(crate::browse::is_audio_mod)
+        || category.as_deref().is_some_and(|c| {
+            c.to_ascii_lowercase().contains("sound") || c.eq_ignore_ascii_case("music")
+        });
+    (author, hero, category, is_audio)
 }
 
 pub(super) fn build_row_item(
@@ -500,7 +840,6 @@ pub(super) fn build_row_item(
     );
     let (has_update, update_label) =
         compute_update_info(sc, cat_match, Some(&published), drift_state);
-    let can_restore = sc.is_some() && latest_backup(addons_dir, &id).is_some();
     let version = sc.and_then(|s| s.version_label.clone().or_else(|| s.version.clone()));
     let notes = sc.and_then(|s| s.notes.clone());
     let display_blurb = format_display_blurb(m, cat_match, notes.as_deref(), version.as_deref());
@@ -513,13 +852,28 @@ pub(super) fn build_row_item(
         })
         .or_else(|| complock_thumb_url(&id, complock_title.as_deref(), pack));
 
+    let mut pak_numbers: Vec<u32> = m.vpks.iter().filter_map(|v| v.pak).collect();
+    pak_numbers.sort_unstable();
+    let pak_label = format_pak_label(&pak_numbers);
+    let position_locked = sc
+        .and_then(|s| s.position_locked)
+        .unwrap_or(source_kind == SourceKind::CompLock);
+    let (author, hero, category, is_audio) = extract_row_facets(sc, cat_match);
+
     RowItem {
-        id,
+        id: id.clone(),
         name,
+        author,
+        hero,
+        category,
+        is_audio,
         version,
         notes,
         display_blurb,
         thumb_url,
+        pak_label,
+        pak_numbers,
+        position_locked,
         nsfw: sc
             .and_then(|s| s.nsfw)
             .or_else(|| cat_match.map(|c| c.is_nsfw))
@@ -529,7 +883,7 @@ pub(super) fn build_row_item(
         source_label,
         drift: drift_state,
         unverified: sc.is_some_and(|s| s.unverified == Some(true)),
-        can_restore,
+        can_restore: sc.is_some() && latest_backup(addons_dir, &id).is_some(),
         managed: sc.is_some(),
         vpks: m.vpks.iter().map(|v| (v.file.clone(), v.enabled)).collect(),
         has_update,

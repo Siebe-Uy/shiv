@@ -152,20 +152,6 @@ pub(crate) static ARROW_LEFT: Icon = Icon {
     body: r#"<path d="M12.75 8H3.5M7.25 4L3.25 8L7.25 12" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
-/// Up arrow for load order movement.
-pub(crate) static ARROW_UP: Icon = Icon {
-    name: "shiv-arrow-up",
-    view: 16.0,
-    body: r#"<path d="M8 12.75V3.5M4 7.25L8 3.25L12 7.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
-
-/// Down arrow for load order movement.
-pub(crate) static ARROW_DOWN: Icon = Icon {
-    name: "shiv-arrow-down",
-    view: 16.0,
-    body: r#"<path d="M8 3.25V12.5M4 8.75L8 12.75L12 8.75" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
-
 /// External link launch icon.
 pub(crate) static EXTERNAL: Icon = Icon {
     name: "shiv-external",
@@ -367,4 +353,39 @@ pub(crate) static MAP: Icon = Icon {
     name: "shiv-map",
     view: 16.0,
     body: r#"<path d="M2.25 3.75L6 2.5L10 3.75L13.75 2.5V12.25L10 13.5L6 12.25L2.25 13.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M6 2.5V12.25M10 3.75V13.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#,
+};
+
+/// Closed padlock icon for locked load-order positions.
+pub(crate) static LOCK: Icon = Icon {
+    name: "shiv-lock",
+    view: 16.0,
+    body: r#"<rect x="3.25" y="7.25" width="9.5" height="6.5" rx="1.4" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M5.5 7.25V5.25A2.5 2.5 0 0 1 10.5 5.25V7.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
+};
+
+/// Open padlock icon for unlocked load-order positions.
+pub(crate) static UNLOCK: Icon = Icon {
+    name: "shiv-unlock",
+    view: 16.0,
+    body: r#"<rect x="3.25" y="7.25" width="9.5" height="6.5" rx="1.4" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M5.5 7.25V5.25A2.5 2.5 0 0 1 10.2 4.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
+};
+
+/// Six-dot vertical drag grip icon for sortable rows.
+pub(crate) static GRIP: Icon = Icon {
+    name: "shiv-grip",
+    view: 16.0,
+    body: r#"<circle cx="5.75" cy="4.25" r="1.05" fill="currentColor"/><circle cx="10.25" cy="4.25" r="1.05" fill="currentColor"/><circle cx="5.75" cy="8" r="1.05" fill="currentColor"/><circle cx="10.25" cy="8" r="1.05" fill="currentColor"/><circle cx="5.75" cy="11.75" r="1.05" fill="currentColor"/><circle cx="10.25" cy="11.75" r="1.05" fill="currentColor"/>"#,
+};
+
+/// Chain link icon for linking local/unmanaged mods to `GameBanana`.
+pub(crate) static LINK: Icon = Icon {
+    name: "shiv-link",
+    view: 16.0,
+    body: r#"<path d="M6.75 9.25L9.25 6.75M5.5 10.5L4.25 11.75A2.25 2.25 0 0 1 1.07 8.57L3.25 6.39A2.25 2.25 0 0 1 6.43 6.39M10.5 5.5L11.75 4.25A2.25 2.25 0 0 1 14.93 7.43L12.75 9.61A2.25 2.25 0 0 1 9.57 9.61" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>"#,
+};
+
+/// Vertical reorder arrows icon.
+pub(crate) static REORDER: Icon = Icon {
+    name: "shiv-reorder",
+    view: 16.0,
+    body: r#"<path d="M5.25 3.25V12.75M2.75 5.75L5.25 3.25L7.75 5.75M10.75 12.75V3.25M8.25 10.25L10.75 12.75L13.25 10.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };

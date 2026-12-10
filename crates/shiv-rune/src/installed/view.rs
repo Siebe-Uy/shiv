@@ -1,33 +1,33 @@
-//! Installed Mods list rows, drag-and-drop overlay, and edit/update/restore modal views.
+//! Installed Mods header, filter toolbar, bulk-action bar, virtualized Grid/List body,
+//! and overlay dialogs (Reorder, Link to GameBanana, Delete confirm, Edit, Restore, Conflicts).
 
 use std::sync::atomic::Ordering;
 
 use rune::tok::{radius, type_};
-use rune::{Cursor, El, GrowthSpec, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar, Switch};
-use shiv_app::builder_bridge::BuilderKind;
-use shiv_app::runtime::release_freed_memory;
-use shiv_core::complock::BuilderPak;
-use shiv_core::drift::Drift;
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, spacer, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
+    SegmentedControl, State as KitState, Switch,
+};
 use shiv_core::sidecar::Move;
-use shiv_repair::RepairStatus;
 
+use super::cards::{CardTheme, build_grid_row, build_list_row};
+use super::reorder::reorder_dialog;
 use super::worker::{
-    browse_local_file, confirm_uninstall, move_order, open_restore_modal, process_next_drop,
-    reload, run_edit_save, run_replace_local, run_restore, run_update_all, submit_local_install,
-    submit_pak_slot, toggle_mod,
+    browse_local_file, move_order, process_next_drop, reload, run_bulk_set_enabled,
+    run_delete_confirmed, run_edit_save, run_replace_local, run_restore, run_update_all,
+    submit_link_gamebanana, submit_local_install, toggle_mod,
 };
 use super::{
-    Hooks, InstalledState, LocalInstallModal, ModEditModal, RestoreModal, RowItem, SourceKind,
-    UpdateFileModal,
+    DeleteConfirmModal, Hooks, InstalledState, LinkGameBananaModal, LocalInstallModal,
+    ModEditModal, RestoreModal, StatusFilter, UpdateFileModal,
 };
+use crate::browse::BrowseViewMode;
 use crate::i18n;
 use crate::icons;
+use crate::mod_cards::{GRID_ROW_PITCH, LIST_ROW_PITCH, grid_columns, view_mode_toggle};
 use crate::theme::Palette;
-use crate::thumbs_pool::{ThumbPixels, ThumbPool};
 use crate::ui_kit::{self, KICKER, MICRO_MONO, Tone};
-
-const INSTALLED_ROW_PITCH: f32 = 90.0;
 
 fn installed_header_actions<S: 'static>(
     state: &InstalledState,
@@ -37,17 +37,30 @@ fn installed_header_actions<S: 'static>(
 ) -> El {
     let write = hooks.write;
     let updatable = state.updatable_ids().len();
+    let has_movable = state.rows.iter().any(|r| !r.pak_numbers.is_empty());
     let mut actions = row().gap(8.0).center_y();
+
     if updatable > 0 {
         let mut all_btn = Button::new(i18n::installed_update_all(updatable))
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| run_update_all(s, hooks));
         if game_running || state.batch_running {
-            all_btn = all_btn.state(rune_kit::State::Disabled);
+            all_btn = all_btn.state(KitState::Disabled);
         }
         actions = actions.child(el().key("inst-update-all").child(all_btn.build(kit)));
     }
+
+    let mut reorder_btn = Button::new(i18n::installed_reorder_button())
+        .icon(&icons::REORDER)
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| write(s).open_reorder_modal());
+    if !has_movable || state.loading || state.bulk_busy {
+        reorder_btn = reorder_btn.state(KitState::Disabled);
+    }
+    actions = actions.child(el().key("inst-reorder-btn").child(reorder_btn.build(kit)));
+
     actions
         .child({
             let count = state.conflicts.as_ref().map_or(0, |r| r.pairs.len());
@@ -72,19 +85,19 @@ fn installed_header_actions<S: 'static>(
                     }
                 });
             if state.loading {
-                btn = btn.state(rune_kit::State::Disabled);
+                btn = btn.state(KitState::Disabled);
             }
             el().key("inst-conflicts-btn").child(btn.build(kit))
         })
         .child(
-            el().key("inst-check-updates").child(
-                Button::new(i18n::installed_check_updates())
-                    .icon(&icons::REFRESH)
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut S| reload(s, true, hooks))
-                    .build(kit),
-            ),
+            IconButton::new(&icons::REFRESH)
+                .variant(IconButtonVariant::Neutral)
+                .control_size(ControlSize::Regular)
+                .label(i18n::installed_check_updates())
+                .help(i18n::installed_check_updates())
+                .on_press(move |s: &mut S| reload(s, true, hooks))
+                .build(kit)
+                .key("inst-check-updates"),
         )
         .child({
             let mut add_btn = Button::new(i18n::installed_install_mod())
@@ -92,15 +105,197 @@ fn installed_header_actions<S: 'static>(
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| write(s).open_local_modal("", ""));
             if game_running {
-                add_btn = add_btn.state(rune_kit::State::Disabled);
+                add_btn = add_btn.state(KitState::Disabled);
             }
             el().key("inst-add-mod").child(add_btn.build(kit))
         })
 }
 
-pub(crate) fn view<S: 'static>(
+fn installed_toolbar<S: 'static>(
+    state: &InstalledState,
+    view_mode: BrowseViewMode,
+    stage_width: f32,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let search_bar = ui_kit::InputSpec::new(
+        "inst-search",
+        &state.search,
+        i18n::installed_search_placeholder(),
+        move |s: &mut S| &mut write(s).search,
+    )
+    .leading(&icons::SEARCH)
+    .clear_button(true)
+    .on_change(move |s: &mut S, tx| {
+        write(s).apply_filter();
+        tx.scroll_to_y("installed-scroll", 0.0);
+    })
+    .on_clear(move |s: &mut S, tx| {
+        let st = write(s);
+        st.search.text.clear();
+        st.apply_filter();
+        tx.scroll_to_y("installed-scroll", 0.0);
+    })
+    .build(p, kit);
+
+    let (enabled_cnt, disabled_cnt) = state.enabled_disabled_counts();
+    let all_lbl = i18n::installed_filter_all(state.rows.len());
+    let enabled_lbl = i18n::installed_filter_enabled(enabled_cnt);
+    let disabled_lbl = i18n::installed_filter_disabled(disabled_cnt);
+    let filter_labels = [
+        all_lbl.as_str(),
+        enabled_lbl.as_str(),
+        disabled_lbl.as_str(),
+    ];
+    let filter_idx = match state.status_filter {
+        StatusFilter::All => 0,
+        StatusFilter::Enabled => 1,
+        StatusFilter::Disabled => 2,
+    };
+    let status_seg = el().key("inst-status-filter").child(
+        SegmentedControl::new(&filter_labels, Some(filter_idx))
+            .fit()
+            .on_pick(move |s: &mut S, idx, tx: &mut Tx| {
+                let next = match idx {
+                    1 => StatusFilter::Enabled,
+                    2 => StatusFilter::Disabled,
+                    _ => StatusFilter::All,
+                };
+                write(s).set_status_filter(next);
+                tx.scroll_to_y("installed-scroll", 0.0);
+            })
+            .build(kit),
+    );
+
+    let select_all_btn = (!state.filtered.is_empty()).then(|| {
+        el().key("inst-select-all").child(
+            Button::new(i18n::installed_bulk_select_all())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| write(s).select_all_visible())
+                .build(kit),
+        )
+    });
+
+    let view_toggle = view_mode_toggle(view_mode, "installed-scroll", p, kit, hooks.set_view_mode);
+
+    if stage_width >= 960.0 {
+        let mut r = row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(el().grow(1.0).min_w(180.0).max_w(320.0).child(search_bar))
+            .child(status_seg)
+            .child(spacer());
+        if let Some(btn) = select_all_btn {
+            r = r.child(btn);
+        }
+        r.child(view_toggle)
+    } else {
+        let mut second = row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(status_seg)
+            .child(spacer());
+        if let Some(btn) = select_all_btn {
+            second = second.child(btn);
+        }
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(el().grow(1.0).min_w(0.0).child(search_bar))
+                    .child(view_toggle),
+            )
+            .child(second)
+    }
+}
+
+fn bulk_action_bar<S: 'static>(
     state: &InstalledState,
     game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let count = state.selected_ids.len();
+    let (can_enable, can_disable) = state.selected_enable_disable_counts();
+    let disabled = game_running || state.bulk_busy;
+
+    let mut en_btn = Button::new(i18n::installed_bulk_enable())
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut S| run_bulk_set_enabled(s, true, hooks));
+    if disabled || can_enable == 0 {
+        en_btn = en_btn.state(KitState::Disabled);
+    }
+
+    let mut dis_btn = Button::new(i18n::installed_bulk_disable())
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut S| run_bulk_set_enabled(s, false, hooks));
+    if disabled || can_disable == 0 {
+        dis_btn = dis_btn.state(KitState::Disabled);
+    }
+
+    let mut del_btn = Button::new(i18n::installed_bulk_delete())
+        .icon(&icons::TRASH)
+        .variant(ButtonVariant::Danger)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut S| write(s).open_delete_confirm_selected());
+    if disabled {
+        del_btn = del_btn.state(KitState::Disabled);
+    }
+
+    row()
+        .key("inst-bulk-bar")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(radius::MD)
+        .fill(p.accent_soft)
+        .border(1.0, p.accent.alpha(0.5))
+        .child(ui_kit::pill(
+            &i18n::installed_bulk_selected(count),
+            p.accent,
+            p.accent,
+            p.accent_fg,
+        ))
+        .child(
+            Button::new(i18n::installed_bulk_select_all())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut S| write(s).select_all_visible())
+                .build(kit),
+        )
+        .child(
+            Button::new(i18n::installed_bulk_clear())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut S| write(s).clear_selection())
+                .build(kit),
+        )
+        .child(spacer())
+        .child(en_btn.build(kit))
+        .child(dis_btn.build(kit))
+        .child(del_btn.build(kit))
+}
+
+pub(crate) fn view<S: 'static>(
+    state: &InstalledState,
+    view_mode: BrowseViewMode,
+    game_running: bool,
+    stage_width: f32,
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
@@ -115,13 +310,25 @@ pub(crate) fn view<S: 'static>(
         .w_full()
         .h_full()
         .padding(22.0)
-        .gap(14.0)
+        .gap(12.0)
         .child(ui_kit::page_header(
             i18n::installed_title(),
             Some(&sub),
             p,
             actions,
+        ))
+        .child(installed_toolbar(
+            state,
+            view_mode,
+            stage_width,
+            p,
+            kit,
+            hooks,
         ));
+
+    if !state.selected_ids.is_empty() {
+        page = page.child(bulk_action_bar(state, game_running, p, kit, hooks));
+    }
 
     if game_running {
         page = page.child(ui_kit::banner::<S>(
@@ -177,13 +384,22 @@ pub(crate) fn view<S: 'static>(
             kit,
         ));
     }
-    let _ = release_freed_memory;
-    page.child(installed_list_view(state, game_running, p, kit, hooks))
+    page.child(installed_list_view(
+        state,
+        view_mode,
+        game_running,
+        stage_width,
+        p,
+        kit,
+        hooks,
+    ))
 }
 
 fn installed_list_view<S: 'static>(
     state: &InstalledState,
+    view_mode: BrowseViewMode,
     game_running: bool,
+    stage_width: f32,
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
@@ -202,10 +418,72 @@ fn installed_list_view<S: 'static>(
                 .color(p.text_muted),
         );
     }
+    if state.filtered.is_empty() {
+        return el().w_full().grow(1.0).center().child(
+            text(i18n::installed_empty_filtered())
+                .font(type_::BODY)
+                .color(p.text_muted),
+        );
+    }
+
     let read = hooks.read;
-    let read_thumbs = hooks.read_thumbs;
+    let read_browse = hooks.read_browse;
     let pal = *p;
     let kit_cl = kit.clone();
+    let cols = grid_columns(stage_width);
+
+    let (pitch, list_el) = match view_mode {
+        BrowseViewMode::Grid => {
+            let count = state.filtered.len().div_ceil(cols);
+            let grid = col()
+                .key("installed-rows")
+                .w_full()
+                .pr(14.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows_version(state.virtual_version(view_mode, cols))
+                .virtual_rows(
+                    count,
+                    GRID_ROW_PITCH,
+                    move |s: &S, i| read(s).grid_row_key(i, cols),
+                    move |s: &S, i| {
+                        let theme = CardTheme {
+                            p: &pal,
+                            kit: &kit_cl,
+                            game_running,
+                        };
+                        build_grid_row(read(s), read_browse(s), i, cols, &theme, hooks)
+                    },
+                );
+            (GRID_ROW_PITCH, grid)
+        }
+        BrowseViewMode::List => {
+            let count = state.filtered.len();
+            let list = col()
+                .key("installed-rows")
+                .w_full()
+                .pr(14.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows_version(state.virtual_version(view_mode, cols))
+                .virtual_rows(
+                    count,
+                    LIST_ROW_PITCH,
+                    move |s: &S, i| read(s).filtered_row_key(i),
+                    move |s: &S, i| {
+                        build_list_row(
+                            read(s),
+                            read_browse(s),
+                            i,
+                            &pal,
+                            &kit_cl,
+                            game_running,
+                            hooks,
+                        )
+                    },
+                );
+            (LIST_ROW_PITCH, list)
+        }
+    };
+
     col()
         .key("installed-scroll")
         .w_full()
@@ -215,468 +493,8 @@ fn installed_list_view<S: 'static>(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(
-            col()
-                .w_full()
-                .pr(14.0)
-                .growth(GrowthSpec::default())
-                .virtual_rows_version(state.view_version())
-                .virtual_rows(
-                    state.rows.len(),
-                    INSTALLED_ROW_PITCH,
-                    move |s: &S, i| read(s).row_key(i),
-                    move |s: &S, i| {
-                        let st = read(s);
-                        let Some(item) = st.rows.get(i) else {
-                            return el().h(INSTALLED_ROW_PITCH);
-                        };
-                        let (thumbs, thumb_pixels) = read_thumbs(s);
-                        el().w_full().pb(10.0).child(mod_card(
-                            st,
-                            thumbs,
-                            thumb_pixels,
-                            item,
-                            i,
-                            game_running,
-                            &pal,
-                            &kit_cl,
-                            hooks,
-                        ))
-                    },
-                ),
-        )
-        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit).row_pitch(INSTALLED_ROW_PITCH))
-}
-
-fn build_title_row<S: 'static>(
-    item: &RowItem,
-    health: Option<(RepairStatus, bool)>,
-    conflict_count: usize,
-    p: &Palette,
-    hooks: Hooks<S>,
-) -> El {
-    let source_pill = match item.source_kind {
-        SourceKind::CompLock => ui_kit::pill(
-            &item.source_label,
-            p.accent_soft,
-            p.accent.alpha(0.45),
-            p.accent,
-        ),
-        SourceKind::GameBanana => ui_kit::pill(&item.source_label, p.pill, p.border, p.text_muted),
-        SourceKind::Registry => ui_kit::pill(&item.source_label, p.ok_soft, p.ok.alpha(0.45), p.ok),
-        SourceKind::Manual => ui_kit::pill(&item.source_label, p.pill, p.border, p.text_subtle),
-    };
-
-    let mut title_row = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(item.name.clone())
-                .font(ui_kit::CARD_TITLE)
-                .color(if item.enabled { p.text } else { p.text_muted })
-                .shrink()
-                .truncate(),
-        )
-        .child(source_pill);
-    if item.nsfw {
-        title_row = title_row.child(ui_kit::pill(
-            i18n::nsfw_label(),
-            p.danger_soft,
-            p.danger.alpha(0.5),
-            p.danger,
-        ));
-    }
-    if item.unverified {
-        title_row = title_row.child(ui_kit::pill(
-            i18n::installed_badge_unverified(),
-            p.warn_soft,
-            p.warn.alpha(0.45),
-            p.warn,
-        ));
-    }
-    title_row = match item.drift {
-        Drift::Modified => title_row.child(ui_kit::pill(
-            i18n::installed_badge_modified(),
-            p.warn_soft,
-            p.warn.alpha(0.45),
-            p.warn,
-        )),
-        Drift::UpdateAvailable => title_row.child(ui_kit::pill(
-            i18n::installed_badge_update_available(),
-            p.ok_soft,
-            p.ok.alpha(0.45),
-            p.ok,
-        )),
-        Drift::Retired => title_row.child(ui_kit::pill(
-            i18n::installed_badge_retired(),
-            p.danger_soft,
-            p.danger.alpha(0.45),
-            p.danger,
-        )),
-        Drift::Pristine | Drift::Untracked => title_row,
-    };
-    append_health_and_conflict_pills(title_row, health, conflict_count, p, hooks)
-}
-
-fn append_health_and_conflict_pills<S: 'static>(
-    mut title_row: El,
-    health: Option<(RepairStatus, bool)>,
-    conflict_count: usize,
-    p: &Palette,
-    hooks: Hooks<S>,
-) -> El {
-    let write = hooks.write;
-    let open_repair = hooks.open_repair;
-    if let Some((status, crash_risk)) = health {
-        let (fill, border, fg) = if crash_risk || status == RepairStatus::NeedsUpdate {
-            (p.danger_soft, p.danger.alpha(0.5), p.danger)
-        } else if status == RepairStatus::Fixed {
-            (p.ok_soft, p.ok.alpha(0.45), p.ok)
-        } else if matches!(
-            status,
-            RepairStatus::Fixable | RepairStatus::PartlyFixable | RepairStatus::OriginalFiles
-        ) {
-            (p.accent_soft, p.accent.alpha(0.45), p.accent)
-        } else {
-            (p.pill, p.border, p.text_subtle)
-        };
-        title_row = title_row.child(
-            el().cursor(Cursor::Pointer)
-                .child(ui_kit::pill(
-                    i18n::repair_status_label(status),
-                    fill,
-                    border,
-                    fg,
-                ))
-                .on_press(move |s: &mut S| open_repair(s)),
-        );
-    }
-    if conflict_count > 0 {
-        let badge = i18n::installed_conflicts_row_badge(conflict_count);
-        title_row = title_row.child(
-            el().cursor(Cursor::Pointer)
-                .child(ui_kit::pill(
-                    &badge,
-                    p.warn_soft,
-                    p.warn.alpha(0.45),
-                    p.warn,
-                ))
-                .on_press(move |s: &mut S| {
-                    write(s).conflicts_modal_open = true;
-                }),
-        );
-    }
-    title_row
-}
-
-#[allow(clippy::too_many_arguments)]
-fn mod_card<S: 'static>(
-    state: &InstalledState,
-    thumbs: &ThumbPool,
-    thumb_pixels: &ThumbPixels,
-    item: &RowItem,
-    idx: usize,
-    game_running: bool,
-    p: &Palette,
-    kit: &Kit,
-    hooks: Hooks<S>,
-) -> El {
-    let id = item.id.clone();
-    let thumb = build_thumb_slot(thumbs, thumb_pixels, state.show_nsfw, item, p);
-    let slot_controls = build_slot_controls(state, item, idx, game_running, p, kit, hooks);
-    let title_row = build_title_row(
-        item,
-        state.health_by_id.get(&item.id).copied(),
-        state.conflict_counts.get(&item.id).copied().unwrap_or(0),
-        p,
-        hooks,
-    );
-
-    let open_id = item.id.clone();
-    let open_name = item.name.clone();
-    let open_vpks = item.vpks.clone();
-    let open_ver = item.version.clone();
-    let open_kind = item.source_kind;
-    let open_browse = hooks.open_browse_mod;
-    let open_local = hooks.open_local_detail;
-
-    let info_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .shrink()
-        .gap(5.0)
-        .cursor(Cursor::Pointer)
-        .child(title_row)
-        .child(
-            text(item.display_blurb.clone())
-                .font(type_::LABEL)
-                .color(p.text_muted)
-                .w_full()
-                .truncate(),
-        )
-        .on_press(move |s: &mut S| {
-            if matches!(open_kind, SourceKind::GameBanana | SourceKind::Registry) {
-                open_browse(s, &open_id);
-            } else {
-                open_local(s, open_name.clone(), open_vpks.clone(), open_ver.clone());
-            }
-        });
-
-    let actions = build_card_actions(state, item, game_running, p, kit, hooks);
-
-    let toggle_id = id.clone();
-    let mut toggle = Switch::new(item.enabled)
-        .label(i18n::enable_named(&item.name))
-        .hide_label()
-        .on_toggle(move |s: &mut S| toggle_mod(s, toggle_id.clone(), hooks));
-    if game_running {
-        toggle = toggle.state(rune_kit::State::Disabled);
-    }
-
-    row()
-        .key(format!("inst-row-{id}"))
-        .w_full()
-        .h(INSTALLED_ROW_PITCH - 10.0)
-        .padding(12.0)
-        .gap(12.0)
-        .center_y()
-        .radius(radius::MD)
-        .fill(p.surface)
-        .border(1.0, p.border)
-        .hover_fill(p.surface_raised)
-        .child(slot_controls)
-        .child(el().key(format!("inst-sw-{id}")).child(toggle.build(kit)))
-        .child(thumb)
-        .child(info_col)
-        .child(actions)
-}
-
-fn build_thumb_slot(
-    thumbs: &ThumbPool,
-    thumb_pixels: &ThumbPixels,
-    show_nsfw: bool,
-    item: &RowItem,
-    p: &Palette,
-) -> El {
-    let obscure = item.nsfw && !show_nsfw;
-    let mut box_el = el()
-        .size(96.0, 54.0)
-        .clip_rounded(radius::SM)
-        .fill(p.sunken)
-        .border(1.0, p.border)
-        .center();
-    if let Some(url) = item.thumb_url.as_deref().filter(|u| !u.is_empty()) {
-        if let Some(px) = thumb_pixels.get_display(url, obscure) {
-            box_el = box_el.pixels_fit(px, SurfaceFit::Fill);
-        } else {
-            thumbs.request_with_blur(url, obscure);
-            box_el = box_el.child(icon(&icons::CUBE, 18.0).color(p.text_subtle));
-        }
-    } else {
-        box_el = box_el.child(icon(&icons::CUBE, 18.0).color(p.text_subtle));
-    }
-    box_el
-}
-
-fn build_slot_controls<S: 'static>(
-    state: &InstalledState,
-    item: &RowItem,
-    idx: usize,
-    game_running: bool,
-    p: &Palette,
-    kit: &Kit,
-    hooks: Hooks<S>,
-) -> El {
-    let write = hooks.write;
-    let id_sub = item.id.clone();
-    let id_ed = item.id.clone();
-    let id_up = item.id.clone();
-    let id_dn = item.id.clone();
-    let fallback;
-    let edit_ref = if let Some(edit) = state.pak_inputs.get(&item.id) {
-        edit
-    } else {
-        fallback = TextEdit::new(format!("{}", idx + 1));
-        &fallback
-    };
-
-    let slot_input = el().w(44.0).child(
-        ui_kit::InputSpec::new("slot-in", edit_ref, "#", move |s: &mut S| {
-            write(s)
-                .pak_inputs
-                .entry(id_ed.clone())
-                .or_insert_with(|| TextEdit::new(""))
-        })
-        .height(28.0)
-        .read_only(game_running)
-        .on_submit(move |s: &mut S, _| submit_pak_slot(s, &id_sub, hooks))
-        .build(p, kit),
-    );
-
-    row().gap(4.0).center_y().child(slot_input).child(
-        col()
-            .gap(2.0)
-            .child(
-                el().size(20.0, 14.0)
-                    .center()
-                    .cursor(Cursor::Pointer)
-                    .radius(3.0)
-                    .hover_fill(p.pill_hover)
-                    .child(icon(&icons::ARROW_UP, 10.0).color(p.text_muted))
-                    .on_press(move |s: &mut S| {
-                        if !game_running {
-                            move_order(s, &id_up, Move::Up, hooks);
-                        }
-                    }),
-            )
-            .child(
-                el().size(20.0, 14.0)
-                    .center()
-                    .cursor(Cursor::Pointer)
-                    .radius(3.0)
-                    .hover_fill(p.pill_hover)
-                    .child(icon(&icons::ARROW_DOWN, 10.0).color(p.text_muted))
-                    .on_press(move |s: &mut S| {
-                        if !game_running {
-                            move_order(s, &id_dn, Move::Down, hooks);
-                        }
-                    }),
-            ),
-    )
-}
-
-fn build_card_actions<S: 'static>(
-    state: &InstalledState,
-    item: &RowItem,
-    game_running: bool,
-    p: &Palette,
-    kit: &Kit,
-    hooks: Hooks<S>,
-) -> El {
-    let write = hooks.write;
-    let id = item.id.clone();
-
-    if let Some(tr) = state.transfers.get(&id) {
-        return transfer_progress_box(tr, p, kit);
-    }
-
-    if state.uninstall_confirm.as_deref() == Some(id.as_str()) {
-        return uninstall_confirm_row(&id, p, kit, hooks);
-    }
-
-    let mut r = row().gap(6.0).center_y();
-    if item.has_update {
-        let upd_id = id.clone();
-        let upd_cb = hooks.update_browse_mod;
-        let mut ubtn = Button::new(item.update_label.as_deref().map_or_else(
-            || i18n::update_label().to_owned(),
-            i18n::installed_update_to,
-        ))
-        .variant(ButtonVariant::Submit)
-        .control_size(ControlSize::Regular)
-        .on_press(move |s: &mut S| upd_cb(s, upd_id.clone()));
-        if game_running {
-            ubtn = ubtn.state(rune_kit::State::Disabled);
-        }
-        r = r.child(ubtn.build(kit));
-    }
-    if let Some(bp) = item.builder_pak {
-        r = r.child(customize_builder_button(bp, kit, hooks));
-    }
-    if item.can_restore {
-        let res_id = id.clone();
-        r = r.child(
-            Button::new(i18n::installed_restore_previous())
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| open_restore_modal(s, res_id.clone(), hooks))
-                .build(kit),
-        );
-    }
-    let ed_id = id.clone();
-    r = r
-        .child(
-            Button::new(if item.managed {
-                i18n::installed_edit()
-            } else {
-                i18n::installed_adopt()
-            })
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| write(s).open_edit_modal_by_id(&ed_id))
-            .build(kit),
-        )
-        .child({
-            let un_id = id.clone();
-            let mut dbtn = Button::new("")
-                .icon(&icons::TRASH)
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| write(s).set_uninstall_confirm(Some(un_id.clone())));
-            if game_running {
-                dbtn = dbtn.state(rune_kit::State::Disabled);
-            }
-            let uninstall_lbl = i18n::installed_uninstall_mod();
-            dbtn.build(kit).label(uninstall_lbl).help(uninstall_lbl)
-        });
-    r
-}
-
-fn transfer_progress_box(tr: &super::ActiveTransferBar, p: &Palette, kit: &Kit) -> El {
-    col()
-        .w(160.0)
-        .gap(4.0)
-        .child(
-            text(if tr.installing {
-                i18n::installing_ellipsis().to_owned()
-            } else {
-                i18n::installed_downloading_pct(tr.pct)
-            })
-            .font(MICRO_MONO)
-            .color(p.accent),
-        )
-        .child(Progress::new((!tr.installing).then_some(f32::from(tr.pct) / 100.0)).build(kit))
-}
-
-fn uninstall_confirm_row<S: 'static>(mod_id: &str, p: &Palette, kit: &Kit, hooks: Hooks<S>) -> El {
-    let keep_cb = hooks.write;
-    let del_id = mod_id.to_owned();
-    row()
-        .gap(6.0)
-        .center_y()
-        .child(
-            text(i18n::installed_delete_files_confirm())
-                .font(type_::LABEL)
-                .color(p.danger),
-        )
-        .child(
-            Button::new(i18n::keep_label())
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| keep_cb(s).set_uninstall_confirm(None))
-                .build(kit),
-        )
-        .child(
-            Button::new(i18n::delete_label())
-                .variant(ButtonVariant::Danger)
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| confirm_uninstall(s, del_id.clone(), hooks))
-                .build(kit),
-        )
-}
-
-fn customize_builder_button<S: 'static>(bp: BuilderPak, kit: &Kit, hooks: Hooks<S>) -> El {
-    let kind = match bp {
-        BuilderPak::HpBars { .. } => BuilderKind::HpBars,
-        BuilderPak::Hitsound => BuilderKind::Hitsound,
-    };
-    let open_builder = hooks.open_builder;
-    Button::new(i18n::installed_customize_builder())
-        .variant(ButtonVariant::Outline)
-        .control_size(ControlSize::Regular)
-        .on_press(move |s: &mut S| open_builder(s, kind))
-        .build(kit)
+        .child(list_el)
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, kit).row_pitch(pitch))
 }
 
 /// Renders active Installed modals or drag-and-drop overlay over the entire window.
@@ -689,6 +507,15 @@ pub(crate) fn overlay_view<S: 'static>(
 ) -> Option<El> {
     if state.drag_hovering {
         return Some(drop_overlay(p));
+    }
+    if let Some(m) = &state.reorder_modal {
+        return Some(reorder_dialog(state, m, game_running, p, kit, hooks));
+    }
+    if let Some(m) = &state.link_gb_modal {
+        return Some(link_gb_dialog(state, m, p, kit, hooks));
+    }
+    if let Some(m) = &state.delete_confirm_modal {
+        return Some(delete_confirm_dialog(m, game_running, p, kit, hooks));
     }
     if let Some(m) = &state.local_modal {
         return Some(local_install_dialog(state, m, p, kit, hooks));
@@ -730,6 +557,185 @@ fn drop_overlay(p: &Palette) -> El {
                         .color(p.text),
                 ),
         )
+}
+
+fn link_gb_dialog<S: 'static>(
+    state: &InstalledState,
+    modal: &LinkGameBananaModal,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let mut card = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(i18n::installed_link_gb_title())
+                .font(KICKER)
+                .color(p.text_subtle),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(3.0)
+                .child(
+                    text(modal.mod_name.clone())
+                        .font(ui_kit::CARD_TITLE)
+                        .color(p.text),
+                )
+                .child(
+                    text(modal.vpk_summary.clone())
+                        .font(MICRO_MONO)
+                        .color(p.text_subtle)
+                        .w_full()
+                        .truncate(),
+                ),
+        )
+        .child(
+            text(i18n::installed_link_gb_hint())
+                .font(type_::LABEL)
+                .color(p.text_muted)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            ui_kit::InputSpec::new(
+                "link-gb-url",
+                &state.link_gb_input,
+                i18n::installed_link_gb_placeholder(),
+                move |s: &mut S| &mut write(s).link_gb_input,
+            )
+            .leading(&icons::LINK)
+            .clear_button(true)
+            .on_clear(move |s: &mut S, _| write(s).link_gb_input.text.clear())
+            .on_submit(move |s: &mut S, _| submit_link_gamebanana(s, hooks))
+            .build(p, kit),
+        );
+
+    if let Some(err) = &modal.error {
+        card = card.child(
+            text(err.clone())
+                .font(type_::LABEL)
+                .color(p.danger)
+                .w_full()
+                .wrap(),
+        );
+    }
+
+    let mut submit_btn = Button::new(if modal.busy {
+        i18n::installed_link_gb_linking()
+    } else {
+        i18n::installed_link_gb_submit()
+    })
+    .variant(ButtonVariant::Submit)
+    .control_size(ControlSize::Regular)
+    .on_press(move |s: &mut S| submit_link_gamebanana(s, hooks));
+    if modal.busy {
+        submit_btn = submit_btn.state(KitState::Disabled);
+    }
+
+    card = card.child(ui_kit::modal_footer(vec![
+        Button::new(i18n::cancel())
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| write(s).link_gb_modal = None)
+            .build(kit),
+        submit_btn.build(kit),
+    ]));
+
+    ui_kit::modal_backdrop(
+        "link-gb-dlg",
+        500.0,
+        p,
+        card,
+        Some(Box::new(move |s: &mut S| {
+            let st = write(s);
+            if st.link_gb_modal.as_ref().is_none_or(|m| !m.busy) {
+                st.link_gb_modal = None;
+            }
+        })),
+    )
+}
+
+fn delete_confirm_dialog<S: 'static>(
+    modal: &DeleteConfirmModal,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let mut names = col().w_full().gap(4.0);
+    for (_, name) in modal.targets.iter().take(8) {
+        names = names.child(
+            text(format!("\u{2022} {name}"))
+                .font(type_::LABEL)
+                .color(p.text)
+                .w_full()
+                .truncate(),
+        );
+    }
+    if modal.targets.len() > 8 {
+        names = names.child(
+            text(format!("+{}", modal.targets.len() - 8))
+                .font(MICRO_MONO)
+                .color(p.text_subtle),
+        );
+    }
+
+    let mut del_btn = Button::new(i18n::delete_label())
+        .variant(ButtonVariant::Danger)
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut S| run_delete_confirmed(s, hooks));
+    if modal.busy || game_running {
+        del_btn = del_btn.state(KitState::Disabled);
+    }
+
+    let card = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(i18n::installed_bulk_confirm_title())
+                .font(KICKER)
+                .color(p.danger),
+        )
+        .child(
+            text(i18n::installed_bulk_confirm_body(modal.targets.len()))
+                .font(type_::BODY)
+                .color(p.text_muted)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            el().w_full()
+                .padding(10.0)
+                .radius(radius::SM)
+                .fill(p.sunken)
+                .border(1.0, p.border)
+                .child(names),
+        )
+        .child(ui_kit::modal_footer(vec![
+            Button::new(i18n::keep_label())
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| write(s).delete_confirm_modal = None)
+                .build(kit),
+            del_btn.build(kit),
+        ]));
+
+    ui_kit::modal_backdrop(
+        "delete-confirm-dlg",
+        460.0,
+        p,
+        card,
+        Some(Box::new(move |s: &mut S| {
+            let st = write(s);
+            if st.delete_confirm_modal.as_ref().is_none_or(|m| !m.busy) {
+                st.delete_confirm_modal = None;
+            }
+        })),
+    )
 }
 
 fn local_install_dialog<S: 'static>(
@@ -817,7 +823,7 @@ fn local_install_dialog<S: 'static>(
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| submit_local_install(s, hooks));
             if modal.busy {
-                b = b.state(rune_kit::State::Disabled);
+                b = b.state(KitState::Disabled);
             }
             b.build(kit)
         },
@@ -922,6 +928,7 @@ fn edit_mod_dialog<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let write = hooks.write;
+    let locked = modal.position_locked;
     let mut card = col()
         .w_full()
         .gap(12.0)
@@ -960,16 +967,44 @@ fn edit_mod_dialog<S: 'static>(
                 move |s: &mut S| &mut write(s).edit_notes_input,
             )
             .build(p, kit),
+        )
+        .child(
+            el().key("edit-lock-pos").w_full().child(
+                Switch::new(locked)
+                    .label(i18n::installed_edit_lock_position())
+                    .on_toggle(move |s: &mut S| {
+                        if let Some(m) = &mut write(s).edit_modal {
+                            m.position_locked = !m.position_locked;
+                        }
+                    })
+                    .build(kit),
+            ),
         );
+
     if let Some(err) = &modal.error {
         card = card.child(text(err.clone()).font(type_::LABEL).color(p.danger));
     }
-    card = card.child(ui_kit::modal_footer(vec![
+
+    let mut footer_actions = Vec::new();
+    if modal.can_link_gb() {
+        let link_id = modal.mod_id.clone();
+        footer_actions.push(
+            Button::new(i18n::installed_link_gb_action())
+                .icon(&icons::LINK)
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| write(s).open_link_gb_modal_by_id(&link_id))
+                .build(kit),
+        );
+    }
+    footer_actions.push(
         Button::new(i18n::cancel())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| write(s).edit_modal = None)
             .build(kit),
+    );
+    footer_actions.push(
         Button::new(if modal.adopt {
             i18n::installed_adopt()
         } else {
@@ -979,11 +1014,12 @@ fn edit_mod_dialog<S: 'static>(
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| run_edit_save(s, hooks))
         .build(kit),
-    ]));
+    );
+    card = card.child(ui_kit::modal_footer(footer_actions));
 
     ui_kit::modal_backdrop(
         "edit-mod-dlg",
-        460.0,
+        480.0,
         p,
         card,
         Some(Box::new(move |s: &mut S| write(s).edit_modal = None)),
@@ -1109,10 +1145,10 @@ fn conflict_pair_card<S: 'static>(
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| toggle_mod(s, loser_id_disable.clone(), hooks));
     if game_running || winner_idx.is_none() {
-        move_btn = move_btn.state(rune_kit::State::Disabled);
+        move_btn = move_btn.state(KitState::Disabled);
     }
     if game_running {
-        disable_btn = disable_btn.state(rune_kit::State::Disabled);
+        disable_btn = disable_btn.state(KitState::Disabled);
     }
     card.child(
         row()

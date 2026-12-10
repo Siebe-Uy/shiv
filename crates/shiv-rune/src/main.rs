@@ -23,6 +23,7 @@ mod i18n;
 mod icons;
 mod installed;
 mod launch;
+mod mod_cards;
 mod os_theme;
 mod performance;
 mod prefs;
@@ -1897,7 +1898,8 @@ pub(crate) fn installed_hooks() -> installed::Hooks<State> {
     installed::Hooks {
         read: |s| &s.installed,
         write: |s| &mut s.installed,
-        read_thumbs: |s| (&s.browse.thumbs, &s.browse.thumb_pixels),
+        read_browse: |s| &s.browse,
+        set_view_mode: State::set_browse_view_mode,
         write_activity: |s| &mut s.activity,
         write_conflict: |s| &mut s.conflict,
         handle_of: |s| s.handle.clone(),
@@ -2045,19 +2047,31 @@ pub(crate) fn conflict_hooks() -> conflict::Hooks<State> {
 fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
     let paths = locate_game().map_err(|e| e.to_string())?;
     let detected = Some(paths.root.clone());
-    let reg = Registry::load(&paths).map_err(|e| e.to_string())?;
-    let saved = reg.sources().to_vec();
+    let mut reg = Registry::load(&paths).map_err(|e| e.to_string())?;
+    let mut saved = reg.sources().to_vec();
     let client = NativeSourceClient::new();
     let mut loaded = Vec::new();
     let mut raw_listings = Vec::new();
     let mut counts = BTreeMap::new();
-    for src in &saved {
+    for src in &mut saved {
         if !src.enabled {
             continue;
         }
         let Ok(desc) = client.fetch_descriptor(&src.descriptor_url) else {
             continue;
         };
+        if desc.source_id == src.source_id {
+            let _ = reg.sync_descriptor(
+                &src.origin,
+                &src.source_id,
+                &desc.name,
+                &desc.api_origins,
+                &desc.download_origins,
+            );
+            src.name.clone_from(&desc.name);
+            src.api_origins.clone_from(&desc.api_origins);
+            src.download_origins.clone_from(&desc.download_origins);
+        }
         let Ok(listings) = client.fetch_catalog(&desc) else {
             continue;
         };
@@ -2226,8 +2240,7 @@ fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> boo
             st.repair.confirm = None;
             return true;
         }
-        if st.installed.conflicts_modal_open {
-            st.installed.conflicts_modal_open = false;
+        if st.installed.close_active_modal() {
             return true;
         }
     }

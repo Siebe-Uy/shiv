@@ -1388,6 +1388,7 @@ fn build_placed_sidecar(
         stamps: combined_stamps,
         unverified,
         files: recorded_files,
+        position_locked: old.and_then(|s| s.position_locked),
     }
 }
 
@@ -2721,6 +2722,7 @@ fn adopt_replaced_backup_for(
             stamps: None,
             unverified: None,
             files: None,
+            position_locked: None,
         }
     });
     crate::reset::adopt_replaced_backup(
@@ -2839,6 +2841,7 @@ fn build_replacement_sidecar(
             stamps,
             unverified: None,
             files: None,
+            position_locked: None,
         })
     }
 }

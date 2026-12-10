@@ -520,6 +520,7 @@ mod tests {
                 stamps: None,
                 unverified: None,
                 files: None,
+                position_locked: None,
             },
         )
         .unwrap();
