@@ -2359,14 +2359,6 @@ pub(crate) fn profiles_default_badge() -> &'static str {
     tr(k!("profiles.default_badge"))
 }
 
-pub(crate) fn profiles_mod_enabled() -> &'static str {
-    tr(k!("profiles.mod_enabled"))
-}
-
-pub(crate) fn profiles_mod_disabled() -> &'static str {
-    tr(k!("profiles.mod_disabled"))
-}
-
 pub(crate) fn profiles_mod_pak(pak: u32) -> String {
     let padded = format!("{pak:02}");
     fmt(k!("profiles.mod_pak"), &[("pak", &padded)])
@@ -2499,10 +2491,6 @@ pub(crate) fn profiles_share_btn() -> &'static str {
 
 pub(crate) fn profiles_share_modal_title() -> &'static str {
     tr(k!("profiles.share_modal_title"))
-}
-
-pub(crate) fn profiles_share_eligible(count: usize) -> String {
-    I18N.plural_format(p_k!("profiles.share_eligible"), count as u64, &[])
 }
 
 pub(crate) fn profiles_share_excluded(count: usize) -> String {
@@ -2804,10 +2792,6 @@ pub(crate) fn repair_analyzing_conflicts() -> &'static str {
 
 pub(crate) fn repair_reanalyze_conflicts() -> &'static str {
     tr(k!("repair.reanalyze_conflicts"))
-}
-
-pub(crate) fn repair_apply_resolutions() -> &'static str {
-    tr(k!("repair.apply_resolutions"))
 }
 
 pub(crate) fn repair_reset_choices() -> &'static str {
@@ -3593,4 +3577,216 @@ pub(crate) fn settings_rpc_status_connected(summary: &str) -> String {
         k!("settings.rpc.status.connected"),
         &[("summary", &summary)],
     )
+}
+
+// ---- Profiles (extra) ----
+
+pub(crate) fn profiles_search_placeholder() -> &'static str {
+    tr(k!("profiles.search_placeholder"))
+}
+
+pub(crate) fn profiles_total_summary(count: usize, size: &str) -> String {
+    I18N.plural_format(
+        p_k!("profiles.total_summary"),
+        count as u64,
+        &[("size", &size)],
+    )
+}
+
+pub(crate) fn profiles_empty_filtered() -> &'static str {
+    tr(k!("profiles.empty_filtered"))
+}
+
+pub(crate) fn profiles_manage_mods() -> &'static str {
+    tr(k!("profiles.manage_mods"))
+}
+
+pub(crate) fn profiles_diff_matches_active() -> &'static str {
+    tr(k!("profiles.diff.matches_active"))
+}
+
+pub(crate) fn profiles_diff_summary(added: usize, removed: usize, toggled: usize) -> String {
+    if toggled > 0 {
+        fmt(
+            k!("profiles.diff.summary_toggled"),
+            &[
+                ("added", &added),
+                ("removed", &removed),
+                ("toggled", &toggled),
+            ],
+        )
+    } else {
+        fmt(
+            k!("profiles.diff.summary"),
+            &[("added", &added), ("removed", &removed)],
+        )
+    }
+}
+
+pub(crate) fn profiles_drawer_tab_mods(count: usize) -> String {
+    fmt(k!("profiles.drawer.tab_mods"), &[("count", &count)])
+}
+
+pub(crate) fn profiles_drawer_tab_diff(count: usize) -> String {
+    fmt(k!("profiles.drawer.tab_diff"), &[("count", &count)])
+}
+
+pub(crate) fn profiles_diff_empty() -> &'static str {
+    tr(k!("profiles.diff.empty"))
+}
+
+pub(crate) fn profiles_diff_added_badge() -> &'static str {
+    tr(k!("profiles.diff.added_badge"))
+}
+
+pub(crate) fn profiles_diff_removed_badge() -> &'static str {
+    tr(k!("profiles.diff.removed_badge"))
+}
+
+pub(crate) fn profiles_diff_toggled_enabled() -> &'static str {
+    tr(k!("profiles.diff.toggled_enabled"))
+}
+
+pub(crate) fn profiles_diff_toggled_disabled() -> &'static str {
+    tr(k!("profiles.diff.toggled_disabled"))
+}
+
+pub(crate) fn profiles_create_mode_empty() -> &'static str {
+    tr(k!("profiles.create.mode_empty"))
+}
+
+pub(crate) fn profiles_create_mode_clone() -> &'static str {
+    tr(k!("profiles.create.mode_clone"))
+}
+
+pub(crate) fn profiles_create_clone_source() -> &'static str {
+    tr(k!("profiles.create.clone_source"))
+}
+
+pub(crate) fn profiles_create_switch_after() -> &'static str {
+    tr(k!("profiles.create.switch_after"))
+}
+
+pub(crate) fn profiles_delete_modal_title() -> &'static str {
+    tr(k!("profiles.delete.modal_title"))
+}
+
+pub(crate) fn profiles_delete_modal_meta(mods: usize, size: &str) -> String {
+    fmt(
+        k!("profiles.delete.modal_meta"),
+        &[("mods", &mods), ("size", &size)],
+    )
+}
+
+pub(crate) fn profiles_share_selected_count(selected: usize, total: usize) -> String {
+    fmt(
+        k!("profiles.share.selected_count"),
+        &[("selected", &selected), ("total", &total)],
+    )
+}
+
+// ---- Repair (extra) ----
+
+pub(crate) fn repair_bulk_selected(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.bulk.selected"), count as u64, &[])
+}
+
+pub(crate) fn repair_bulk_select_all() -> &'static str {
+    tr(k!("repair.bulk.select_all"))
+}
+
+pub(crate) fn repair_bulk_clear() -> &'static str {
+    tr(k!("repair.bulk.clear"))
+}
+
+pub(crate) fn repair_bulk_repair_selected(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.bulk.repair_selected"), count as u64, &[])
+}
+
+pub(crate) fn repair_bulk_disable_selected() -> &'static str {
+    tr(k!("repair.bulk.disable_selected"))
+}
+
+pub(crate) fn repair_bulk_original_selected() -> &'static str {
+    tr(k!("repair.bulk.original_selected"))
+}
+
+pub(crate) fn repair_bulk_disable_broken(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.bulk.disable_broken"), count as u64, &[])
+}
+
+pub(crate) fn repair_bulk_disabled_done(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.bulk.disabled_done"), count as u64, &[])
+}
+
+pub(crate) fn repair_row_expand_details() -> &'static str {
+    tr(k!("repair.row.expand_details"))
+}
+
+pub(crate) fn repair_row_hide_details() -> &'static str {
+    tr(k!("repair.row.hide_details"))
+}
+
+pub(crate) fn repair_row_healthy_hint() -> &'static str {
+    tr(k!("repair.row.healthy_hint"))
+}
+
+pub(crate) fn repair_conflicts_search_placeholder() -> &'static str {
+    tr(k!("repair.conflicts.search_placeholder"))
+}
+
+pub(crate) fn repair_conflicts_filter_all(count: usize) -> String {
+    fmt(k!("repair.conflicts.filter_all"), &[("count", &count)])
+}
+
+pub(crate) fn repair_conflicts_filter_loc(count: usize) -> String {
+    fmt(k!("repair.conflicts.filter_loc"), &[("count", &count)])
+}
+
+pub(crate) fn repair_conflicts_filter_data(count: usize) -> String {
+    fmt(k!("repair.conflicts.filter_data"), &[("count", &count)])
+}
+
+pub(crate) fn repair_conflicts_filter_overlaps(count: usize) -> String {
+    fmt(k!("repair.conflicts.filter_overlaps"), &[("count", &count)])
+}
+
+pub(crate) fn repair_conflicts_filter_diag(count: usize) -> String {
+    fmt(k!("repair.conflicts.filter_diag"), &[("count", &count)])
+}
+
+pub(crate) fn repair_conflicts_vanilla_label() -> &'static str {
+    tr(k!("repair.conflicts.vanilla_label"))
+}
+
+pub(crate) fn repair_conflicts_pending_count(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.conflicts.pending_count"), count as u64, &[])
+}
+
+pub(crate) fn repair_conflicts_manage_order() -> &'static str {
+    tr(k!("repair.conflicts.manage_order"))
+}
+
+pub(crate) fn repair_conflicts_disable_shadowed(name: &str) -> String {
+    fmt(k!("repair.conflicts.disable_shadowed"), &[("name", &name)])
+}
+
+pub(crate) fn repair_conflicts_empty_filtered() -> &'static str {
+    tr(k!("repair.conflicts.empty_filtered"))
+}
+
+pub(crate) fn repair_health_fix_all_btn() -> &'static str {
+    tr(k!("repair.health.fix_all_btn"))
+}
+
+pub(crate) fn repair_health_fixed_all_banner(count: usize) -> String {
+    fmt(k!("repair.health.fixed_all_banner"), &[("count", &count)])
+}
+
+pub(crate) fn repair_backup_show_files(count: usize) -> String {
+    I18N.plural_format(p_k!("repair.backup.show_files"), count as u64, &[])
+}
+
+pub(crate) fn repair_backup_hide_files() -> &'static str {
+    tr(k!("repair.backup.hide_files"))
 }

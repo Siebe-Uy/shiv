@@ -1,28 +1,27 @@
-//! Mod Repair views: KPI strip, live stage progress, Compatibility, Conflicts & Review,
-//! Folder Health & Backups tabs, and confirmation modals.
+//! Mod Repair views: interactive KPI strip, live stage progress, selective Compatibility tab,
+//! Conflicts & Review tab, Folder Health & inspectable Backups tab, and confirmation modals.
 
 use rune::tok::{radius, type_};
 use rune::{Cursor, El, ScrollSpec, col, el, row, spacer, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, Progress, ScrollBar, SegmentedControl,
-    State as KitState, Switch,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Progress, ScrollBar,
+    SegmentedControl, State as KitState, Switch,
 };
 use shiv_app::format::fmt_bytes;
 use shiv_core::health::FindingKind;
-use shiv_repair::{
-    AnimationDependencyStatus, BaselineStatus, CompiledDataConflict, HudCheckStatus,
-    LocalizationConflict, LocalizationResolution, ModHealth, OverlayState, RepairStatus,
-};
+use shiv_repair::{ModHealth, OverlayState, RepairStatus};
 
+use super::conflicts::conflicts_tab_view;
 use super::worker::{
-    apply_with_resolutions, clean_partials, confirm_modal_action, copy_diagnostics,
-    delete_quarantined, disable_mod, fix_gameinfo_mount, load_combined_review, open_backups_folder,
-    restore_quarantined, run_apply_safe, run_apply_single, save_and_apply_drafts, scan_if_needed,
-    toggle_original_files,
+    clean_partials, confirm_modal_action, copy_diagnostics, delete_quarantined, disable_mod,
+    fix_all_safe_health, fix_gameinfo_mount, load_combined_review, open_backups_folder,
+    restore_quarantined, run_apply_safe, run_apply_selected, run_apply_single, run_bulk_disable,
+    run_bulk_original_files, scan_if_needed, toggle_original_files,
 };
 use super::{ConfirmAction, Hooks, RepairState, RepairTab, StatusFilter};
 use crate::i18n;
 use crate::icons;
+use crate::mod_cards::selection_checkbox;
 use crate::theme::Palette;
 use crate::ui_kit::{self, KICKER, MICRO_MONO, Tone};
 
@@ -43,13 +42,15 @@ fn header_actions<S: 'static>(
         .any(|m| m.enabled && m.status == RepairStatus::Fixed);
 
     let mut row_el = row().gap(8.0).center_y();
-    let copy_btn = Button::new(i18n::repair_copy_diagnostics())
-        .variant(ButtonVariant::Ghost)
+    let copy_btn = IconButton::new(&icons::COPY)
+        .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
-        .icon(&icons::COPY)
+        .label(i18n::repair_copy_diagnostics())
+        .help(i18n::repair_copy_diagnostics())
         .on_press(move |s: &mut S| copy_diagnostics(s, None, hooks))
-        .build(kit);
-    row_el = row_el.child(el().key("repair-copy-diag").child(copy_btn));
+        .build(kit)
+        .key("repair-copy-diag");
+    row_el = row_el.child(copy_btn);
 
     let mut scan_btn = Button::new(if state.scanning {
         i18n::repair_scanning()
@@ -105,17 +106,33 @@ fn header_actions<S: 'static>(
     row_el
 }
 
-fn kpi_stat(label: &str, value: String, tone: rune::Color, p: &Palette) -> El {
+fn kpi_stat<S: 'static>(
+    key: &'static str,
+    label: &str,
+    value: String,
+    tone: rune::Color,
+    active: bool,
+    p: &Palette,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
     col()
+        .key(key)
         .grow(1.0)
         .min_w(110.0)
         .padding(10.0)
         .gap(2.0)
+        .cursor(Cursor::Pointer)
         .radius(radius::SM)
-        .fill(p.surface)
-        .border(1.0, p.border)
+        .fill(if active { p.accent_soft } else { p.surface })
+        .border(1.0, if active { p.accent } else { p.border })
+        .hover_fill(if active {
+            p.accent_soft
+        } else {
+            p.surface_raised
+        })
         .child(text(label.to_owned()).font(KICKER).color(p.text_subtle))
         .child(text(value).font(ui_kit::CARD_TITLE).color(tone))
+        .on_press(on_press)
 }
 
 fn summary_strip<S: 'static>(
@@ -125,6 +142,7 @@ fn summary_strip<S: 'static>(
     kit: &Kit,
     hooks: Hooks<S>,
 ) -> El {
+    let write = hooks.write;
     let set_auto_fix = hooks.set_auto_fix;
     let (ov_text, ov_color) = match state.overlay_state {
         OverlayState::Current => (i18n::repair_overlay_active(), p.ok),
@@ -139,12 +157,20 @@ fn summary_strip<S: 'static>(
         .gap(10.0)
         .center_y()
         .child(kpi_stat(
+            "kpi-overlay",
             i18n::repair_kpi_overlay(),
             ov_text.to_owned(),
             ov_color,
+            state.tab == RepairTab::Compatibility && state.filter == StatusFilter::All,
             p,
+            move |s: &mut S| {
+                let r = write(s);
+                r.tab = RepairTab::Compatibility;
+                r.filter = StatusFilter::All;
+            },
         ))
         .child(kpi_stat(
+            "kpi-fixable",
             i18n::repair_kpi_fixable(),
             state.fixable_count().to_string(),
             if state.fixable_count() > 0 {
@@ -152,19 +178,37 @@ fn summary_strip<S: 'static>(
             } else {
                 p.text
             },
+            state.tab == RepairTab::Compatibility && state.filter == StatusFilter::Fixable,
             p,
+            move |s: &mut S| {
+                let r = write(s);
+                r.tab = RepairTab::Compatibility;
+                r.filter = StatusFilter::Fixable;
+            },
         ))
         .child(kpi_stat(
+            "kpi-repaired",
             i18n::repair_kpi_repaired(),
             state.repaired_count().to_string(),
             p.ok,
+            state.tab == RepairTab::Compatibility && state.filter == StatusFilter::Repaired,
             p,
+            move |s: &mut S| {
+                let r = write(s);
+                r.tab = RepairTab::Compatibility;
+                r.filter = StatusFilter::Repaired;
+            },
         ))
         .child(kpi_stat(
+            "kpi-folder",
             i18n::repair_kpi_folder(),
             folder_issues.to_string(),
             folder_color,
+            state.tab == RepairTab::HealthAndBackups,
             p,
+            move |s: &mut S| {
+                write(s).tab = RepairTab::HealthAndBackups;
+            },
         ))
         .child(
             col()
@@ -282,14 +326,14 @@ fn mod_card_actions<S: 'static>(m: &ModHealth, locked: bool, kit: &Kit, hooks: H
 
     let copy_id = id.clone();
     actions.child(
-        el().key(format!("repair-copy-{id}")).child(
-            Button::new(i18n::repair_copy_mod_diag())
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .icon(&icons::COPY)
-                .on_press(move |s: &mut S| copy_diagnostics(s, Some(&copy_id), hooks))
-                .build(kit),
-        ),
+        IconButton::new(&icons::COPY)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .label(i18n::repair_copy_mod_diag())
+            .help(i18n::repair_copy_mod_diag())
+            .on_press(move |s: &mut S| copy_diagnostics(s, Some(&copy_id), hooks))
+            .build(kit)
+            .key(format!("repair-copy-{id}")),
     )
 }
 
@@ -396,6 +440,102 @@ fn append_mod_details<S: 'static>(
     card
 }
 
+fn healthy_mod_row<S: 'static>(
+    state: &RepairState,
+    m: &ModHealth,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let id = m.mod_id.clone();
+    let expanded = state.expanded_mods.contains(&id);
+    let selected = state.selected_mods.contains(&id);
+    let sel_id = id.clone();
+    let exp_id = id.clone();
+    let copy_id = id.clone();
+
+    let mut card = col()
+        .key(format!("repair-mod-{id}"))
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(6.0)
+        .radius(radius::SM)
+        .fill(if selected { p.accent_soft } else { p.surface })
+        .border(1.0, if selected { p.accent } else { p.border })
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(selection_checkbox(
+                    format!("rep-sel-{id}"),
+                    selected,
+                    m.name.clone(),
+                    false,
+                    p,
+                    move |s: &mut S| write(s).toggle_select_mod(&sel_id),
+                ))
+                .child(
+                    text(m.name.clone())
+                        .font(type_::LABEL)
+                        .color(if m.enabled { p.text } else { p.text_muted })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(ui_kit::pill(
+                    i18n::repair_status_label(m.status),
+                    p.pill,
+                    p.border,
+                    p.text_muted,
+                ))
+                .child(
+                    text(m.files.join(", "))
+                        .font(MICRO_MONO)
+                        .color(p.text_subtle),
+                )
+                .child(
+                    Button::new(if expanded {
+                        i18n::repair_row_hide_details()
+                    } else {
+                        i18n::repair_row_expand_details()
+                    })
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut S| write(s).toggle_expanded_mod(&exp_id))
+                    .build(kit),
+                ),
+        );
+
+    if expanded {
+        card = card.child(
+            row()
+                .w_full()
+                .pl(36.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(i18n::repair_row_healthy_hint())
+                        .font(type_::LABEL)
+                        .color(p.text_muted)
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    Button::new(i18n::repair_copy_mod_diag())
+                        .icon(&icons::COPY)
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut S| copy_diagnostics(s, Some(&copy_id), hooks))
+                        .build(kit),
+                ),
+        );
+    }
+    card
+}
+
 fn mod_card<S: 'static>(
     state: &RepairState,
     m: &ModHealth,
@@ -404,7 +544,13 @@ fn mod_card<S: 'static>(
     kit: &Kit,
     hooks: Hooks<S>,
 ) -> El {
+    if m.status == RepairStatus::Works && m.error.is_none() && m.remaining.is_empty() {
+        return healthy_mod_row(state, m, p, kit, hooks);
+    }
+    let write = hooks.write;
     let id = &m.mod_id;
+    let selected = state.selected_mods.contains(id);
+    let sel_id = id.clone();
     let (badge_fill, badge_border, badge_color) = match m.status {
         RepairStatus::Works => (p.pill, p.border, p.text_muted),
         RepairStatus::Fixable => (p.accent_soft, p.accent.alpha(0.45), p.accent),
@@ -420,6 +566,14 @@ fn mod_card<S: 'static>(
         .w_full()
         .gap(8.0)
         .center_y()
+        .child(selection_checkbox(
+            format!("rep-sel-{id}"),
+            selected,
+            m.name.clone(),
+            false,
+            p,
+            move |s: &mut S| write(s).toggle_select_mod(&sel_id),
+        ))
         .child(
             text(m.name.clone())
                 .font(ui_kit::CARD_TITLE)
@@ -451,8 +605,11 @@ fn mod_card<S: 'static>(
         .padding(14.0)
         .gap(8.0)
         .radius(radius::MD)
-        .fill(p.surface)
-        .border(1.0, p.border)
+        .fill(if selected { p.accent_soft } else { p.surface })
+        .border(
+            if selected { 1.5 } else { 1.0 },
+            if selected { p.accent } else { p.border },
+        )
         .child(header)
         .child(
             row()
@@ -503,7 +660,80 @@ fn filter_pill<S: 'static>(
         .on_press(move |s: &mut S| write(s).filter = target)
 }
 
-fn compat_tab_view<S: 'static>(
+fn compat_bulk_bar<S: 'static>(
+    state: &RepairState,
+    locked: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let rep_cnt = state.selected_repairable_ids().len();
+    let dis_ids = state.selected_disableable_ids();
+    let dis_cnt = dis_ids.len();
+    let opt_cnt = state.selected_opt_out_ids().len();
+
+    let mut rep_btn = Button::new(i18n::repair_bulk_repair_selected(rep_cnt))
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut S| run_apply_selected(s, hooks));
+    if locked || rep_cnt == 0 {
+        rep_btn = rep_btn.state(KitState::Disabled);
+    }
+
+    let mut opt_btn = Button::new(i18n::repair_bulk_original_selected())
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut S| run_bulk_original_files(s, hooks));
+    if locked || opt_cnt == 0 {
+        opt_btn = opt_btn.state(KitState::Disabled);
+    }
+
+    let mut dis_btn = Button::new(i18n::repair_bulk_disable_selected())
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut S| run_bulk_disable(s, dis_ids.clone(), hooks));
+    if locked || dis_cnt == 0 {
+        dis_btn = dis_btn.state(KitState::Disabled);
+    }
+
+    row()
+        .key("repair-bulk-bar")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(radius::MD)
+        .fill(p.accent_soft)
+        .border(1.0, p.accent.alpha(0.5))
+        .child(ui_kit::pill(
+            &i18n::repair_bulk_selected(state.selected_mods.len()),
+            p.accent,
+            p.accent,
+            p.accent_fg,
+        ))
+        .child(
+            Button::new(i18n::repair_bulk_select_all())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut S| write(s).select_all_visible())
+                .build(kit),
+        )
+        .child(
+            Button::new(i18n::repair_bulk_clear())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut S| write(s).clear_selection())
+                .build(kit),
+        )
+        .child(spacer())
+        .child(rep_btn.build(kit))
+        .child(opt_btn.build(kit))
+        .child(dis_btn.build(kit))
+}
+
+fn compat_filter_bar<S: 'static>(
     state: &RepairState,
     locked: bool,
     p: &Palette,
@@ -517,11 +747,14 @@ fn compat_tab_view<S: 'static>(
         i18n::repair_search_placeholder(),
         move |s: &mut S| &mut write(s).search,
     )
+    .leading(&icons::SEARCH)
     .clear_button(true)
     .height(32.0)
+    .on_clear(move |s: &mut S, _| write(s).search.text.clear())
     .build(p, kit);
 
-    let filters = row()
+    let broken_ids = state.broken_enabled_ids();
+    let mut filters = row()
         .w_full()
         .gap(6.0)
         .center_y()
@@ -573,11 +806,35 @@ fn compat_tab_view<S: 'static>(
             p,
             hooks,
         ))
-        .child(spacer())
-        .child(el().w(240.0).child(search_in));
+        .child(spacer());
 
+    if !broken_ids.is_empty() {
+        let count = broken_ids.len();
+        let mut dis_broken = Button::new(i18n::repair_bulk_disable_broken(count))
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut S| run_bulk_disable(s, broken_ids.clone(), hooks));
+        if locked {
+            dis_broken = dis_broken.state(KitState::Disabled);
+        }
+        filters = filters.child(
+            el().key("repair-disable-broken")
+                .child(dis_broken.build(kit)),
+        );
+    }
+
+    filters.child(el().w(220.0).child(search_in))
+}
+
+fn compat_tab_view<S: 'static>(
+    state: &RepairState,
+    locked: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
     let items = state.filtered_sorted_mods();
-    let mut body = col().w_full().pr(14.0).gap(10.0);
+    let mut body = col().w_full().pr(14.0).gap(8.0);
     if items.is_empty() && !state.scanning {
         body = body.child(
             el().w_full().py(32.0).center().child(
@@ -592,520 +849,29 @@ fn compat_tab_view<S: 'static>(
         }
     }
 
-    col()
+    let mut out = col()
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .gap(10.0)
-        .child(filters)
-        .child(
-            col()
-                .key("repair-compat-scroll")
-                .w_full()
-                .grow(1.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(body)
-                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
-        )
-}
-
-fn winner_chip<S: 'static>(
-    key: String,
-    label: String,
-    selected: bool,
-    p: &Palette,
-    on_press: impl Fn(&mut S) + 'static,
-) -> El {
-    el().key(key)
-        .h(26.0)
-        .px(10.0)
-        .center()
-        .cursor(Cursor::Pointer)
-        .radius(radius::SM)
-        .fill(if selected { p.accent_soft } else { p.pill })
-        .border(1.0, if selected { p.accent } else { p.border })
-        .hover_fill(p.pill_hover)
-        .child(
-            text(label)
-                .font(type_::LABEL)
-                .color(if selected { p.accent } else { p.text_muted }),
-        )
-        .on_press(on_press)
-}
-
-fn loc_conflict_card<S: 'static>(
-    state: &RepairState,
-    conflict: &LocalizationConflict,
-    mod_names: &std::collections::BTreeMap<String, String>,
-    p: &Palette,
-    hooks: Hooks<S>,
-) -> El {
-    let write = hooks.write;
-    let ckey = conflict.key.clone();
-    let current = state.draft_resolutions.get(&ckey);
-
-    let mut choices = row().w_full().gap(6.0).center_y().child(winner_chip(
-        format!("loc-auto-{ckey}"),
-        i18n::repair_conflict_load_order().to_owned(),
-        current.is_none(),
-        p,
-        {
-            let k = ckey.clone();
-            move |s: &mut S| {
-                write(s).draft_resolutions.remove(&k);
-            }
-        },
-    ));
-
-    if let Some(vanilla) = &conflict.vanilla_value {
-        let is_van = current.is_some_and(|r| r.use_vanilla);
-        let k = ckey.clone();
-        let val = vanilla.clone();
-        choices = choices.child(winner_chip(
-            format!("loc-van-{ckey}"),
-            i18n::repair_conflict_keep_vanilla(),
-            is_van,
-            p,
-            move |s: &mut S| {
-                write(s).draft_resolutions.insert(
-                    k.clone(),
-                    LocalizationResolution {
-                        conflict_key: k.clone(),
-                        winner_mod_id: None,
-                        winner_value: Some(val.clone()),
-                        winner_source_vpk: None,
-                        use_vanilla: true,
-                    },
-                );
-            },
-        ));
+        .child(compat_filter_bar(state, locked, p, kit, hooks));
+    if !state.selected_mods.is_empty() {
+        out = out.child(compat_bulk_bar(state, locked, p, kit, hooks));
     }
-
-    for cand in &conflict.candidates {
-        let is_sel = current.is_some_and(|r| {
-            !r.use_vanilla
-                && r.winner_mod_id.as_deref() == Some(cand.mod_id.as_str())
-                && r.winner_source_vpk.as_deref() == Some(cand.source_vpk.as_str())
-        });
-        let label = mod_names
-            .get(&cand.mod_id)
-            .cloned()
-            .unwrap_or_else(|| cand.mod_id.clone());
-        let k = ckey.clone();
-        let mid = cand.mod_id.clone();
-        let sv = cand.source_vpk.clone();
-        let val = cand.value.clone();
-        choices = choices.child(winner_chip(
-            format!("loc-mod-{ckey}-{}", cand.mod_id),
-            label,
-            is_sel,
-            p,
-            move |s: &mut S| {
-                write(s).draft_resolutions.insert(
-                    k.clone(),
-                    LocalizationResolution {
-                        conflict_key: k.clone(),
-                        winner_mod_id: Some(mid.clone()),
-                        winner_value: Some(val.clone()),
-                        winner_source_vpk: Some(sv.clone()),
-                        use_vanilla: false,
-                    },
-                );
-            },
-        ));
-    }
-
-    col()
-        .key(format!("loc-conf-{ckey}"))
-        .w_full()
-        .padding(12.0)
-        .gap(6.0)
-        .radius(radius::SM)
-        .fill(p.surface)
-        .border(1.0, p.border)
-        .child(
-            text(format!("{} · {}", conflict.file_path, conflict.token))
-                .font(MICRO_MONO)
-                .color(p.text),
-        )
-        .child(choices)
-}
-
-fn data_conflict_card<S: 'static>(
-    state: &RepairState,
-    conflict: &CompiledDataConflict,
-    mod_names: &std::collections::BTreeMap<String, String>,
-    p: &Palette,
-    hooks: Hooks<S>,
-) -> El {
-    let write = hooks.write;
-    let ckey = conflict.key.clone();
-    let current = state.draft_resolutions.get(&ckey);
-
-    let mut choices = row().w_full().gap(6.0).center_y().child(winner_chip(
-        format!("vd-auto-{ckey}"),
-        i18n::repair_conflict_load_order().to_owned(),
-        current.is_none(),
-        p,
-        {
-            let k = ckey.clone();
-            move |s: &mut S| {
-                write(s).draft_resolutions.remove(&k);
-            }
-        },
-    ));
-
-    if conflict.existed_in_vanilla {
-        let is_van = current.is_some_and(|r| r.use_vanilla);
-        let k = ckey.clone();
-        choices = choices.child(winner_chip(
-            format!("vd-van-{ckey}"),
-            i18n::repair_conflict_keep_vanilla(),
-            is_van,
-            p,
-            move |s: &mut S| {
-                write(s).draft_resolutions.insert(
-                    k.clone(),
-                    LocalizationResolution {
-                        conflict_key: k.clone(),
-                        winner_mod_id: None,
-                        winner_value: None,
-                        winner_source_vpk: None,
-                        use_vanilla: true,
-                    },
-                );
-            },
-        ));
-    }
-
-    for cand in &conflict.candidates {
-        let is_sel = current.is_some_and(|r| {
-            !r.use_vanilla && r.winner_mod_id.as_deref() == Some(cand.mod_id.as_str())
-        });
-        let label = mod_names
-            .get(&cand.mod_id)
-            .cloned()
-            .unwrap_or_else(|| cand.mod_id.clone());
-        let k = ckey.clone();
-        let mid = cand.mod_id.clone();
-        let sv = cand.source_vpk.clone();
-        choices = choices.child(winner_chip(
-            format!("vd-mod-{ckey}-{}", cand.mod_id),
-            label,
-            is_sel,
-            p,
-            move |s: &mut S| {
-                write(s).draft_resolutions.insert(
-                    k.clone(),
-                    LocalizationResolution {
-                        conflict_key: k.clone(),
-                        winner_mod_id: Some(mid.clone()),
-                        winner_value: None,
-                        winner_source_vpk: Some(sv.clone()),
-                        use_vanilla: false,
-                    },
-                );
-            },
-        ));
-    }
-
-    col()
-        .key(format!("vd-conf-{ckey}"))
-        .w_full()
-        .padding(12.0)
-        .gap(6.0)
-        .radius(radius::SM)
-        .fill(p.surface)
-        .border(1.0, p.border)
-        .child(
-            text(format!(
-                "{} · {} · {}",
-                conflict.file_path, conflict.row_name, conflict.field_path
-            ))
-            .font(MICRO_MONO)
-            .color(p.text),
-        )
-        .child(choices)
-}
-
-fn conflicts_toolbar<S: 'static>(
-    state: &RepairState,
-    locked: bool,
-    kit: &Kit,
-    hooks: Hooks<S>,
-) -> El {
-    let write = hooks.write;
-    let mut analyze_btn = Button::new(if state.analyzing_review {
-        i18n::repair_analyzing_conflicts()
-    } else if state.review.is_some() {
-        i18n::repair_reanalyze_conflicts()
-    } else {
-        i18n::repair_analyze_conflicts()
-    })
-    .variant(ButtonVariant::Outline)
-    .control_size(ControlSize::Regular)
-    .icon(&icons::REFRESH)
-    .on_press(move |s: &mut S| load_combined_review(s, hooks));
-    if locked || state.analyzing_review {
-        analyze_btn = analyze_btn.state(KitState::Disabled);
-    }
-
-    let mut toolbar = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(el().key("repair-analyze-btn").child(analyze_btn.build(kit)));
-
-    if !state.draft_resolutions.is_empty() {
-        let mut apply_res_btn = Button::new(i18n::repair_apply_resolutions())
-            .variant(ButtonVariant::Submit)
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| save_and_apply_drafts(s, hooks));
-        if locked {
-            apply_res_btn = apply_res_btn.state(KitState::Disabled);
-        }
-        let reset_btn = Button::new(i18n::repair_reset_choices())
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| write(s).draft_resolutions.clear())
-            .build(kit);
-        toolbar = toolbar
-            .child(
-                el().key("repair-apply-res-btn")
-                    .child(apply_res_btn.build(kit)),
-            )
-            .child(el().key("repair-reset-res-btn").child(reset_btn));
-    } else if state.review.is_some() {
-        let mut apply_clean_btn = Button::new(i18n::repair_reapply())
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| apply_with_resolutions(s, hooks));
-        if locked {
-            apply_clean_btn = apply_clean_btn.state(KitState::Disabled);
-        }
-        toolbar = toolbar.child(
-            el().key("repair-reapply-res")
-                .child(apply_clean_btn.build(kit)),
-        );
-    }
-    toolbar
-}
-
-fn overlaps_section(content: El, review: &shiv_repair::CombinedReview, p: &Palette) -> El {
-    if review.file_overlaps.is_empty() {
-        return content;
-    }
-    let mut out = content.child(
-        text(i18n::repair_section_file_overlaps(
-            review.file_overlaps.len(),
-        ))
-        .font(KICKER)
-        .color(p.text_subtle),
-    );
-    for ov in review.file_overlaps.iter().take(60) {
-        let shadowed: Vec<String> = ov
-            .shadowed
-            .iter()
-            .map(|s| format!("{} (pak{:02})", s.name, s.pak))
-            .collect();
-        out = out.child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .gap(3.0)
-                .radius(radius::SM)
-                .fill(p.surface)
-                .border(1.0, p.border)
-                .child(text(ov.path.clone()).font(MICRO_MONO).color(p.text))
-                .child(
-                    text(i18n::repair_overlap_detail(
-                        &ov.winner_name,
-                        ov.winner_pak,
-                        &shadowed.join(", "),
-                    ))
-                    .font(type_::LABEL)
-                    .color(p.text_muted)
-                    .wrap(),
-                ),
-        );
-    }
-    out
-}
-
-fn diagnostics_section(mut content: El, review: &shiv_repair::CombinedReview, p: &Palette) -> El {
-    let any = !review.warnings.is_empty()
-        || !review.hud_checks.is_empty()
-        || !review.animation_checks.is_empty()
-        || !review.hero_id_reassignments.is_empty()
-        || !review.baselines.is_empty();
-    if !any {
-        return content;
-    }
-    content = content.child(
-        text(i18n::repair_section_diagnostics())
-            .font(KICKER)
-            .color(p.text_subtle),
-    );
-    for h in &review.hero_id_reassignments {
-        content = content.child(
-            text(i18n::repair_diag_hero_id(
-                &h.row_name,
-                &h.mod_id,
-                h.requested_id,
-                h.assigned_id,
-            ))
-            .font(MICRO_MONO)
-            .color(p.warn),
-        );
-    }
-    for hud in &review.hud_checks {
-        if !matches!(hud.status, HudCheckStatus::Compared) || !hud.missing_panels.is_empty() {
-            content = content.child(
-                text(i18n::repair_diag_hud(
-                    &hud.file_path,
-                    &format!("{:?}", hud.status),
-                    hud.missing_panels.len(),
-                ))
-                .font(MICRO_MONO)
-                .color(p.text_muted),
-            );
-        }
-    }
-    for anim in &review.animation_checks {
-        if !matches!(anim.after.status, AnimationDependencyStatus::Verified) {
-            content = content.child(
-                text(i18n::repair_diag_animation(
-                    &anim.file_path,
-                    &format!("{:?}", anim.after.status),
-                    anim.after.issues.len(),
-                ))
-                .font(MICRO_MONO)
-                .color(p.warn),
-            );
-        }
-    }
-    for b in &review.baselines {
-        if b.evidence.status != BaselineStatus::Matched {
-            content = content.child(
-                text(i18n::repair_diag_baseline(
-                    &b.file_path,
-                    &format!("{:?}", b.evidence.status),
-                ))
-                .font(MICRO_MONO)
-                .color(p.warn),
-            );
-        }
-    }
-    for w in review.warnings.iter().take(40) {
-        content = content.child(
-            text(format!("[{}] {}: {}", w.category, w.file_path, w.detail))
-                .font(MICRO_MONO)
-                .color(p.text_muted)
-                .wrap(),
-        );
-    }
-    content
-}
-
-fn conflicts_tab_view<S: 'static>(
-    state: &RepairState,
-    locked: bool,
-    p: &Palette,
-    kit: &Kit,
-    hooks: Hooks<S>,
-) -> El {
-    let toolbar = conflicts_toolbar(state, locked, kit, hooks);
-
-    let Some(review) = &state.review else {
-        return col().w_full().grow(1.0).gap(12.0).child(toolbar).child(
-            col()
-                .w_full()
-                .padding(24.0)
-                .gap(6.0)
-                .radius(radius::MD)
-                .fill(p.surface)
-                .border(1.0, p.border)
-                .child(
-                    text(i18n::repair_review_prompt())
-                        .font(type_::BODY)
-                        .color(p.text_muted)
-                        .wrap(),
-                ),
-        );
-    };
-
-    let mut content = col().w_full().pr(14.0).gap(12.0);
-    if !review.localization_conflicts.is_empty() {
-        content = content.child(
-            text(i18n::repair_section_loc_conflicts(
-                review.localization_conflicts.len(),
-            ))
-            .font(KICKER)
-            .color(p.text_subtle),
-        );
-        for c in &review.localization_conflicts {
-            content = content.child(loc_conflict_card(state, c, &review.mod_names, p, hooks));
-        }
-    }
-
-    if !review.compiled_data_conflicts.is_empty() {
-        content = content.child(
-            text(i18n::repair_section_data_conflicts(
-                review.compiled_data_conflicts.len(),
-            ))
-            .font(KICKER)
-            .color(p.text_subtle),
-        );
-        for c in &review.compiled_data_conflicts {
-            content = content.child(data_conflict_card(state, c, &review.mod_names, p, hooks));
-        }
-    }
-
-    content = overlaps_section(content, review, p);
-    content = diagnostics_section(content, review, p);
-
-    if review.localization_conflicts.is_empty()
-        && review.compiled_data_conflicts.is_empty()
-        && review.file_overlaps.is_empty()
-        && review.warnings.is_empty()
-    {
-        content = content.child(ui_kit::banner::<S>(
-            "repair-no-conflicts",
-            Tone::Ok,
-            i18n::repair_no_conflicts_found(),
-            None,
-            None,
-            None,
-            p,
-            kit,
-        ));
-    }
-
-    col()
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .gap(10.0)
-        .child(toolbar)
-        .child(
-            col()
-                .key("repair-conflicts-scroll")
-                .w_full()
-                .grow(1.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(content)
-                .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
-        )
+    out.child(
+        col()
+            .key("repair-compat-scroll")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(body)
+            .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
+    )
 }
 
 fn folder_health_actions<S: 'static>(
@@ -1137,8 +903,17 @@ fn folder_health_actions<S: 'static>(
         })
         .count();
 
-    let mut folder_actions = row().w_full().gap(8.0).center_y();
-    if has_missing_mount {
+    let mut folder_actions = row().gap(8.0).center_y();
+    if has_missing_mount && partials_count > 0 {
+        let mut all_btn = Button::new(i18n::repair_health_fix_all_btn())
+            .variant(ButtonVariant::Submit)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut S| fix_all_safe_health(s, hooks));
+        if locked {
+            all_btn = all_btn.state(KitState::Disabled);
+        }
+        folder_actions = folder_actions.child(el().key("health-fix-all").child(all_btn.build(kit)));
+    } else if has_missing_mount {
         let mut btn = Button::new(i18n::launch_fix_mount())
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Small)
@@ -1147,8 +922,7 @@ fn folder_health_actions<S: 'static>(
             btn = btn.state(KitState::Disabled);
         }
         folder_actions = folder_actions.child(el().key("health-fix-mount").child(btn.build(kit)));
-    }
-    if partials_count > 0 {
+    } else if partials_count > 0 {
         let mut btn = Button::new(i18n::repair_health_clean_partials_btn(partials_count))
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Small)
@@ -1211,27 +985,35 @@ fn folder_health_card<S: 'static>(
         );
     } else {
         for (i, finding) in state.folder_findings.iter().enumerate() {
-            health_card = health_card.child(
-                col()
-                    .key(format!("health-find-{i}"))
-                    .w_full()
-                    .padding(8.0)
-                    .gap(2.0)
-                    .radius(radius::SM)
-                    .fill(p.sunken)
-                    .border(1.0, p.border)
-                    .child(
-                        text(i18n::launch_finding_title(finding.kind))
-                            .font(type_::LABEL)
-                            .color(p.danger),
-                    )
-                    .child(
-                        text(finding.detail.clone())
-                            .font(MICRO_MONO)
-                            .color(p.text_muted)
-                            .wrap(),
-                    ),
+            let mut item = col()
+                .key(format!("health-find-{i}"))
+                .w_full()
+                .padding(8.0)
+                .gap(2.0)
+                .radius(radius::SM)
+                .fill(p.sunken)
+                .border(1.0, p.border)
+                .child(
+                    text(i18n::launch_finding_title(finding.kind))
+                        .font(type_::LABEL)
+                        .color(p.danger),
+                );
+            if let Some(file) = &finding.file {
+                item = item.child(
+                    text(file.display().to_string())
+                        .font(MICRO_MONO)
+                        .color(p.text)
+                        .w_full()
+                        .truncate(),
+                );
+            }
+            item = item.child(
+                text(finding.detail.clone())
+                    .font(MICRO_MONO)
+                    .color(p.text_muted)
+                    .wrap(),
             );
+            health_card = health_card.child(item);
         }
     }
 
@@ -1300,6 +1082,100 @@ fn append_quarantine_rows<S: 'static>(
     health_card
 }
 
+fn backup_row_card<S: 'static>(
+    b: &shiv_repair::BackupSummary,
+    expanded: bool,
+    locked: bool,
+    p: &Palette,
+    kit: &Kit,
+    write: fn(&mut S) -> &mut RepairState,
+) -> El {
+    let toggle_name = b.name.clone();
+    let r_name = b.name.clone();
+    let d_name = b.name.clone();
+    let mut restore_btn = Button::new(i18n::repair_restore_btn())
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut S| {
+            write(s).confirm = Some(ConfirmAction::RestoreBackup(r_name.clone()));
+        });
+    let mut delete_btn = Button::new(i18n::delete_label())
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut S| {
+            write(s).confirm = Some(ConfirmAction::DeleteBackup(d_name.clone()));
+        });
+    if locked {
+        restore_btn = restore_btn.state(KitState::Disabled);
+        delete_btn = delete_btn.state(KitState::Disabled);
+    }
+
+    let mut top = row().w_full().gap(10.0).center_y().child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(
+                text(b.created_label.clone())
+                    .font(type_::LABEL)
+                    .color(p.text),
+            )
+            .child(
+                text(i18n::repair_backup_meta(
+                    b.file_count,
+                    &fmt_bytes(b.total_bytes),
+                ))
+                .font(MICRO_MONO)
+                .color(p.text_subtle),
+            ),
+    );
+    if !b.files.is_empty() {
+        let lbl = if expanded {
+            i18n::repair_backup_hide_files().to_owned()
+        } else {
+            i18n::repair_backup_show_files(b.files.len())
+        };
+        top = top.child(
+            Button::new(lbl)
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut S| write(s).toggle_expanded_backup(&toggle_name))
+                .build(kit),
+        );
+    }
+    top = top
+        .child(restore_btn.build(kit))
+        .child(delete_btn.build(kit));
+
+    let mut bk_card = col()
+        .key(format!("backup-{}", b.name))
+        .w_full()
+        .padding(10.0)
+        .gap(6.0)
+        .radius(radius::SM)
+        .fill(p.sunken)
+        .border(1.0, p.border)
+        .child(top);
+    if expanded && !b.files.is_empty() {
+        let mut flist = col()
+            .w_full()
+            .pt(6.0)
+            .gap(2.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], p.border);
+        for f in &b.files {
+            flist = flist.child(
+                text(f.clone())
+                    .font(MICRO_MONO)
+                    .color(p.text_muted)
+                    .w_full()
+                    .truncate(),
+            );
+        }
+        bk_card = bk_card.child(flist);
+    }
+    bk_card
+}
+
 fn backups_section<S: 'static>(
     state: &RepairState,
     locked: bool,
@@ -1344,56 +1220,8 @@ fn backups_section<S: 'static>(
         );
     } else {
         for b in &state.backups {
-            let r_name = b.name.clone();
-            let d_name = b.name.clone();
-            let mut restore_btn = Button::new(i18n::repair_restore_btn())
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut S| {
-                    write(s).confirm = Some(ConfirmAction::RestoreBackup(r_name.clone()));
-                });
-            let mut delete_btn = Button::new(i18n::delete_label())
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut S| {
-                    write(s).confirm = Some(ConfirmAction::DeleteBackup(d_name.clone()));
-                });
-            if locked {
-                restore_btn = restore_btn.state(KitState::Disabled);
-                delete_btn = delete_btn.state(KitState::Disabled);
-            }
-            backups_card = backups_card.child(
-                row()
-                    .key(format!("backup-{}", b.name))
-                    .w_full()
-                    .padding(10.0)
-                    .gap(10.0)
-                    .center_y()
-                    .radius(radius::SM)
-                    .fill(p.sunken)
-                    .border(1.0, p.border)
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text(b.created_label.clone())
-                                    .font(type_::LABEL)
-                                    .color(p.text),
-                            )
-                            .child(
-                                text(i18n::repair_backup_meta(
-                                    b.file_count,
-                                    &fmt_bytes(b.total_bytes),
-                                ))
-                                .font(MICRO_MONO)
-                                .color(p.text_subtle),
-                            ),
-                    )
-                    .child(restore_btn.build(kit))
-                    .child(delete_btn.build(kit)),
-            );
+            let expanded = state.expanded_backups.contains(&b.name);
+            backups_card = backups_card.child(backup_row_card(b, expanded, locked, p, kit, write));
         }
     }
     backups_card
@@ -1524,7 +1352,6 @@ pub(crate) fn view<S: 'static>(
         ));
 
     page = status_banners(page, state, game_running, p, kit, hooks);
-
     page = page.child(summary_strip(state, auto_fix, p, kit, hooks));
 
     let review_badge = state.review_badge_count();
@@ -1549,7 +1376,17 @@ pub(crate) fn view<S: 'static>(
                         1 => RepairTab::Conflicts,
                         _ => RepairTab::HealthAndBackups,
                     };
-                    write(s).tab = next;
+                    let should_analyze = {
+                        let r = write(s);
+                        r.tab = next;
+                        next == RepairTab::Conflicts
+                            && r.review.is_none()
+                            && !r.analyzing_review
+                            && !r.mods.is_empty()
+                    };
+                    if should_analyze {
+                        load_combined_review(s, hooks);
+                    }
                 })
                 .build(kit),
         ),
