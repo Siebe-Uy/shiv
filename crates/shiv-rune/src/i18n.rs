@@ -78,11 +78,6 @@ pub(crate) fn locales() -> &'static [LocaleInfo] {
     I18N.locales()
 }
 
-#[cfg(test)]
-pub(crate) fn active_id() -> &'static str {
-    I18N.info().id()
-}
-
 fn tr(key: Key) -> &'static str {
     I18N.text(key)
 }

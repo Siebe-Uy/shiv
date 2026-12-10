@@ -504,7 +504,7 @@ fn preview_commands_card<S: 'static>(
                             ButtonVariant::Outline
                         })
                         .control_size(ControlSize::Regular)
-                        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                        .on_press(move |s: &mut S, tx: &mut Tx| {
                             tx.copy(copy_cmd.clone());
                             write(s).copied_feedback = true;
                         })

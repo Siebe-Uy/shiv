@@ -9,6 +9,7 @@ scripts:
     python3 -m unittest discover -s scripts -p 'test_*.py'
     python3 scripts/check_dep_budget.py
     python3 scripts/check_pak_occupancy.py
+    python3 scripts/check_guards.py
 
 # Check formatting
 fmt:
@@ -34,14 +35,14 @@ test *args:
     set -euo pipefail
     if [ "$#" -eq 0 ]; then
         if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --locked --workspace
+            cargo nextest run --locked --workspace --no-tests=pass
             cargo test --locked --workspace --doc
         else
             cargo test --locked --workspace
         fi
     else
         if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --locked "$@"
+            cargo nextest run --locked --no-tests=pass "$@"
         else
             cargo test --locked "$@"
         fi

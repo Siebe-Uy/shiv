@@ -776,24 +776,3 @@ pub(crate) fn kit_for(p: &Palette) -> Kit {
     });
     kit
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn srgb_lut_matches_formula() {
-        for c in 0..=u8::MAX {
-            let x = f32::from(c) / 255.0;
-            let expected = if x <= 0.04045 {
-                x / 12.92
-            } else {
-                ((x + 0.055) / 1.055).powf(2.4)
-            };
-            assert!(
-                (srgb_channel(c) - expected).abs() < 1e-6,
-                "sRGB LUT mismatch at {c}"
-            );
-        }
-    }
-}

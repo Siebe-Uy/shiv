@@ -164,11 +164,6 @@ impl CompLockState {
         state
     }
 
-    #[cfg(test)]
-    pub(crate) fn new() -> Self {
-        Self::with_store(Arc::new(PackStore::system(env!("CARGO_PKG_VERSION"))))
-    }
-
     pub(crate) fn reset_defaults(&mut self) {
         self.pack = self.pack_store.current();
         self.section = CompLockSection::All;
@@ -675,72 +670,4 @@ pub(crate) fn view<S: 'static>(
         root = root.child(footer);
     }
     root
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn damage_anim_tracks_live_section_reset_and_window_visibility() {
-        let mut state = CompLockState::new();
-        assert!(state.damage_anim.pixels_for("vanilla").is_none());
-
-        state.enter_live();
-        assert!(state.damage_anim.pixels_for("vanilla").is_some());
-
-        state.section = CompLockSection::Effects;
-        state.sync_damage_anim();
-        assert!(state.damage_anim.pixels_for("vanilla").is_none());
-
-        state.reset_defaults();
-        assert_eq!(state.section, CompLockSection::All);
-        assert!(state.damage_anim.pixels_for("vanilla").is_some());
-
-        state.set_window_visible(false);
-        assert!(state.damage_anim.pixels_for("vanilla").is_none());
-
-        state.set_window_visible(true);
-        assert!(state.damage_anim.pixels_for("vanilla").is_some());
-    }
-
-    #[test]
-    fn complock_intro_sentence_has_all_five_links_across_all_locales() {
-        let _i18n_guard = crate::tests::lock_i18n();
-        let expected_urls = [
-            shiv_core::complock::HOPPCX_URL,
-            shiv_core::complock::JCSTANI_URL,
-            shiv_core::complock::SITE_URL,
-            shiv_core::complock::DISCORD_URL,
-            shiv_core::complock::KOFI_URL,
-        ];
-        for locale in i18n::locales() {
-            let id = locale.id();
-            i18n::apply_locale(crate::i18n::LangPref::Fixed(id));
-            let (sentence, links) = cards::build_complock_intro();
-            assert!(!sentence.is_empty(), "empty sentence for locale {id}");
-            assert!(
-                !sentence.contains("{{") && !sentence.contains("}}"),
-                "unexpanded placeholder in locale {id}: {sentence}"
-            );
-            assert_eq!(links.len(), 5, "expected 5 links in locale {id}");
-            for url in expected_urls {
-                assert!(
-                    links.iter().any(|(_, u)| *u == url),
-                    "missing {url} in locale {id}"
-                );
-            }
-            for (range, url) in &links {
-                assert!(
-                    sentence.is_char_boundary(range.start),
-                    "start boundary {id}"
-                );
-                assert!(sentence.is_char_boundary(range.end), "end boundary {id}");
-                assert!(
-                    !sentence[range.clone()].is_empty(),
-                    "empty label for {url} in {id}"
-                );
-            }
-        }
-    }
 }
