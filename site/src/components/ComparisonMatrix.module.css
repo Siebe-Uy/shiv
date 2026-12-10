@@ -1,7 +1,44 @@
 .wrapper {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 1.75rem;
+}
+
+.gapsBox {
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border);
+  padding-block: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.gapsTitle {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.gapsList {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.55rem 2rem;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+@media (min-width: 860px) {
+  .gapsList {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.gapsList strong {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .toolbar {

@@ -40,6 +40,7 @@
   width: 14px;
   height: 14px;
   flex-shrink: 0;
+  pointer-events: none;
 }
 
 .plus::before,

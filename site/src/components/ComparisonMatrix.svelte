@@ -4,7 +4,11 @@
     SegmentedControlIndicator,
     SegmentedControlItem,
   } from '@ui-sdk/svelte/segmented-control';
-  import { COMPARISON_ROWS, type ComparisonRow } from '../data/landing';
+  import {
+    COMPARISON_ROWS,
+    HONEST_GAPS,
+    type ComparisonRow,
+  } from '../data/landing';
   import styles from './ComparisonMatrix.module.css';
 
   type Filter = 'All' | ComparisonRow['category'];
@@ -19,6 +23,17 @@
 </script>
 
 <div class={styles.wrapper}>
+  <div class={styles.gapsBox}>
+    <h3 class={styles.gapsTitle}>Where Shiv is not good yet</h3>
+    <ul class={styles.gapsList}>
+      {#each HONEST_GAPS as gap (gap.title)}
+        <li>
+          <strong>{gap.title}:</strong> {gap.detail}
+        </li>
+      {/each}
+    </ul>
+  </div>
+
   <div class={styles.toolbar}>
     <SegmentedControl
       class={styles.filterControl}
@@ -27,9 +42,9 @@
       onValueChange={(next) => {
         if (
           next === 'All' ||
-          next === 'Runtime' ||
-          next === 'Mod library' ||
-          next === 'Competitive and CLI'
+          next === 'Modding' ||
+          next === 'Performance & config' ||
+          next === 'Maturity & extras'
         ) {
           category = next;
         }
@@ -37,10 +52,12 @@
     >
       <SegmentedControlIndicator class={styles.indicator} />
       <SegmentedControlItem class={styles.item} value="All">All</SegmentedControlItem>
-      <SegmentedControlItem class={styles.item} value="Runtime">Runtime</SegmentedControlItem>
-      <SegmentedControlItem class={styles.item} value="Mod library">Mod library</SegmentedControlItem>
-      <SegmentedControlItem class={styles.item} value="Competitive and CLI">
-        Competitive and CLI
+      <SegmentedControlItem class={styles.item} value="Modding">Modding</SegmentedControlItem>
+      <SegmentedControlItem class={styles.item} value="Performance & config">
+        Performance & config
+      </SegmentedControlItem>
+      <SegmentedControlItem class={styles.item} value="Maturity & extras">
+        Maturity & extras
       </SegmentedControlItem>
     </SegmentedControl>
   </div>
@@ -49,7 +66,7 @@
     <table class={styles.table}>
       <thead>
         <tr>
-          <th>Dimension</th>
+          <th>Area</th>
           <th>Deadlock Mod Manager</th>
           <th>Grimoire</th>
           <th class={styles.shivCol}>Shiv</th>
@@ -72,19 +89,19 @@
     <div class={styles.posItem}>
       <h3>Deadlock Mod Manager</h3>
       <p>
-        Fits players who want an all-in-one community suite with a server browser, firewall server picker, match stats, and Discord Rich Presence, and do not mind WebView memory usage.
+        Mature, all-in-one community suite with a server browser, server picker, match stats, Mod Foundry, Discord RPC, and signed Windows releases.
       </p>
     </div>
     <div class={styles.posItem}>
       <h3>Grimoire</h3>
       <p>
-        Fits cosmetic power users looking for a per-slot Hero Locker, live 3D particle previews, ability VFX recoloring, and skin shuffling.
+        Best choice for skins and cosmetics: Hero Locker, 3D model and particle previews, ability VFX recoloring, and mature profile management.
       </p>
     </div>
     <div class={styles.posItem}>
       <h3>Shiv</h3>
       <p>
-        Fits Linux, Steam Deck, and competitive players who want sub-millisecond search, deterministic post-patch repair, CompLock presets, and zero resident RAM once a match starts.
+        Started in November 2026 and still growing, but already strong if you want fast mod installing, built-in CompLock integration, and a light native UI.
       </p>
     </div>
   </div>

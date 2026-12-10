@@ -41,6 +41,9 @@ class BuildSiteDocsTests(unittest.TestCase):
         )
         self.assertNotIn("Development", got)
 
+    def test_changelog_template_has_no_literal_backslashes(self) -> None:
+        self.assertNotIn("\\", bsd.CHANGELOG_BODY_TEMPLATE)
+
     def test_build_site_docs_stages_all_manifest_targets_and_assets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -61,21 +64,18 @@ class BuildSiteDocsTests(unittest.TestCase):
             self.assertTrue((public_dir / "shiv-banner-dark.png").is_file())
             self.assertTrue((public_dir / "shiv-mark.svg").is_file())
             self.assertTrue((public_dir / "favicon.svg").is_file())
+            self.assertTrue((public_dir / "shiv-complock.webp").is_file())
 
-            self.assertIn("../history/", (out / "performance" / "results.md").read_text())
-            self.assertIn("../results/", (out / "performance" / "history.md").read_text())
+            self.assertIn("docs/perf-history.md", (out / "benchmarks.md").read_text())
             self.assertIn("## v0.21.0", (out / "changelog.md").read_text())
-
-            design_text = (out / "design.md").read_text(encoding="utf-8")
-            self.assertTrue(design_text.startswith("---\ntitle: \"Shiv Design System\""))
-            after_fm = bsd.strip_frontmatter(design_text).lstrip()
-            self.assertFalse(after_fm.startswith("---"))
-            self.assertNotIn("version: 0.21.0\nname: Shiv", design_text)
 
             meta_data = json.loads(meta.read_text(encoding="utf-8"))
             self.assertEqual(meta_data["base"], "/shiv")
             self.assertEqual(meta_data["repo"], "baxter-society/shiv")
-            self.assertGreaterEqual(len(meta_data["docs"]), 10)
+            self.assertEqual(
+                [doc["slug"] for doc in meta_data["docs"]],
+                ["features", "install", "comparison", "benchmarks", "changelog"],
+            )
 
             for doc in meta_data["docs"]:
                 slug = str(doc["slug"])

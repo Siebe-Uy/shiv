@@ -9,69 +9,29 @@
   <img alt="Platform: Linux and Windows" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-c9a84c?labelColor=121110">
 </p>
 
-**Shiv** is a mod manager for
-[Deadlock](https://store.steampowered.com/app/1422450/Deadlock/) — native,
-GPU-accelerated, and fast. No Electron, no Chromium web engine: a compact
-native binary that opens cleanly and stays responsive. Linux and Windows.
+**Shiv** is a native Rust mod manager for
+[Deadlock](https://store.steampowered.com/app/1422450/Deadlock/) (Linux and Windows; best tested on Linux). No Electron or WebView — just a fast native GPU app focused on installing mods, built-in CompLock integration, and low resource usage.
 
-## What you get
+> **Project maturity:** Shiv started in November 2026 and is much newer than Deadlock Mod Manager and Grimoire, so it can still have occasional bugs — though it ships with a comprehensive automated test suite and bugs get fixed quickly. There is no 3D model viewer or mature skin tooling (use Grimoire for skins), and profile switching is still lightly tested. See [docs/comparison.md](docs/comparison.md) for an honest breakdown.
 
-- **Browse and search** the Deadlock Mods catalog — 10,000+ mods with
-  thumbnails, hero and category filters, sorting, and a search that
-  answers as you type.
-- **Install** mods from the catalog, from a zip/rar/7z/VPK file, from a
-  dropped file, or from a pasted link (GameBanana page, 1-click link,
-  direct download). Each install shows progress, speed, cancel and
-  retry, and lands in your **Activity** history.
-- **Update everything** from Installed: one button checks every mod
-  against its source and updates what changed, in place.
-- **Shiv updates itself** where it can: the AppImage, portable `.exe`,
-  and Windows installer fetch the new release, check its minisign signature,
-  and apply it from the app. Flatpak, Nix, and distro/AUR packages (`/usr/bin/shiv`)
-  point you to your package manager instead.
-- **Mod pages** with an image gallery, description, files, changelog,
-  comments, and the author's support links.
-- **CompLock built in** ([deadlockconfig.com](https://deadlockconfig.com/)):
-  stage CompLock engine settings (and restore your `gameinfo.gi` backup or
-  remove CompLock any time), install their published HUD++/pak packages
-  CRC-checked with live build links and HP Bars / Hitsound detection, and
-  receive compatible pack updates automatically without waiting on an app release.
-- **Crosshair editor** with a live preview, and **performance presets**
-  (pretty, balanced, sweaty, potato) with per-setting tweaks, written to
-  the game's config.
-- **Themes, languages & tracker profile links**: switch themes live (including
-  System / OS accent & live Omarchy sync, Brass Noir, CompLock, Deadchaps,
-  Statlocker, Cursed Jade), Light/Dark mode, and 8 UI languages (`en`, `de`,
-  `nl`, `fr`, `es`, `ru`, `zh-hans`, `ja`), hide unused sidebar sections, and
-  auto-detect local Steam accounts for Deadlock tracker links.
-- **Profiles** — separate mod sets with their own addons folders, switch
-  any time.
-- **Health check and repair**: finds truncated or broken mods and fixes
-  them after game updates, with a preview before anything changes.
-- **Move your library** between mod managers (Deadlock Mod Interchange
-  bundles) — imports adopt files already in place.
-- **Launch** the game through Steam with your mods, or without them.
-- NSFW mods stay blurred until you turn them on; the choice resets every
-  session.
+## Main features
 
-## Why it feels fast
+- **Install and update mods:** Browse and search 13,000+ Deadlock mods (with local cache and GameBanana fallback), drag and drop `.zip`/`.rar`/`.7z`/`.vpk` files, or paste GameBanana / 1-click / direct download links. Update installed mods in place, catch file conflicts, and overflow past Source 2's 99-pak limit.
+- **CompLock built in ([deadlockconfig.com](https://deadlockconfig.com/)):** CompLock is Deadlock's competitive performance pack (~50% higher FPS). Shiv detects CompLock config and mod updates and updates them directly in place without replacing your `gameinfo.gi` or forcing manual pak file swaps, and loads custom HP Bar and Hitsound builds from the web builder straight into Shiv.
+- **Much faster and lighter than the competition:** Native Rust GPU UI that beats both DMM and Grimoire on startup (`44 ms` vs `203 ms` / `529 ms`), RAM (`175 MB` PSS vs `752 MB` / `594 MB`), and background CPU (`0.008%` vs `6.04%` / `1.96%`). See [docs/perf-results.md](docs/perf-results.md). Once your mods are installed, you can launch Deadlock straight from Steam.
+- **Extra tools:** Searchable `gameinfo.gi` ConVar editor with built-in FPS presets (`Pretty`, `Balanced`, `Sweaty`, `Potato`), themes (including live OS/Omarchy accent sync) & 8 languages, post-patch mod repair with preview/undo, crosshair editor, and early profile support.
 
-- **~158 MB PSS / ~232 MB RSS (`~67 MB` private heap)** warm idle on Linux
-  with the full catalog and GPU compositor active (`0 kB` 60 s leak growth;
-  `~92–93 MB` private heap during active full-list scroll) — not gigabytes of
-  Chromium tabs.
-- **GPU-accelerated UI** powered by Rune (`wgpu`) with virtualized mod
-  rows (`0` frames over 16 ms across 60 s full-catalog scroll at 120 Hz; `1.31–1.32 ms`
-  p50 / `2.15–2.18 ms` p99 / `8.63–8.71 ms` max CPU) and scroll-settled preview streaming (`MAX_COMPLETED = 24`).
-- **Sub-millisecond search & sort** (`0.28–0.43 ms` median frame CPU per
-  keystroke over the full catalog index with zero-copy borrowed filtering).
-- **Single compact native binary** (`~43.1 MiB` stripped Linux ELF; no bundled
-  Electron or web engine).
+## Benchmarks (Linux / Wayland, all 3 apps running)
 
-Regression gates for catalog indexing, `gameinfo`/pak allocation ceilings,
-release dependency budgets, and Rune hardware baselines on `lea` live in
-[docs/code-quality.md](docs/code-quality.md), [docs/proof-plan.md](docs/proof-plan.md),
-and [docs/perf-results.md](docs/perf-results.md).
+Median of 3 runs on the same machine (`lea`: Ryzen 7 9800X3D, RTX 4090, NixOS/Hyprland) via [`scripts/bench_compare.py`](scripts/bench_compare.py). Full details in [docs/perf-results.md](docs/perf-results.md).
+
+| Metric | DMM (`2.4.0`) | Grimoire (`1.35.1`) | **Shiv (`0.21.0`)** |
+| --- | --- | --- | --- |
+| Startup to window mapped | `203 ms` | `529 ms` | **`44 ms`** |
+| Background RAM (PSS / RSS, 60 s) | `752 MB` / `1,049 MB` | `594 MB` / `1,099 MB` | **`175 MB` / `258 MB`** |
+| Background CPU (60 s idle) | `3.62 s` (`6.04%`) | `1.17 s` (`1.96%`) | **`0.005 s` (`0.008%`)** |
+| GPU VRAM (FG / BG) | `6 MiB` / `6 MiB` | `103 MiB` / `103 MiB` | **`65 MiB` / `49 MiB`** |
+| Package / Nix runtime closure | `76 MB` / `1.2 GiB` | `163 MB` / `1.6 GiB` | **`48 MB` / `148 MiB`** |
 
 ## Install
 
@@ -79,14 +39,10 @@ and [docs/perf-results.md](docs/perf-results.md).
 
 Download from the [latest release](../../releases/latest):
 
-- `Shiv-<version>-x64-setup.exe` — installer with a Start menu entry and
-  an uninstaller (per user, no admin rights).
-- `Shiv-<version>-x64-portable.exe` — one file, run it from anywhere.
+- `Shiv-<version>-x64-setup.exe` — per-user installer (no admin rights required).
+- `Shiv-<version>-x64-portable.exe` — standalone portable binary.
 
-The files are not code-signed yet, so SmartScreen may warn you: choose
-**More info**, then **Run anyway**. Each file on the release page has a
-`.minisig` (minisign signature) and a `.sha256` next to it if you want to verify it. See the
-[Code signing policy](CODE-SIGNING-POLICY.md) for planned Authenticode signing.
+Windows binaries are not Authenticode-signed yet, so SmartScreen may warn you (**More info → Run anyway**). Every release includes `.minisig` and `.sha256` verification files. See [CODE-SIGNING-POLICY.md](CODE-SIGNING-POLICY.md).
 
 ### Linux: AppImage
 
@@ -102,10 +58,8 @@ flatpak install --user Shiv-*-x86_64.flatpak
 flatpak run io.github.baxter_society.shiv
 ```
 
-Reaches the default Steam folders (native and Flatpak Steam). For a
-Steam library on another drive:
+Reaches the default Steam folders (native and Flatpak Steam). For a Steam library on another drive:
 `flatpak override --user --filesystem=/path/to/library io.github.baxter_society.shiv`.
-Inside the sandbox Shiv cannot see whether Deadlock is already running.
 
 ### Nix
 
@@ -113,62 +67,22 @@ Inside the sandbox Shiv cannot see whether Deadlock is already running.
 nix run github:baxter-society/shiv
 ```
 
-In a flake config, add the input once:
-
-```nix
-inputs.shiv.url = "github:baxter-society/shiv";
-```
-
 ### Arch Linux (AUR)
 
-**Not published yet** (AUR registration is paused). Until then, use the
-AppImage above, or build the draft from `packaging/aur/` yourself.
+Not published yet (AUR registration is paused). Use the AppImage above or build from `packaging/aur/`.
 
-Shiv finds your Deadlock install through the Steam library on its own.
-
-## For developers
+## Development
 
 ```sh
 git clone https://github.com/baxter-society/shiv.git
 cd shiv
 nix develop                # pinned toolchain + Wayland/fontconfig/Vulkan libs
 cargo run --release -p shiv-rune
-cargo test --workspace     # the full suite
+cargo test --workspace
 ```
 
-Without Nix you need a recent stable Rust (edition 2024) and the usual
-Wayland/X11, `libxkbcommon`, `fontconfig`, and Vulkan/Mesa libraries. On macOS
-(dev only, not shipped) export `CC=/usr/bin/cc CXX=/usr/bin/cc` for the
-unrar C++ build.
+Contributor rules and engineering docs: [AGENTS.md](AGENTS.md), [docs/code-quality.md](docs/code-quality.md), [docs/proof-plan.md](docs/proof-plan.md).
 
-| Crate | Purpose |
-|---|---|
-| `shiv-rune` | Primary Rune GPU desktop frontend (`crates/shiv-rune`), themes, and i18n |
-| `shiv-app` | UI-agnostic app logic: game locator, worker runtime, `PackStore`, thumbnail pool, CLI, link classification |
-| `shiv-core` | Game detection, install, load order, profiles, health checks, launch, crosshair, performance, interchange, registries, CompLock |
-| `shiv-api` | Clients for the Deadlock Mods API, GameBanana, and native `dmm-source` registries |
-| `shiv-repair` | Content repair for VPKs broken by game updates |
-| `vpkmanager`, `vpk-parser`, `kv-parser`, `source2-model` | VPK, KeyValues and Source 2 parsing, derived from the Deadlock Mod Manager |
+## License & credits
 
-The rules of the codebase are enforced by the build, not by review: no
-panics on production paths, nothing blocks the UI thread, allocation
-ceilings and invariant tests on the hot paths, and every push runs the
-gates. Every rule traces to the bug that created it in
-[docs/code-quality.md](docs/code-quality.md); the measurement law is
-[docs/proof-plan.md](docs/proof-plan.md); how to work in this repo is
-[AGENTS.md](AGENTS.md). Packaging lives in [`packaging/`](packaging/),
-brand assets in [`style/`](style/README.md).
-
-## License
-
-Shiv is free software under the [GNU General Public License
-v3.0](LICENSE) (`GPL-3.0`).
-
-## Credits
-
-[luxus](https://github.com/luxus) is a major contributor to Shiv, especially
-its performance work and many of its features. Thanks also to the
-[Deadlock Mod Manager](https://github.com/deadlock-mod-manager/deadlock-mod-manager)
-developers for their work and API. Mod data comes from the
-[Deadlock Mods](https://deadlockmods.app) API, which mirrors
-[GameBanana](https://gamebanana.com). Not affiliated with Valve.
+GPL-3.0 ([LICENSE](LICENSE)). Mod data comes from the [Deadlock Mods](https://deadlockmods.app) API and [GameBanana](https://gamebanana.com). Thanks to [luxus](https://github.com/luxus) and the [Deadlock Mod Manager](https://github.com/deadlock-mod-manager/deadlock-mod-manager) team. Not affiliated with Valve.

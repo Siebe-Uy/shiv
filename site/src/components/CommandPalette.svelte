@@ -99,9 +99,9 @@
       <CommandList class={styles.list}>
         <CommandGroup>
           <CommandGroupLabel class={styles.groupLabel}>Documentation</CommandGroupLabel>
-          <CommandItem class={styles.item} value={`nav:${homeHref}`} keywords={['home', 'overview', 'workbench']}>
+          <CommandItem class={styles.item} value={`nav:${homeHref}`} keywords={['home', 'overview']}>
             <CommandItemText>Home</CommandItemText>
-            <span class={styles.meta}>Landing</span>
+            <span class={styles.meta}>Home</span>
           </CommandItem>
           {#each docs as doc (doc.href)}
             <CommandItem

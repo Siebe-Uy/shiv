@@ -51,34 +51,8 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/git-cliff.tar.gz" "$GIT_CLIFF_URL"
           echo "$GIT_CLIFF_SHA256  $RUNNER_TEMP/git-cliff.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/git-cliff.tar.gz" -C "$RUNNER_TEMP/git-cliff" --strip-components=1
+          echo "$RUNNER_TEMP/git-cliff" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/git-cliff/git-cliff" --version
-      - name: Generate full changelog from commits
-        run: |
-          set -euo pipefail
-          body=$(cat <<'EOF'
-          {%- if commits | length > 0 -%}
-          {%- if version %}
-          ## [{{ version }}](https://github.com/<REPO>/releases/tag/{{ version }}) — {{ timestamp | date(format="%Y-%m-%d") }}
-          {%- else %}
-          ## Unreleased
-          {%- endif %}
-
-          {% for entry in commits | commit_groups(groups=commit_parsers_groups) %}\
-          ### {{ entry.group | striptags | trim | upper_first }}
-
-          {% for commit in entry.commits %}\
-          - {% if commit.breaking %}**Breaking change:** {% endif %}{{ commit.message | upper_first }}
-          {% endfor %}
-          {% endfor %}\
-          {% if previous.version and version %}\
-          **Full Changelog**: [{{ previous.version }}...{{ version }}](https://github.com/<REPO>/compare/{{ previous.version }}...{{ version }})
-
-          {% endif %}
-          {%- endif -%}
-          EOF
-          )
-          "$RUNNER_TEMP/git-cliff/git-cliff" --strip header --body "$body" \
-            | sed "s|<REPO>|$GITHUB_REPOSITORY|g" > "$RUNNER_TEMP/changelog.md"
       - name: Stage Astro site content and assets
         run: |
           python3 scripts/build_site_docs.py \
@@ -86,8 +60,7 @@ jobs:
             --meta site/src/generated/site-meta.json \
             --public site/public/assets \
             --base "$SITE_BASE" \
-            --repo "$GITHUB_REPOSITORY" \
-            --changelog-file "$RUNNER_TEMP/changelog.md"
+            --repo "$GITHUB_REPOSITORY"
       - name: Install site dependencies
         working-directory: site
         run: npm ci
