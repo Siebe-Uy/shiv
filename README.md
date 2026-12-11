@@ -64,16 +64,16 @@ Reaches the default Steam folders (native and Flatpak Steam). For a Steam librar
 
 ### NixOS & Nix (Flake)
 
-Try Shiv without installing:
+Prebuilt Linux binaries are cached at `https://baxter-society.cachix.org` (public key `baxter-society.cachix.org-1:le3uet/jxkgxY3mEnUgG3pr1R9f0UPQ+PmX+jaOsPA4=`). Pass `--accept-flake-config` to pull from it without editing your Nix config:
 
 ```sh
-nix run github:baxter-society/shiv
+nix run --accept-flake-config github:baxter-society/shiv
 ```
 
 Or install it into your user profile:
 
 ```sh
-nix profile install github:baxter-society/shiv
+nix profile install --accept-flake-config github:baxter-society/shiv
 ```
 
 For a declarative NixOS or Home Manager setup, add Shiv as a flake input:
@@ -102,6 +102,15 @@ For a declarative NixOS or Home Manager setup, add Shiv as a flake input:
 
 The flake exports `packages.<system>.default` (alias `packages.<system>.shiv`) for `x86_64-linux` and `aarch64-linux`, including the `.desktop` entry, application icon, and patched runtime RPATH (`wayland`, `vulkan-loader`, `libxkbcommon`, `fontconfig`, `dbus`). For Home Manager, add the same package to `home.packages`. Update later with `nix flake update shiv`.
 
+To trust the binary cache permanently on NixOS:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://baxter-society.cachix.org" ];
+  extra-trusted-public-keys = [ "baxter-society.cachix.org-1:le3uet/jxkgxY3mEnUgG3pr1R9f0UPQ+PmX+jaOsPA4=" ];
+};
+```
+
 ### Arch Linux (AUR)
 
 Not published yet (AUR registration is paused). Use the AppImage above or build from `packaging/aur/`.
@@ -111,6 +120,9 @@ Not published yet (AUR registration is paused). Use the AppImage above or build 
 ```sh
 git clone https://github.com/baxter-society/shiv.git
 cd shiv
+direnv allow               # auto-loads devenv (or flake) on cd
+# or manually:
+devenv shell               # fast cached dev shell (pinned toolchain + libs + mold)
 nix develop                # pinned toolchain + Wayland/fontconfig/Vulkan libs
 cargo run --release -p shiv-rune
 cargo test --workspace
