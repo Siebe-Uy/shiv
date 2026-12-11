@@ -30,8 +30,8 @@ pub use gameinfo::{
     store_gameinfo_record,
 };
 pub(crate) use gameinfo::{
-    backup_gameinfo, edit_error, lock_gameinfo, parse_doc, parse_options, read_text, rel, resolve,
-    sibling,
+    backup_gameinfo, edit_error, lock_gameinfo, parse_doc, parse_options,
+    preserve_live_search_paths, read_text, rel, resolve, sibling,
 };
 
 use std::io;

@@ -11,7 +11,7 @@ use shiv_core::addons;
 use shiv_core::game;
 use shiv_core::health::{self, Finding, QuarantinedFile};
 use shiv_core::install::InstallGuard;
-use shiv_core::mount::fix_addons_mount;
+use shiv_core::mount::sync_shard_mounts;
 use shiv_core::sidecar;
 use shiv_repair::{
     BackupSummary, CombinedReview, FixReport, LocalizationResolution,
@@ -896,14 +896,14 @@ fn run_folder_task<S: 'static>(s: &mut S, hooks: Hooks<S>, op: FolderOp) {
             let paths = locate_game().map_err(|e| e.to_string())?;
             match op {
                 FolderOp::FixAllSafe => {
-                    fix_addons_mount(&paths).map_err(|e| e.to_string())?;
+                    sync_shard_mounts(&paths).map_err(|e| e.to_string())?;
                     let rep = health::clean_partials_with(&paths, game_running_here)?;
                     Ok(i18n::repair_health_fixed_all_banner(
                         rep.removed_partials.len(),
                     ))
                 }
                 FolderOp::FixMount => {
-                    fix_addons_mount(&paths).map_err(|e| e.to_string())?;
+                    sync_shard_mounts(&paths).map_err(|e| e.to_string())?;
                     Ok(i18n::repair_health_mount_fixed().into())
                 }
                 FolderOp::CleanPartials => {
