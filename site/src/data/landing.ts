@@ -41,12 +41,18 @@ export interface DownloadAsset {
   primary?: boolean;
 }
 
+export interface CommandBlock {
+  id: string;
+  label: string;
+  code: string;
+}
+
 export interface InstallMethod {
   id: 'linux' | 'windows' | 'nixos' | 'source' | 'cli';
   label: string;
   summary: string;
   downloads?: DownloadAsset[];
-  commands?: string;
+  blocks?: CommandBlock[];
   note: string;
 }
 
@@ -335,13 +341,18 @@ export function getInstallMethods(
           'Sandboxed x86_64 bundle for Flathub runtime',
         ),
       ],
-      commands: `# AppImage
-chmod +x Shiv-${version}-x86_64.AppImage
-./Shiv-${version}-x86_64.AppImage
-
-# Flatpak
-flatpak install --user Shiv-${version}-x86_64.flatpak
-flatpak run io.github.baxter_society.shiv`,
+      blocks: [
+        {
+          id: 'linux-appimage',
+          label: 'Run AppImage',
+          code: `chmod +x Shiv-${version}-x86_64.AppImage\n./Shiv-${version}-x86_64.AppImage`,
+        },
+        {
+          id: 'linux-flatpak',
+          label: 'Install and run Flatpak',
+          code: `flatpak install --user Shiv-${version}-x86_64.flatpak\nflatpak run io.github.baxter_society.shiv`,
+        },
+      ],
       note: 'On NixOS? Switch to the NixOS / Nix tab for declarative flake setup. For Flatpak Steam libraries on another drive, see the Install guide.',
     },
     {
@@ -368,14 +379,21 @@ flatpak run io.github.baxter_society.shiv`,
       label: 'NixOS / Nix',
       summary:
         'Try Shiv immediately or add the flake to your NixOS / Home Manager configuration with desktop entry, icon, and patched Wayland/Vulkan runtime paths included.',
-      commands: `# Try once without installing (pulls from baxter-society.cachix.org)
-nix run --accept-flake-config github:baxter-society/shiv
-
-# Or install into your user profile
-nix profile install --accept-flake-config github:baxter-society/shiv
-
-# Declarative NixOS / Home Manager (flake.nix)
-{
+      blocks: [
+        {
+          id: 'nixos-run',
+          label: 'Try once without installing (uses baxter-society.cachix.org)',
+          code: 'nix run --accept-flake-config github:baxter-society/shiv',
+        },
+        {
+          id: 'nixos-profile',
+          label: 'Install into your user profile',
+          code: 'nix profile install --accept-flake-config github:baxter-society/shiv',
+        },
+        {
+          id: 'nixos-flake',
+          label: 'Declarative NixOS / Home Manager (flake.nix)',
+          code: `{
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     shiv.url = "github:baxter-society/shiv";
@@ -400,25 +418,69 @@ nix profile install --accept-flake-config github:baxter-society/shiv
     };
   };
 }`,
-      note: 'Prebuilt Linux binaries are cached at baxter-society.cachix.org. The flake exports packages.<system>.default (and .shiv) for x86_64-linux / aarch64-linux, bundling the desktop entry, icon, and runtime RPATH (Wayland, Vulkan, fontconfig, libxkbcommon, dbus). For Home Manager, put the same package in home.packages. Run nix flake update shiv to update.',
+        },
+        {
+          id: 'nixos-appimage-config',
+          label: 'Prefer AppImage on NixOS? Enable binfmt in configuration.nix',
+          code: `programs.appimage = {\n  enable = true;\n  binfmt = true;\n};`,
+        },
+        {
+          id: 'nixos-appimage-run',
+          label: 'Or run the AppImage once via appimage-run',
+          code: `nix run nixpkgs#appimage-run -- ./Shiv-${version}-x86_64.AppImage`,
+        },
+      ],
+      note: 'Prebuilt Linux binaries are cached at baxter-society.cachix.org. The flake exports packages.<system>.default (and .shiv) for x86_64-linux / aarch64-linux, bundling the desktop entry, icon, and runtime RPATH (Wayland, Vulkan, fontconfig, libxkbcommon, dbus). For Home Manager, put the same package in home.packages and run nix flake update shiv to update. If you prefer the self-updating AppImage from the Linux tab, enabling programs.appimage.binfmt = true lets you run ./Shiv-...AppImage directly.',
     },
     {
       id: 'source',
       label: 'From source',
       summary: 'Build with stable Rust (Linux, Windows, or macOS) or the repository Nix / devenv shell.',
-      commands: `git clone https://github.com/baxter-society/shiv.git
-cd shiv
-cargo build --release --locked -p shiv-rune --bin shiv`,
+      blocks: [
+        {
+          id: 'source-build',
+          label: 'Clone and build',
+          code: `git clone https://github.com/baxter-society/shiv.git\ncd shiv\ncargo build --release --locked -p shiv-rune --bin shiv`,
+        },
+        {
+          id: 'source-devenv',
+          label: 'Linux dev shell (direnv + devenv)',
+          code: 'direnv allow',
+        },
+        {
+          id: 'source-nix-develop',
+          label: 'Or enter the Nix dev shell directly',
+          code: 'nix develop',
+        },
+      ],
       note: 'On Linux, direnv allow, devenv shell, or nix develop provides the pinned Rust toolchain plus Wayland, Vulkan, fontconfig, libxkbcommon, and dbus libraries.',
     },
     {
       id: 'cli',
       label: 'CLI',
       summary: 'Optional terminal commands for status, updates, repair, and profiles.',
-      commands: `shiv status
-shiv update
-shiv repair --apply
-shiv profiles list`,
+      blocks: [
+        {
+          id: 'cli-status',
+          label: 'Check installed mods and game path',
+          code: 'shiv status',
+        },
+        {
+          id: 'cli-update',
+          label: 'Update installed mods and CompLock',
+          code: 'shiv update',
+        },
+        {
+          id: 'cli-repair',
+          label: 'Repair broken mods after a game patch',
+          code: 'shiv repair --apply',
+        },
+        {
+          id: 'cli-profiles',
+          label: 'List mod profiles',
+          code: 'shiv profiles list',
+        },
+      ],
       note: 'Once your mods and configs are applied, you can launch Deadlock directly from Steam.',
     },
   ];

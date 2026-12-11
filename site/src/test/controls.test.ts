@@ -75,15 +75,19 @@ test('InstallTabs auto-detects OS, links direct downloads, and copies NixOS/CLI 
   const res = await agent.act({
     steps: [
       { ref: 'Install platforms', action: 'setValue', args: ['NixOS / Nix'] },
-      { ref: 'Copy NixOS / Nix commands', action: 'press' },
+      { ref: 'Copy Declarative NixOS / Home Manager (flake.nix)', action: 'press' },
       { ref: 'Install platforms', action: 'setValue', args: ['CLI'] },
-      { ref: 'Copy CLI commands', action: 'press' },
+      { ref: 'Copy Repair broken mods after a game patch', action: 'press' },
     ],
   });
   expect(res.ok, res.error?.message).toBe(true);
   expect(writeText).toHaveBeenCalledWith(expect.stringContaining('shiv.packages.'));
-  expect(writeText).toHaveBeenCalledWith(expect.stringContaining('shiv repair --apply'));
-  expect(screen.getByText('Copied CLI')).toBeTruthy();
+  expect(writeText).toHaveBeenCalledWith(expect.stringContaining('baxter-society.cachix.org'));
+  expect(writeText).toHaveBeenCalledWith('shiv repair --apply');
+  expect(
+    screen.getByRole('button', { name: 'Copied Repair broken mods after a game patch' }),
+  ).toBeTruthy();
+  expect(screen.getAllByText(/programs\.appimage/).length).toBeGreaterThan(0);
 });
 
 test('FaqAccordion expands and collapses sections via click and keyboard', async () => {
