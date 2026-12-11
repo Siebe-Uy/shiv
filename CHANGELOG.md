@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+## [0.29.0](https://github.com/baxter-society/shiv/compare/v0.28.0...v0.29.0) - 2026-12-11
+
+### Features
+- *(crosshair,repair)* port Grimoire studio, fix TopBar labels, and sign on-demand VData history ([#91](https://github.com/baxter-society/shiv/pull/91))
+- *(config)* unify Config section with Gameinfo.gi, Autoexec.cfg, and Launch Options ([#93](https://github.com/baxter-society/shiv/pull/93))
 ## [0.28.0](https://github.com/baxter-society/shiv/compare/v0.27.1...v0.28.0) - 2026-12-11
 
 ### Features
