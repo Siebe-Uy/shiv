@@ -91,7 +91,7 @@ pub(crate) use crate::state_hooks::{
 use crate::state_hooks::{on_key_capture_event, on_window_focus};
 use crate::state_settings::format_steam_launch_cmd;
 use crate::state_sources::{SourceMeta, fetch_sources_blocking};
-use crate::theme::{CachedTheme, DEFAULT_MONO_FAMILY, DEFAULT_SANS_FAMILY, FontChoice, ThemeId};
+use crate::theme::{CachedTheme, DEFAULT_MONO_FAMILY, DEFAULT_SANS_FAMILY};
 use crate::updater::UpdaterState;
 
 const DEFAULT_API_URL: &str = "https://api.deadlockmods.app/api";
@@ -628,8 +628,8 @@ impl State {
     pub(crate) fn refresh_omarchy_theme(&mut self) {
         if self.boot.is_sample()
             || self.omarchy_refreshing
-            || (self.prefs.theme != ThemeId::System
-                && self.prefs.font != FontChoice::System
+            || (self.prefs.theme != theme::ThemeId::System
+                && self.prefs.font != theme::FontChoice::System
                 && self.screen != Screen::Settings)
         {
             return;
@@ -648,7 +648,7 @@ impl State {
                         && s.omarchy_theme != next
                     {
                         s.omarchy_theme = next;
-                        if s.prefs.font == FontChoice::System {
+                        if s.prefs.font == theme::FontChoice::System {
                             s.apply_fonts(tx);
                         }
                     }
