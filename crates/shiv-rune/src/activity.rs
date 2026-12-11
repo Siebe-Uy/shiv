@@ -558,12 +558,8 @@ fn active_row<S: 'static>(item: &ActiveTransfer, p: &Palette, kit: &Kit, hooks: 
                 ))
                 .child(action),
         );
-    if matches!(
-        item.phase,
-        TransferPhase::Downloading | TransferPhase::Installing
-    ) {
-        let pct_opt = (item.phase == TransferPhase::Downloading).then_some(pct);
-        card = card.child(Progress::new(pct_opt).build(kit));
+    if item.phase == TransferPhase::Downloading && item.total.is_some_and(|t| t > 0) {
+        card = card.child(Progress::new(Some(pct)).build(kit));
     }
     card
 }

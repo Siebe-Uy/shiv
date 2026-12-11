@@ -18,7 +18,9 @@ use shiv_core::install::{InstallGuard, InstallMode, ModMeta, install_archives_wi
 use shiv_core::registry::{AddedSource, DownloadTrust, check_download};
 use shiv_core::sidecar;
 
-use super::{ActiveInstall, DownloadPickerEntry, DownloadPickerModal, Hooks, PickerInstallMode};
+use super::{
+    ActiveInstall, DownloadPickerEntry, DownloadPickerModal, Hooks, InstallPhase, PickerInstallMode,
+};
 use crate::activity::RetryTarget;
 use crate::conflict::ConflictOffer;
 use crate::i18n;
@@ -136,7 +138,7 @@ fn start_install_with_mode<S: 'static>(
         mod_id.clone(),
         ActiveInstall {
             pct: 0,
-            installing: true,
+            phase: InstallPhase::Fetching,
             file_step: None,
             cancel: Arc::clone(&cancel),
         },
@@ -406,8 +408,10 @@ fn download_one_entry_blocking<S: 'static>(
                 last_emit = Some(Instant::now());
                 let m2 = mid.clone();
                 h.update(move |app, _| {
-                    if let Some(inst) = write(app).active_installs.get_mut(&m2) {
-                        inst.pct = pct;
+                    if let Some(inst) = write(app).active_installs.get_mut(&m2)
+                        && inst.phase == InstallPhase::Downloading
+                    {
+                        inst.pct = inst.pct.max(pct);
                         inst.file_step = step;
                     }
                     write_act(app).update_progress(&m2, act_done, act_tot);
@@ -552,7 +556,7 @@ fn run_download_install_blocking<S: 'static>(
     let m_inst = mod_dto.id.clone();
     h_inst.update(move |app, _| {
         if let Some(inst) = write(app).active_installs.get_mut(&m_inst) {
-            inst.installing = true;
+            inst.phase = InstallPhase::Installing;
             inst.file_step = None;
         }
         write_act(app).mark_installing(&m_inst);
@@ -692,7 +696,7 @@ pub(super) fn download_and_install_files<S: 'static>(
         mod_id.clone(),
         ActiveInstall {
             pct: 0,
-            installing: false,
+            phase: InstallPhase::Downloading,
             file_step,
             cancel: Arc::clone(&cancel),
         },

@@ -3,6 +3,7 @@
 //! locking, GameBanana linking for unknown/local mods, and file drag-and-drop.
 
 mod cards;
+pub(crate) mod complock_meta;
 mod reorder;
 mod view;
 mod worker;
@@ -649,12 +650,12 @@ impl InstalledState {
         self.rows = vec![
             RowItem {
                 id: "complock-hud".into(),
-                name: "HUD++".into(),
+                name: "CompLock HUD++".into(),
                 author: Some("CompLock".into()),
                 hero: None,
                 category: Some("HUD".into()),
                 is_audio: false,
-                version: Some("6860".into()),
+                version: Some(i18n::complock_build_version("6860")),
                 notes: Some("Cumulative damage variant".into()),
                 display_blurb: "Cumulative damage variant".into(),
                 thumb_url: None,
@@ -760,7 +761,7 @@ fn row_matches_query(item: &RowItem, needle: &str) -> bool {
             .is_some_and(|p| p.to_ascii_lowercase().contains(needle))
 }
 
-type OpenLocalDetailFn<S> = fn(&mut S, String, Vec<(PathBuf, bool)>, Option<String>);
+type OpenLocalDetailFn<S> = fn(&mut S, &RowItem);
 
 /// Host hooks wiring Installed actions to Catalog/Browse, Activity, Conflict, CompLock, and Launch.
 pub(crate) struct Hooks<S: 'static> {
@@ -873,33 +874,17 @@ fn extract_row_facets(
     (author, hero, category, is_audio)
 }
 
-pub(super) fn build_row_item(
+fn resolve_raw_row_name(
     m: &InstalledMod,
-    _idx: usize,
-    addons_dir: &Path,
-    catalog: &[ModDto],
-    reg_sources: &[AddedSource],
-    pack: &PackLoad,
-) -> RowItem {
-    let sc = m.sidecar.as_ref();
-    let id = sc.map_or_else(
-        || {
-            m.vpks
-                .first()
-                .and_then(|v| v.file.file_name())
-                .and_then(|n| n.to_str())
-                .map_or_else(|| "unmanaged".to_owned(), |n| format!("file:{n}"))
-        },
-        |s| s.mod_id.clone(),
-    );
-    let (complock_title, builder_pak) = inspect_complock_facts(m, sc);
-    let is_complock_vpk = complock_title.is_some() || builder_pak.is_some();
-
-    let name = sc.map_or_else(
+    sc: Option<&sidecar::Sidecar>,
+    complock_title: Option<&str>,
+    builder_pak: Option<BuilderPak>,
+) -> String {
+    sc.map_or_else(
         || {
             builder_pak
                 .map(|b| b.display_name().to_owned())
-                .or_else(|| complock_title.clone())
+                .or_else(|| complock_title.map(ToOwned::to_owned))
                 .unwrap_or_else(|| {
                     m.vpks
                         .first()
@@ -910,7 +895,45 @@ pub(super) fn build_row_item(
                 })
         },
         |s| s.name.clone(),
-    );
+    )
+}
+
+fn resolve_row_id(m: &InstalledMod, sc: Option<&sidecar::Sidecar>) -> String {
+    sc.map_or_else(
+        || {
+            m.vpks
+                .first()
+                .and_then(|v| v.file.file_name())
+                .and_then(|n| n.to_str())
+                .map_or_else(|| "unmanaged".to_owned(), |n| format!("file:{n}"))
+        },
+        |s| s.mod_id.clone(),
+    )
+}
+
+fn collect_sorted_paks(m: &InstalledMod) -> (Vec<u32>, Option<String>) {
+    let mut pak_numbers: Vec<u32> = m.vpks.iter().filter_map(|v| v.pak).collect();
+    pak_numbers.sort_unstable();
+    let pak_label = format_pak_label(&pak_numbers);
+    (pak_numbers, pak_label)
+}
+
+pub(super) fn build_row_item(
+    m: &InstalledMod,
+    _idx: usize,
+    addons_dir: &Path,
+    catalog: &[ModDto],
+    reg_sources: &[AddedSource],
+    pack: &PackLoad,
+) -> RowItem {
+    let sc = m.sidecar.as_ref();
+    let id = resolve_row_id(m, sc);
+    let (complock_title, builder_pak) = inspect_complock_facts(m, sc);
+    let is_complock_vpk = complock_title.is_some() || builder_pak.is_some();
+
+    let mut name = resolve_raw_row_name(m, sc, complock_title.as_deref(), builder_pak);
+    let mut version = sc.and_then(|s| s.version_label.clone().or_else(|| s.version.clone()));
+    let notes = sc.and_then(|s| s.notes.clone());
     let cat_match = sc.and_then(|s| catalog.iter().find(|c| c.id == s.mod_id));
     let (source_kind, source_label) = classify_source(sc, reg_sources, is_complock_vpk);
     let published = published_for_mod(
@@ -928,25 +951,47 @@ pub(super) fn build_row_item(
     );
     let (has_update, update_label) =
         compute_update_info(sc, cat_match, Some(&published), drift_state);
-    let version = sc.and_then(|s| s.version_label.clone().or_else(|| s.version.clone()));
-    let notes = sc.and_then(|s| s.notes.clone());
-    let display_blurb = format_display_blurb(m, cat_match, notes.as_deref(), version.as_deref());
-    let thumb_url = sc
+    let mut thumb_url = sc
         .and_then(|s| s.thumbnail_url.clone())
+        .filter(|u| !u.trim().is_empty())
         .or_else(|| {
             cat_match
                 .and_then(shiv_api::ModDto::effective_thumbnail_url)
                 .map(ToOwned::to_owned)
-        })
-        .or_else(|| complock_thumb_url(&id, complock_title.as_deref(), pack));
+        });
 
-    let mut pak_numbers: Vec<u32> = m.vpks.iter().filter_map(|v| v.pak).collect();
-    pak_numbers.sort_unstable();
-    let pak_label = format_pak_label(&pak_numbers);
+    let (pak_numbers, pak_label) = collect_sorted_paks(m);
     let position_locked = sc
         .and_then(|s| s.position_locked)
         .unwrap_or(source_kind == SourceKind::CompLock);
-    let (author, hero, category, is_audio) = extract_row_facets(sc, cat_match);
+    let (mut author, hero, mut category, mut is_audio) = extract_row_facets(sc, cat_match);
+
+    let mut blurb_override = None;
+    if source_kind == SourceKind::CompLock {
+        let cl = complock_meta::resolve(
+            &id,
+            &name,
+            complock_title.as_deref(),
+            builder_pak,
+            version.as_deref(),
+            notes.as_deref(),
+            pack,
+            MAX_BLURB_CHARS,
+        );
+        name = cl.name;
+        version = cl.version;
+        thumb_url = thumb_url.or(cl.thumb_url);
+        author = author.or(cl.author);
+        category = complock_meta::non_complock_category(category).or(cl.category);
+        is_audio = is_audio || cl.is_audio;
+        blurb_override = cl.compact_blurb;
+    }
+
+    let blurb_notes = notes
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .or(blurb_override.as_deref());
+    let display_blurb = format_display_blurb(m, cat_match, blurb_notes, version.as_deref());
 
     RowItem {
         id: id.clone(),
@@ -978,37 +1023,6 @@ pub(super) fn build_row_item(
         update_label,
         builder_pak,
     }
-}
-
-pub(super) fn complock_thumb_url(
-    id: &str,
-    complock_title: Option<&str>,
-    pack: &PackLoad,
-) -> Option<String> {
-    let suffix = id.strip_prefix(complock::MOD_PREFIX);
-    let is_hud = suffix == Some(complock::HUD_ID)
-        || complock_title.is_some_and(|t| t.eq_ignore_ascii_case("HUD++"));
-    if is_hud {
-        return pack
-            .hud()?
-            .shots
-            .first()
-            .and_then(|shot| complock::site_url(&shot.src));
-    }
-    let opt = suffix
-        .and_then(|opt_id| pack.options().iter().find(|o| o.id == opt_id))
-        .or_else(|| {
-            complock_title.and_then(|title| {
-                pack.options()
-                    .iter()
-                    .find(|o| o.title.eq_ignore_ascii_case(title))
-            })
-        })?;
-    opt.after
-        .as_deref()
-        .or_else(|| opt.pics.first().map(|p| p.src.as_str()))
-        .or(opt.before.as_deref())
-        .and_then(complock::site_url)
 }
 
 pub(super) fn published_for_mod(

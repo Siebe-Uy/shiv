@@ -4,9 +4,10 @@
 //! box, aspect kept). Generic over [`PixelBuffer`] so frontends write decoded
 //! pixels directly into their native buffer without an extra copy.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use shiv_api::ModDto;
 
@@ -18,12 +19,13 @@ pub const DISPLAY_H: u32 = 135;
 const MAX_DOWNLOAD: u64 = 10 * 1024 * 1024;
 /// Redirects followed per image (by hand, see [`http_get`]).
 const MAX_REDIRECTS: usize = 3;
-/// Remembered failed URLs before the list is reset (keeps it bounded).
+/// Cooldown before retrying a failed thumbnail URL.
+const FAILED_COOLDOWN: Duration = Duration::from_secs(30);
+/// Remembered failed URLs before the map is pruned.
 const MAX_FAILED: usize = 4096;
-/// Decode limits per image. With several workers decoding at once these bound
-/// the transient memory spike (thumbnail sources are ~530 px wide).
-const MAX_DIMENSION: u32 = 4096;
-const MAX_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
+/// Decode limits per image. High-res mod screenshots up to 8K are accepted cleanly.
+const MAX_DIMENSION: u32 = 8192;
+const MAX_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
 const GAMEBANANA_SS: &str = "https://images.gamebanana.com/img/ss/mods/";
 
 /// How decoded images are sized.
@@ -145,6 +147,14 @@ pub fn small_variant(raw: &str) -> String {
     raw.to_owned()
 }
 
+/// Reverses [`small_variant`] back to the full `GameBanana` screenshot URL.
+#[must_use]
+pub fn original_gamebanana_url(raw: &str) -> Option<String> {
+    let file = raw.strip_prefix(GAMEBANANA_SS)?;
+    let orig = file.strip_prefix("530-90_")?;
+    (!orig.is_empty() && !orig.contains('/')).then(|| format!("{GAMEBANANA_SS}{orig}"))
+}
+
 type Fetch = dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync;
 
 struct Entry<P> {
@@ -156,7 +166,7 @@ struct Inner<P> {
     entries: HashMap<String, Entry<P>>,
     used: usize,
     clock: u64,
-    failed: HashSet<String>,
+    failed: HashMap<String, Instant>,
 }
 
 impl<P> Default for Inner<P> {
@@ -165,8 +175,34 @@ impl<P> Default for Inner<P> {
             entries: HashMap::new(),
             used: 0,
             clock: 0,
-            failed: HashSet::new(),
+            failed: HashMap::new(),
         }
+    }
+}
+
+impl<P> Inner<P> {
+    fn is_failed(&mut self, url: &str) -> bool {
+        let Some(&failed_at) = self.failed.get(url) else {
+            return false;
+        };
+        if failed_at.elapsed() < FAILED_COOLDOWN {
+            true
+        } else {
+            self.failed.remove(url);
+            false
+        }
+    }
+
+    fn record_failure(&mut self, url: &str) {
+        if self.failed.len() >= MAX_FAILED {
+            let now = Instant::now();
+            self.failed
+                .retain(|_, ts| now.saturating_duration_since(*ts) < FAILED_COOLDOWN);
+            if self.failed.len() >= MAX_FAILED {
+                self.failed.clear();
+            }
+        }
+        self.failed.insert(url.to_owned(), Instant::now());
     }
 }
 
@@ -263,10 +299,10 @@ impl<P: PixelBuffer> Cache<P> {
         self.lock().touch(url)
     }
 
-    /// True when fetching or decoding `url` failed before.
+    /// True when fetching or decoding `url` failed recently (within cooldown).
     #[must_use]
     pub fn has_failed(&self, url: &str) -> bool {
-        self.lock().failed.contains(url)
+        self.lock().is_failed(url)
     }
 
     /// Forget past failures so they are fetched again (used on Retry).
@@ -287,7 +323,7 @@ impl<P: PixelBuffer> Cache<P> {
         let mut inner = self.lock();
         inner.entries = HashMap::new();
         inner.used = 0;
-        inner.failed = HashSet::new();
+        inner.failed = HashMap::new();
     }
 
     /// Bytes of decoded pixels held, and how many images.
@@ -306,7 +342,7 @@ impl<P: PixelBuffer> Cache<P> {
             if let Some(img) = inner.touch(url) {
                 return Some(img);
             }
-            if inner.failed.contains(url) {
+            if inner.is_failed(url) {
                 return None;
             }
         }
@@ -318,26 +354,25 @@ impl<P: PixelBuffer> Cache<P> {
         .flatten();
         let mut inner = self.lock();
         if let Some(img) = decoded {
+            inner.failed.remove(url);
             inner.insert(url, img.clone(), self.max_bytes);
             Some(img)
         } else {
-            if inner.failed.len() >= MAX_FAILED {
-                inner.failed.clear();
-            }
-            inner.failed.insert(url.to_owned());
+            inner.record_failure(url);
             None
         }
     }
 
     /// Fetch and decode `url` directly without inserting into this cache's map.
-    /// Cached hits are still returned if already present, and failures are remembered.
+    /// Cached hits are still returned if already present, and failures are remembered
+    /// for a bounded cooldown window.
     pub fn fetch_uncached(&self, url: &str) -> Option<P> {
         {
             let mut inner = self.lock();
             if let Some(img) = inner.touch(url) {
                 return Some(img);
             }
-            if inner.failed.contains(url) {
+            if inner.is_failed(url) {
                 return None;
             }
         }
@@ -346,38 +381,78 @@ impl<P: PixelBuffer> Cache<P> {
         }))
         .ok()
         .flatten();
-        if decoded.is_none() {
-            let mut inner = self.lock();
-            if inner.failed.len() >= MAX_FAILED {
-                inner.failed.clear();
-            }
-            inner.failed.insert(url.to_owned());
+        let mut inner = self.lock();
+        if decoded.is_some() {
+            inner.failed.remove(url);
+        } else {
+            inner.record_failure(url);
         }
         decoded
     }
 }
 
-/// GET with at most [`MAX_REDIRECTS`] redirects, never from https to http.
+enum FetchOutcome {
+    Bytes(Vec<u8>),
+    Retryable,
+    Permanent,
+}
+
+/// GET with at most [`MAX_REDIRECTS`] redirects, single retry on transient errors,
+/// and fallback from `530-90_` `GameBanana` thumbnail variants to the full URL.
 fn http_get(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
+    if let Some(bytes) = http_get_with_retry(agent, url) {
+        return Some(bytes);
+    }
+    if let Some(orig) = original_gamebanana_url(url) {
+        return http_get_with_retry(agent, &orig);
+    }
+    None
+}
+
+fn http_get_with_retry(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
+    for attempt in 0..2 {
+        match http_get_once(agent, url) {
+            FetchOutcome::Bytes(bytes) => return Some(bytes),
+            FetchOutcome::Retryable if attempt == 0 => {}
+            FetchOutcome::Retryable | FetchOutcome::Permanent => return None,
+        }
+    }
+    None
+}
+
+fn http_get_once(agent: &ureq::Agent, url: &str) -> FetchOutcome {
     let mut url = url.to_owned();
     for _ in 0..=MAX_REDIRECTS {
-        let mut resp = agent.get(&url).call().ok()?;
+        let Ok(mut resp) = agent.get(&url).call() else {
+            return FetchOutcome::Retryable;
+        };
         if resp.status().is_redirection() {
-            let location = resp.headers().get("location")?.to_str().ok()?;
-            url = redirect_target(&url, location)?;
+            let Some(location) = resp.headers().get("location").and_then(|h| h.to_str().ok())
+            else {
+                return FetchOutcome::Permanent;
+            };
+            let Some(next) = redirect_target(&url, location) else {
+                return FetchOutcome::Permanent;
+            };
+            url = next;
             continue;
         }
+        let code = resp.status().as_u16();
         if !resp.status().is_success() {
-            return None;
+            return if code == 408 || code == 429 || code >= 500 {
+                FetchOutcome::Retryable
+            } else {
+                FetchOutcome::Permanent
+            };
         }
         return resp
             .body_mut()
             .with_config()
             .limit(MAX_DOWNLOAD)
             .read_to_vec()
-            .ok();
+            .map_or(FetchOutcome::Retryable, FetchOutcome::Bytes);
     }
-    None
+    FetchOutcome::Permanent
 }
 
 /// Where a redirect from `current` to `location` leads: absolute, scheme-
@@ -1042,5 +1117,45 @@ mod tests {
         let junk =
             TestCache::with_fetcher(THUMB_BYTES, |_| Some(vec![0xFF, 0xD8, 0xFF, 0x00, 0x01]));
         assert!(junk.get_or_fetch("junk").is_none());
+    }
+
+    #[test]
+    fn original_gamebanana_url_reverses_small_variant_only() {
+        assert_eq!(
+            original_gamebanana_url("https://images.gamebanana.com/img/ss/mods/530-90_abc.jpg")
+                .as_deref(),
+            Some("https://images.gamebanana.com/img/ss/mods/abc.jpg")
+        );
+        assert_eq!(
+            original_gamebanana_url("https://images.gamebanana.com/img/ss/mods/abc.jpg"),
+            None
+        );
+        assert_eq!(
+            original_gamebanana_url("https://example.com/530-90_abc.jpg"),
+            None
+        );
+    }
+
+    #[test]
+    fn http_get_retries_transient_500_once() {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("server");
+        let base = format!("http://{}", server.server_addr().to_ip().expect("ip"));
+        let img = png(32, 18, [12, 34, 56]);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let n = hits_srv.fetch_add(1, Ordering::SeqCst);
+                let resp = if n == 0 {
+                    tiny_http::Response::from_string("busy").with_status_code(503)
+                } else {
+                    tiny_http::Response::from_data(img.clone())
+                };
+                let _ = req.respond(resp);
+            }
+        });
+        let cache = TestCache::fetching(10 * THUMB_BYTES, Shape::Fill(DISPLAY_W, DISPLAY_H));
+        assert!(cache.get_or_fetch(&format!("{base}/flaky.png")).is_some());
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }

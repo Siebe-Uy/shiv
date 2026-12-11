@@ -20,6 +20,7 @@ use rune_kit::Kit;
 use shiv_api::{
     CatalogIndex, DownloadFile, HeroIconEntry, ModDto, ModQueryRef, NativeListing, SortKey,
 };
+use shiv_app::builder_bridge::BuilderKind;
 use shiv_app::runtime::release_freed_memory;
 use shiv_app::source_filter::{self, SourceKey};
 use shiv_app::thumbs::{PixelBuffer as _, Shape, is_raster_image_url, thumb_url};
@@ -41,7 +42,6 @@ pub(super) const SCROLL_SETTLE_MS: u64 = 140;
 pub(super) const CARD_TITLE: TextStyle = TextStyle::new(13.5, 650.0);
 pub(super) const DETAIL_TITLE: TextStyle = TextStyle::new(20.0, 700.0);
 pub(super) const METRIC: TextStyle = TextStyle::new(12.0, 650.0).mono();
-pub(super) const DETAIL_METRIC: TextStyle = TextStyle::new(18.0, 700.0).mono();
 
 pub(super) const SORTS: [SortKey; 5] = [
     SortKey::MostDownloaded,
@@ -94,10 +94,17 @@ pub(crate) enum LoadStatus {
     Error(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallPhase {
+    Fetching,
+    Downloading,
+    Installing,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveInstall {
     pub(crate) pct: u8,
-    pub(crate) installing: bool,
+    pub(crate) phase: InstallPhase,
     pub(crate) file_step: Option<(usize, usize)>,
     pub(crate) cancel: Arc<AtomicBool>,
 }
@@ -196,12 +203,36 @@ impl DownloadPickerModal {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DetailOrigin {
+    #[default]
+    Browse,
+    Installed,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LocalDetailMeta {
+    pub(crate) mod_id: String,
+    pub(crate) source_label: String,
+    pub(crate) is_complock: bool,
+    pub(crate) is_audio: bool,
+    pub(crate) author: Option<String>,
+    pub(crate) category: Option<String>,
+    pub(crate) version: Option<String>,
+    pub(crate) updated: Option<String>,
+    pub(crate) fps_avg: Option<String>,
+    pub(crate) fps_low: Option<String>,
+    pub(crate) source_url: Option<String>,
+    pub(crate) has_update: bool,
+    pub(crate) builder_kind: Option<BuilderKind>,
+}
+
 #[derive(Clone)]
 pub(crate) struct DetailSession {
     pub(crate) name: String,
     pub(crate) gallery: Vec<String>,
     pub(crate) gallery_idx: usize,
-    pub(crate) local_only: bool,
+    pub(crate) local_meta: Option<LocalDetailMeta>,
 }
 
 #[derive(Clone, Debug)]
@@ -408,6 +439,7 @@ pub(crate) struct BrowseState {
     pub(crate) show_nsfw: bool,
     pub(crate) status: LoadStatus,
     pub(crate) selected_id: Option<String>,
+    pub(crate) detail_origin: DetailOrigin,
     pub(crate) detail: Option<DetailSession>,
     pub(crate) detail_tabs: DetailTabsState,
     pub(crate) installed_ids: BTreeSet<String>,
@@ -424,6 +456,8 @@ pub(crate) struct BrowseState {
     pub(crate) gallery_thumbs: ThumbPool,
     pub(crate) gallery_pixels: ThumbPixels,
     pub(crate) max_scroll_bits: Arc<AtomicU32>,
+    pub(crate) browse_scroll_y_bits: Arc<AtomicU32>,
+    pub(crate) pending_restore_scroll_y: Option<(f32, u8)>,
     pub(crate) scroll_epoch: Instant,
     pub(crate) last_scroll_ms: Arc<AtomicU64>,
     pub(crate) deferred_thumb_fetch: Arc<AtomicBool>,
@@ -461,6 +495,7 @@ impl BrowseState {
             show_nsfw: false,
             status: LoadStatus::Loading,
             selected_id: None,
+            detail_origin: DetailOrigin::Browse,
             detail: None,
             detail_tabs: DetailTabsState::new(),
             installed_ids: BTreeSet::new(),
@@ -486,8 +521,10 @@ impl BrowseState {
                 2,
                 Shape::Fit(960, 540),
             ),
-            gallery_pixels: ThumbPixels::new(8),
+            gallery_pixels: ThumbPixels::new(24),
             max_scroll_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+            browse_scroll_y_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+            pending_restore_scroll_y: None,
             scroll_epoch: Instant::now(),
             last_scroll_ms: Arc::new(AtomicU64::new(u64::MAX)),
             deferred_thumb_fetch: Arc::new(AtomicBool::new(false)),
@@ -781,6 +818,11 @@ impl BrowseState {
         });
         self.filtered = hits;
         self.list_version = self.list_version.wrapping_add(1);
+        if self.selected_id.is_none() {
+            self.browse_scroll_y_bits
+                .store(0.0_f32.to_bits(), Ordering::Relaxed);
+            self.pending_restore_scroll_y = None;
+        }
     }
 
     pub(crate) fn set_sort(&mut self, sort: SortKey) {
@@ -957,10 +999,11 @@ impl BrowseState {
         Some((px, url))
     }
 
-    /// Drains completed thumbnails **only** when settled (`scroll_settle`), returning `true` if visible state changed.
-    pub(crate) fn drain_completed(&mut self) -> bool {
+    /// Drains hero/gallery textures eagerly and card thumbnails once scroll settles
+    /// (or immediately when `drain_list_thumbs` is forced, e.g. Installed screen).
+    pub(crate) fn drain_completed(&mut self, drain_list_thumbs: bool) -> bool {
         let mut changed = false;
-        if self.selected_id.is_none() && self.is_scroll_settled() {
+        if drain_list_thumbs || (self.selected_id.is_none() && self.is_scroll_settled()) {
             let items = self.thumbs.drain_completed();
             for (url, img, blurred) in items {
                 let (w, h) = (img.width(), img.height());
@@ -1008,7 +1051,12 @@ impl BrowseState {
     }
 
     pub(crate) fn open_catalog_detail(&mut self, id: &str) {
+        self.open_catalog_detail_from(id, DetailOrigin::Browse);
+    }
+
+    pub(crate) fn open_catalog_detail_from(&mut self, id: &str, origin: DetailOrigin) {
         self.close_menus();
+        self.detail_origin = origin;
         self.selected_id = Some(id.to_owned());
         let fallback_thumb = self.find_thumb_url(id).map(ToOwned::to_owned);
         let Some(m) = self.find_mod(id).cloned() else {
@@ -1051,37 +1099,55 @@ impl BrowseState {
             name: m.name,
             gallery,
             gallery_idx: 0,
-            local_only: false,
+            local_meta: None,
         });
     }
 
     pub(crate) fn open_local_detail(
         &mut self,
+        meta: LocalDetailMeta,
         name: String,
+        gallery: Vec<String>,
+        description: Option<&str>,
         vpks: Vec<(PathBuf, bool)>,
-        _version: Option<String>,
+        origin: DetailOrigin,
     ) {
         self.close_menus();
-        let synthetic_id = format!("local-detail:{name}");
+        self.detail_origin = origin;
+        let synthetic_id = format!("local-detail:{}", meta.mod_id);
         self.selected_id = Some(synthetic_id.clone());
+        let initial_tab = if description.is_some_and(|d| !d.trim().is_empty()) {
+            DetailTab::Description
+        } else {
+            DetailTab::PakContents
+        };
         self.detail_tabs.open_mod(
             TabTarget::Local { vpks },
             Some(synthetic_id),
-            None,
-            DetailTab::PakContents,
+            description,
+            initial_tab,
         );
         self.detail = Some(DetailSession {
             name,
-            gallery: Vec::new(),
+            gallery,
             gallery_idx: 0,
-            local_only: true,
+            local_meta: Some(meta),
         });
     }
 
     pub(crate) fn close_detail(&mut self) {
+        if self.detail_origin == DetailOrigin::Browse {
+            let saved_y = f32::from_bits(self.browse_scroll_y_bits.load(Ordering::Relaxed));
+            self.pending_restore_scroll_y = (saved_y > 0.5).then_some((saved_y, 3));
+        } else {
+            self.pending_restore_scroll_y = None;
+        }
         self.selected_id = None;
+        self.detail_origin = DetailOrigin::Browse;
         self.detail = None;
         self.detail_tabs.close();
+        self.last_scroll_ms.store(u64::MAX, Ordering::Relaxed);
+        self.thumbs.clear_waker_signal();
         self.gallery_thumbs.clear();
         self.gallery_pixels.clear_and_trim();
         release_freed_memory();
@@ -1174,6 +1240,10 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) on_installed_changed: fn(&mut S),
     pub(crate) review_source_update: fn(&mut S, &str, &str),
     pub(crate) dismiss_source_update_banner: fn(&mut S, &str, &str),
+    pub(crate) close_detail: fn(&mut S),
+    pub(crate) open_complock: fn(&mut S),
+    pub(crate) open_builder: fn(&mut S, BuilderKind),
+    pub(crate) update_mod: fn(&mut S, String),
 }
 
 impl<S: 'static> Clone for Hooks<S> {

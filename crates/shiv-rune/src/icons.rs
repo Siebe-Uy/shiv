@@ -222,18 +222,18 @@ pub(crate) static CLOSE: Icon = Icon {
     body: r#"<path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>"#,
 };
 
-/// Play triangle icon for Launch button and preview video trigger.
-pub(crate) static PLAY: Icon = Icon {
-    name: "shiv-play",
-    view: 16.0,
-    body: r#"<polygon points="4.5,3 13,8 4.5,13" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="currentColor"/>"#,
-};
-
 /// Hollow play triangle with clean slash-shield cue for vanilla (unmodded) launch.
 pub(crate) static PLAY_VANILLA: Icon = Icon {
     name: "shiv-play-vanilla",
     view: 16.0,
     body: r#"<polygon points="4.75,3.25 12.75,8 4.75,12.75" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Deadlock padlock-and-eye emblem for game launch controls.
+pub(crate) static DEADLOCK_MARK: Icon = Icon {
+    name: "shiv-deadlock-mark",
+    view: 24.0,
+    body: r#"<path d="M8.5 9.5V6.75A3.5 3.5 0 0 1 15.5 6.75V9.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/><rect x="4.5" y="9.5" width="15" height="11.5" rx="2.5" stroke="currentColor" stroke-width="1.9" fill="none"/><path d="M7.5 15.25Q12 11.75 16.5 15.25Q12 18.75 7.5 15.25Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="none"/><circle cx="12" cy="15.25" r="1.4" fill="currentColor"/>"#,
 };
 
 /// Checkmark icon.

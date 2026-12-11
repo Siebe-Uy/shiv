@@ -8,6 +8,7 @@
 
 pub mod builder_bridge;
 pub mod catalog_cache;
+pub mod changelog;
 pub mod cli;
 pub mod complock_calc;
 pub mod describe;

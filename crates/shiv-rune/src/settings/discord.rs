@@ -11,7 +11,7 @@ use super::kit::{
     HELPER, INSET, MONO_SMALL, ROW_LABEL, card, choice_popover, footnote, page, popup_button,
     row_frame, section, setting_row, setting_row_leading, switch_control,
 };
-use super::{Hooks, MICRO_MONO, SettingsPopover, SettingsUiState, ViewCtx};
+use super::{HiddenSection, Hooks, MICRO_MONO, SettingsPopover, SettingsUiState, ViewCtx};
 use crate::i18n;
 use crate::icons;
 use crate::theme::Palette;
@@ -27,8 +27,52 @@ pub(super) fn integrations_page<S: 'static>(
 ) -> El {
     page([
         steam_account_section(ctx, hooks),
+        tracker_links_section(ctx, hooks),
         discord_rpc_section(ctx, hooks, select_layer),
     ])
+}
+
+fn tracker_links_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
+    let (p, kit, app) = (ctx.p, ctx.kit, ctx.app);
+    let on_toggle_master = hooks.toggle_section;
+    let shown = !app.hidden.tracker_links;
+    let mut rows = vec![setting_row_leading(
+        icon(&icons::EXTERNAL, 15.0).color(if shown { p.accent } else { p.text_subtle }),
+        i18n::trackers_show_panel(),
+        "",
+        switch_control(
+            "settings-show-trackers",
+            shown,
+            i18n::trackers_show_panel(),
+            false,
+            kit,
+            move |s: &mut S| on_toggle_master(s, HiddenSection::TrackerLinks, !shown),
+        ),
+        p,
+    )];
+
+    if shown {
+        let toggle_site = hooks.toggle_tracker_site;
+        for site in TrackerSite::ALL {
+            let on = app.tracker.is_site_visible(site);
+            rows.push(setting_row_leading(
+                icons::tracker_favicon_el(site, 17.0),
+                site.label(),
+                "",
+                switch_control(
+                    format!("tracker-toggle-{}", site.id()),
+                    on,
+                    site.label(),
+                    false,
+                    kit,
+                    move |s: &mut S| toggle_site(s, site, !on),
+                ),
+                p,
+            ));
+        }
+    }
+
+    section(i18n::settings_label_tracker_links(), [card(rows, p)], p)
 }
 
 fn steam_account_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
@@ -267,6 +311,10 @@ fn discord_rpc_section<S: 'static>(
 ) -> El {
     let (p, kit, ui, app) = (ctx.p, ctx.kit, ctx.ui, ctx.app);
     let rpc = &app.discord_rpc;
+    let mut rows = vec![rpc_enable_row(ctx, hooks)];
+    if !rpc.enabled {
+        return section(i18n::settings_label_discord_rpc(), [card(rows, p)], p);
+    }
 
     let on_hero_img = hooks.rpc_show_hero_image;
     let show_hero = rpc.show_hero_image;
@@ -296,46 +344,41 @@ fn discord_rpc_section<S: 'static>(
 
     push_rpc_popover(ctx, hooks, off_label, select_layer);
 
+    rows.extend([
+        setting_row(
+            i18n::settings_rpc_show_hero(),
+            "",
+            switch_control(
+                "settings-rpc-hero",
+                show_hero,
+                i18n::settings_rpc_show_hero(),
+                false,
+                kit,
+                move |s: &mut S| on_hero_img(s, !show_hero),
+            ),
+            p,
+        ),
+        setting_row(
+            i18n::settings_rpc_show_timer(),
+            "",
+            switch_control(
+                "settings-rpc-timer",
+                show_timer,
+                i18n::settings_rpc_show_timer(),
+                false,
+                kit,
+                move |s: &mut S| on_timer(s, !show_timer),
+            ),
+            p,
+        ),
+        setting_row(i18n::settings_rpc_portrait_style(), "", portrait_btn, p),
+        setting_row(i18n::settings_rpc_profile_button(), "", profile_btn, p),
+        steam_launch_cmd_row(p, kit, ui, hooks.copy_rpc_steam_cmd),
+    ]);
+
     section(
         i18n::settings_label_discord_rpc(),
-        [
-            card(
-                [
-                    rpc_enable_row(ctx, hooks),
-                    setting_row(
-                        i18n::settings_rpc_show_hero(),
-                        "",
-                        switch_control(
-                            "settings-rpc-hero",
-                            show_hero,
-                            i18n::settings_rpc_show_hero(),
-                            false,
-                            kit,
-                            move |s: &mut S| on_hero_img(s, !show_hero),
-                        ),
-                        p,
-                    ),
-                    setting_row(
-                        i18n::settings_rpc_show_timer(),
-                        "",
-                        switch_control(
-                            "settings-rpc-timer",
-                            show_timer,
-                            i18n::settings_rpc_show_timer(),
-                            false,
-                            kit,
-                            move |s: &mut S| on_timer(s, !show_timer),
-                        ),
-                        p,
-                    ),
-                    setting_row(i18n::settings_rpc_portrait_style(), "", portrait_btn, p),
-                    setting_row(i18n::settings_rpc_profile_button(), "", profile_btn, p),
-                    steam_launch_cmd_row(p, kit, ui, hooks.copy_rpc_steam_cmd),
-                ],
-                p,
-            ),
-            footnote(i18n::settings_rpc_steam_hint(), p),
-        ],
+        [card(rows, p), footnote(i18n::settings_rpc_steam_hint(), p)],
         p,
     )
 }

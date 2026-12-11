@@ -192,6 +192,15 @@ impl Default for DiscordRpcSettings {
     }
 }
 
+/// Persisted UI collapse state for CompLock Studio previews and option groups.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompLockPreferences {
+    pub collapsed_previews: BTreeSet<String>,
+    pub hud_gallery_collapsed: bool,
+    pub collapsed_groups: BTreeSet<String>,
+}
+
 /// Top-level application preferences saved in `settings.json`.
 #[allow(
     clippy::struct_excessive_bools,
@@ -204,6 +213,7 @@ pub struct AppSettings {
     pub nav_layout: NavLayout,
     pub hidden: HiddenSections,
     pub tracker: TrackerPreferences,
+    pub complock: CompLockPreferences,
     pub show_nsfw_by_default: bool,
     pub game_path_override: Option<String>,
     #[serde(default = "default_true")]
@@ -222,6 +232,7 @@ impl Default for AppSettings {
             nav_layout: NavLayout::default(),
             hidden: HiddenSections::default(),
             tracker: TrackerPreferences::default(),
+            complock: CompLockPreferences::default(),
             show_nsfw_by_default: false,
             game_path_override: None,
             auto_check_updates: default_true(),
@@ -378,6 +389,11 @@ mod tests {
                 hide_deadchaps: false,
                 hide_statlocker: true,
                 hide_deadlock_api: false,
+            },
+            complock: CompLockPreferences {
+                collapsed_previews: BTreeSet::from(["lowdetailmap".into(), "noparticles".into()]),
+                hud_gallery_collapsed: true,
+                collapsed_groups: BTreeSet::from(["effects".into()]),
             },
             show_nsfw_by_default: true,
             game_path_override: Some("/games/Deadlock".into()),

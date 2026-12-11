@@ -234,6 +234,7 @@ fn hero_head_icon(key: impl Into<String>, edge: f32, pixels: Option<&Pixels>, p:
     let mut box_el = el()
         .key(key.into())
         .size(edge, edge)
+        .radius(radius::SM)
         .clip_rounded(radius::SM);
     if let Some(px) = pixels {
         box_el = box_el.pixels_fit(px, SurfaceFit::Fit);
@@ -1192,6 +1193,7 @@ fn catalog_scroll_view<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let max_scroll = Arc::clone(&state.max_scroll_bits);
+    let browse_scroll_y = Arc::clone(&state.browse_scroll_y_bits);
     let scroll_epoch = state.scroll_epoch;
     let last_ms = Arc::clone(&state.last_scroll_ms);
     let read = hooks.read;
@@ -1248,6 +1250,7 @@ fn catalog_scroll_view<S: 'static>(
         })
         .on_scroll_offset(move |pos: ScrollPos| {
             max_scroll.store(pos.max[1].to_bits(), Ordering::Relaxed);
+            browse_scroll_y.store(pos.offset[1].to_bits(), Ordering::Relaxed);
             let ms = u64::try_from(scroll_epoch.elapsed().as_millis()).unwrap_or(0);
             last_ms.store(ms, Ordering::Relaxed);
         })

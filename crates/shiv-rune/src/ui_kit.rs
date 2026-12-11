@@ -669,3 +669,27 @@ pub(crate) fn choice_popover<S: 'static, T: Clone + PartialEq + 'static>(
         on_close,
     )
 }
+
+/// Framed media box: draws `border_w` on a rounded outer shell and clips `inner`
+/// strictly inside the border padding so images never bleed over corners or borders.
+pub(crate) fn framed_media(
+    radius_pt: f32,
+    border_w: f32,
+    border_col: Color,
+    fill: Color,
+    inner: El,
+) -> El {
+    let inner_r = (radius_pt - border_w).max(0.0);
+    el().radius(radius_pt)
+        .clip_rounded(radius_pt)
+        .fill(fill)
+        .border(border_w, border_col)
+        .padding(border_w)
+        .child(
+            el().w_full()
+                .h_full()
+                .radius(inner_r)
+                .clip_rounded(inner_r)
+                .child(inner),
+        )
+}

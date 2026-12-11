@@ -86,6 +86,16 @@ fn tr(key: Key) -> &'static str {
     I18N.text(key)
 }
 
+macro_rules! tr_fns {
+    ($( $fn_name:ident => $key:literal ),* $(,)?) => {
+        $(
+            pub(crate) fn $fn_name() -> &'static str {
+                tr(k!($key))
+            }
+        )*
+    };
+}
+
 fn fmt(key: Key, args: &[(&str, &dyn Display)]) -> String {
     I18N.format(key, args)
 }
@@ -511,10 +521,6 @@ pub(crate) fn updates_checking() -> &'static str {
     tr(k!("settings.updates.checking"))
 }
 
-pub(crate) fn updates_up_to_date(ver: &str) -> String {
-    fmt(k!("settings.updates.up_to_date"), &[("ver", &ver)])
-}
-
 pub(crate) fn updates_available(tag: &str) -> String {
     fmt(k!("settings.updates.available"), &[("tag", &tag)])
 }
@@ -599,157 +605,87 @@ pub(crate) fn sources_empty() -> &'static str {
     tr(k!("settings.sources.empty"))
 }
 
-pub(crate) fn runtime_summary(browse_px: usize, preview_px: usize) -> String {
+tr_fns! {
+    settings_nav_appearance => "settings.nav.appearance",
+    settings_nav_general => "settings.tab.general",
+    settings_nav_navigation => "settings.nav.navigation",
+    settings_nav_game => "settings.nav.game",
+    settings_nav_integrations => "settings.nav.integrations",
+    settings_nav_updates => "settings.nav.updates",
+    settings_group_app => "settings.group.app",
+    settings_group_deadlock => "settings.group.deadlock",
+    settings_group_system => "settings.group.system",
+    settings_subtitle_appearance => "settings.subtitle.appearance",
+    settings_subtitle_general => "settings.subtitle.general",
+    settings_subtitle_game => "settings.subtitle.game",
+    settings_subtitle_integrations => "settings.subtitle.integrations",
+    settings_subtitle_updates => "settings.subtitle.updates",
+    settings_search_placeholder => "settings.search.placeholder",
+    settings_search_no_hits => "settings.search.no_hits",
+    settings_label_color_mode => "settings.label.color_mode",
+    settings_label_color_mode_desc => "settings.label.color_mode_desc",
+    settings_label_theme => "settings.label.theme",
+    settings_label_theme_colors => "settings.label.theme_colors",
+    settings_label_typography_only => "settings.label.typography_only",
+    settings_label_font => "settings.label.font",
+    settings_label_font_desc => "settings.label.font_desc",
+    settings_label_language => "settings.label.language",
+    settings_label_language_desc => "settings.label.language_desc",
+    settings_label_startup_language => "settings.label.startup_language",
+    settings_label_nav_layout => "settings.label.nav_layout",
+    settings_label_nav_layout_desc => "settings.label.nav_layout_desc",
+    settings_label_layout => "settings.label.layout",
+    settings_label_compact_rail_desc => "settings.label.compact_rail_desc",
+    settings_label_visible_sections => "settings.label.visible_sections",
+    settings_label_tracker_links => "settings.label.tracker_links",
+    settings_label_game_folder => "settings.label.game_folder",
+    settings_label_launch_behavior => "settings.label.launch_behavior",
+    settings_label_browser_links => "settings.label.browser_links",
+    settings_label_mod_sources => "settings.label.mod_sources",
+    settings_label_steam_account => "settings.label.steam_account",
+    settings_label_discord_rpc => "settings.label.discord_rpc",
+    settings_label_updates => "settings.label.updates",
+    settings_label_runtime => "settings.label.runtime",
+    settings_startup_screen_desc => "settings.startup.screen_desc",
+    settings_startup_nsfw_desc => "settings.startup.nsfw_desc",
+    settings_game_auto_fix_desc => "settings.game.auto_fix_desc",
+    settings_game_close_on_launch_desc => "settings.game.close_on_launch_desc",
+    settings_updates_auto_check_desc => "settings.updates.auto_check_desc",
+    settings_updates_changelog => "settings.updates.changelog",
+    settings_updates_changelog_current => "settings.updates.changelog_current",
+    settings_updates_changelog_new => "settings.updates.changelog_new",
+    settings_updates_changelog_show_less => "settings.updates.changelog_show_less",
+    settings_updates_changelog_empty => "settings.updates.changelog_empty",
+    settings_runtime_renderer_label => "settings.runtime.renderer_label",
+    settings_runtime_renderer_value => "settings.runtime.renderer_value",
+    settings_runtime_cache_label => "settings.runtime.cache_label",
+    theme_group_curated => "theme.group.curated",
+    theme_group_community => "theme.group.community",
+    theme_no_matches => "theme.no_matches",
+    settings_state_registered => "settings.state.registered",
+    settings_state_unregistered => "settings.state.unregistered",
+    settings_state_detected => "settings.state.detected",
+    settings_state_not_found => "settings.state.not_found",
+    settings_state_up_to_date => "settings.state.up_to_date",
+    settings_state_update_available => "settings.state.update_available",
+}
+
+pub(crate) fn settings_updates_changelog_show_all(count: usize) -> String {
+    let n = I18N.integer(i64::try_from(count).unwrap_or(0));
+    fmt(k!("settings.updates.changelog_show_all"), &[("count", &n)])
+}
+
+pub(crate) fn settings_updates_version_tag(ver: &str) -> String {
+    fmt(k!("settings.updates.version_tag"), &[("ver", &ver)])
+}
+
+pub(crate) fn settings_runtime_cache_value(browse_px: usize, preview_px: usize) -> String {
     let browse = I18N.integer(i64::try_from(browse_px).unwrap_or(0));
     let previews = I18N.integer(i64::try_from(preview_px).unwrap_or(0));
     fmt(
-        k!("settings.runtime_summary"),
+        k!("settings.runtime.cache_value"),
         &[("browse", &browse), ("previews", &previews)],
     )
-}
-
-pub(crate) fn settings_nav_appearance() -> &'static str {
-    tr(k!("settings.nav.appearance"))
-}
-
-pub(crate) fn settings_nav_navigation() -> &'static str {
-    tr(k!("settings.nav.navigation"))
-}
-
-pub(crate) fn settings_nav_game() -> &'static str {
-    tr(k!("settings.nav.game"))
-}
-
-pub(crate) fn settings_nav_integrations() -> &'static str {
-    tr(k!("settings.nav.integrations"))
-}
-
-pub(crate) fn settings_nav_updates() -> &'static str {
-    tr(k!("settings.nav.updates"))
-}
-
-pub(crate) fn settings_search_placeholder() -> &'static str {
-    tr(k!("settings.search.placeholder"))
-}
-
-pub(crate) fn settings_search_no_hits() -> &'static str {
-    tr(k!("settings.search.no_hits"))
-}
-
-pub(crate) fn settings_label_color_mode() -> &'static str {
-    tr(k!("settings.label.color_mode"))
-}
-
-pub(crate) fn settings_label_color_mode_desc() -> &'static str {
-    tr(k!("settings.label.color_mode_desc"))
-}
-
-pub(crate) fn settings_label_theme() -> &'static str {
-    tr(k!("settings.label.theme"))
-}
-
-pub(crate) fn settings_label_typography() -> &'static str {
-    tr(k!("settings.label.typography"))
-}
-
-pub(crate) fn settings_label_font() -> &'static str {
-    tr(k!("settings.label.font"))
-}
-
-pub(crate) fn settings_label_font_desc() -> &'static str {
-    tr(k!("settings.label.font_desc"))
-}
-
-pub(crate) fn settings_label_language() -> &'static str {
-    tr(k!("settings.label.language"))
-}
-
-pub(crate) fn settings_label_language_desc() -> &'static str {
-    tr(k!("settings.label.language_desc"))
-}
-
-pub(crate) fn settings_label_nav_layout() -> &'static str {
-    tr(k!("settings.label.nav_layout"))
-}
-
-pub(crate) fn settings_label_nav_layout_desc() -> &'static str {
-    tr(k!("settings.label.nav_layout_desc"))
-}
-
-pub(crate) fn settings_label_compact_rail_desc() -> &'static str {
-    tr(k!("settings.label.compact_rail_desc"))
-}
-
-pub(crate) fn settings_label_startup() -> &'static str {
-    tr(k!("settings.label.startup"))
-}
-
-pub(crate) fn settings_label_visible_sections() -> &'static str {
-    tr(k!("settings.label.visible_sections"))
-}
-
-pub(crate) fn settings_label_tracker_links() -> &'static str {
-    tr(k!("settings.label.tracker_links"))
-}
-
-pub(crate) fn settings_label_game_folder() -> &'static str {
-    tr(k!("settings.label.game_folder"))
-}
-
-pub(crate) fn settings_label_launch_behavior() -> &'static str {
-    tr(k!("settings.label.launch_behavior"))
-}
-
-pub(crate) fn settings_label_browser_links() -> &'static str {
-    tr(k!("settings.label.browser_links"))
-}
-
-pub(crate) fn settings_label_mod_sources() -> &'static str {
-    tr(k!("settings.label.mod_sources"))
-}
-
-pub(crate) fn settings_label_steam_account() -> &'static str {
-    tr(k!("settings.label.steam_account"))
-}
-
-pub(crate) fn settings_label_discord_rpc() -> &'static str {
-    tr(k!("settings.label.discord_rpc"))
-}
-
-pub(crate) fn settings_label_updates() -> &'static str {
-    tr(k!("settings.label.updates"))
-}
-
-pub(crate) fn settings_label_runtime() -> &'static str {
-    tr(k!("settings.label.runtime"))
-}
-
-pub(crate) fn theme_group_curated() -> &'static str {
-    tr(k!("theme.group.curated"))
-}
-
-pub(crate) fn theme_group_community() -> &'static str {
-    tr(k!("theme.group.community"))
-}
-
-pub(crate) fn theme_no_matches() -> &'static str {
-    tr(k!("theme.no_matches"))
-}
-
-pub(crate) fn settings_state_registered() -> &'static str {
-    tr(k!("settings.state.registered"))
-}
-
-pub(crate) fn settings_state_unregistered() -> &'static str {
-    tr(k!("settings.state.unregistered"))
-}
-
-pub(crate) fn settings_state_detected() -> &'static str {
-    tr(k!("settings.state.detected"))
-}
-
-pub(crate) fn settings_state_not_found() -> &'static str {
-    tr(k!("settings.state.not_found"))
 }
 
 pub(crate) fn launch_button() -> &'static str {
@@ -3897,4 +3833,48 @@ pub(crate) fn repair_backup_show_files(count: usize) -> String {
 
 pub(crate) fn repair_backup_hide_files() -> &'static str {
     tr(k!("repair.backup.hide_files"))
+}
+
+pub(crate) fn back_to_installed() -> &'static str {
+    tr(k!("detail.back_to_installed"))
+}
+
+pub(crate) fn detail_fps_avg() -> &'static str {
+    tr(k!("detail.fps_avg"))
+}
+
+pub(crate) fn detail_fps_low() -> &'static str {
+    tr(k!("detail.fps_low"))
+}
+
+pub(crate) fn complock_build_version(ver: &str) -> String {
+    fmt(k!("complock.build_version"), &[("ver", &ver)])
+}
+
+pub(crate) fn complock_open_studio() -> &'static str {
+    tr(k!("complock.open_studio"))
+}
+
+pub(crate) fn profiles_gameinfo_badge(preset: &str) -> String {
+    fmt(k!("profiles.gameinfo_badge"), &[("preset", &preset)])
+}
+
+pub(crate) fn profiles_gameinfo_custom() -> &'static str {
+    tr(k!("profiles.gameinfo_custom"))
+}
+
+pub(crate) fn profiles_gameinfo_differs() -> &'static str {
+    tr(k!("profiles.gameinfo_differs"))
+}
+
+pub(crate) fn crosshair_backdrop_street() -> &'static str {
+    tr(k!("crosshair.backdrop_street"))
+}
+
+pub(crate) fn crosshair_backdrop_sandbox() -> &'static str {
+    tr(k!("crosshair.backdrop_sandbox"))
+}
+
+pub(crate) fn launch_options() -> &'static str {
+    tr(k!("launch.options"))
 }

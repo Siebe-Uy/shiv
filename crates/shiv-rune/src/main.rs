@@ -535,11 +535,22 @@ impl State {
                 let steam_accounts = discover_accounts();
                 let omarchy_theme = os_theme::load_omarchy_theme();
                 let uri_registered = shiv_core::uri_handler::is_registered();
+                let uri_handle = ipc_handle.clone();
+                let focus_handle = ipc_handle;
                 let instance_server = ipc_enabled
                     .then(|| {
-                        InstanceServer::start(Arc::new(move |uri| {
-                            ipc_handle.update(move |s, _| s.handle_incoming_uri(uri));
-                        }))
+                        InstanceServer::start_with_focus(
+                            Arc::new(move |uri| {
+                                let h = uri_handle.clone();
+                                uri_handle.update(move |s, _| {
+                                    s.handle_incoming_uri(uri);
+                                    h.focus();
+                                });
+                            }),
+                            Arc::new(move || {
+                                focus_handle.focus();
+                            }),
+                        )
                         .ok()
                     })
                     .flatten();
@@ -611,6 +622,7 @@ impl State {
         } else {
             BrowseViewMode::Grid
         };
+        self.complock.apply_ui_prefs(&boot.app_settings.complock);
         self.app_settings = boot.app_settings;
         self.omarchy_theme = boot.omarchy_theme;
         self.apply_fonts(tx);
@@ -853,12 +865,17 @@ impl State {
         if self.installed.batch_running {
             installed::pump_batch_queue(self, installed_hooks());
         }
+        if self.profiles.set_up && self.screen == Screen::Profiles {
+            profiles::refresh(self, true, profiles_hooks());
+        }
     }
 
     pub(crate) fn on_profiles_switched(&mut self) {
         self.repair.invalidate_signature();
         self.repair.clear_review();
+        self.perf.discard_all();
         self.on_mods_changed();
+        performance::refresh_disk_state(self, false, perf_hooks());
         if self.screen != Screen::Repair {
             repair::scan_if_needed(self, true, repair_hooks());
         }
@@ -866,19 +883,91 @@ impl State {
         self.reload_game_and_sources();
     }
 
-    pub(crate) fn open_browse_mod(&mut self, mod_id: &str) {
-        self.browse.open_catalog_detail(mod_id);
+    pub(crate) fn open_browse_mod_from(&mut self, mod_id: &str, origin: browse::DetailOrigin) {
+        self.browse.open_catalog_detail_from(mod_id, origin);
         self.set_screen(Screen::Browse);
     }
 
-    pub(crate) fn open_local_detail(
-        &mut self,
-        name: String,
-        vpks: Vec<(PathBuf, bool)>,
-        ver: Option<String>,
-    ) {
-        self.browse.open_local_detail(name, vpks, ver);
+    pub(crate) fn open_browse_mod(&mut self, mod_id: &str) {
+        self.open_browse_mod_from(mod_id, browse::DetailOrigin::Browse);
+    }
+
+    pub(crate) fn open_installed_detail(&mut self, item: &installed::RowItem) {
+        let pack = self.pack_store.current();
+        let builder_kind = item.builder_pak.map(|bp| match bp {
+            shiv_core::complock::BuilderPak::HpBars { .. } => BuilderKind::HpBars,
+            shiv_core::complock::BuilderPak::Hitsound => BuilderKind::Hitsound,
+        });
+        let (name, gallery, description, meta) =
+            if item.source_kind == installed::SourceKind::CompLock {
+                let cl = installed::complock_meta::resolve_from_row(item, &pack, 140);
+                let mut gallery = cl.gallery;
+                if gallery.is_empty()
+                    && let Some(tu) = item.thumb_url.as_ref()
+                    && !tu.trim().is_empty()
+                {
+                    gallery.push(tu.clone());
+                }
+                let meta = browse::LocalDetailMeta {
+                    mod_id: item.id.clone(),
+                    source_label: item.source_label.clone(),
+                    is_complock: true,
+                    is_audio: item.is_audio || cl.is_audio,
+                    author: cl.author.or_else(|| item.author.clone()),
+                    category: cl.category.or_else(|| {
+                        installed::complock_meta::non_complock_category(item.category.clone())
+                    }),
+                    version: cl.version.or_else(|| item.version.clone()),
+                    updated: cl.updated,
+                    fps_avg: cl.fps_avg,
+                    fps_low: cl.fps_low,
+                    source_url: cl.source_url,
+                    has_update: item.has_update,
+                    builder_kind,
+                };
+                (cl.name, gallery, cl.full_description, meta)
+            } else {
+                let gallery = item
+                    .thumb_url
+                    .as_ref()
+                    .filter(|u| !u.trim().is_empty())
+                    .cloned()
+                    .into_iter()
+                    .collect();
+                let meta = browse::LocalDetailMeta {
+                    mod_id: item.id.clone(),
+                    source_label: item.source_label.clone(),
+                    is_complock: false,
+                    is_audio: item.is_audio,
+                    author: item.author.clone(),
+                    category: item.category.clone(),
+                    version: item.version.clone(),
+                    updated: None,
+                    fps_avg: None,
+                    fps_low: None,
+                    source_url: None,
+                    has_update: item.has_update,
+                    builder_kind,
+                };
+                (item.name.clone(), gallery, item.notes.clone(), meta)
+            };
+        self.browse.open_local_detail(
+            meta,
+            name,
+            gallery,
+            description.as_deref(),
+            item.vpks.clone(),
+            browse::DetailOrigin::Installed,
+        );
         self.set_screen(Screen::Browse);
+    }
+
+    pub(crate) fn close_browse_detail(&mut self) {
+        let origin = self.browse.detail_origin;
+        self.browse.close_detail();
+        if origin == browse::DetailOrigin::Installed {
+            self.set_screen(Screen::Installed);
+        }
     }
 
     pub(crate) fn cancel_transfer(&mut self, key: &str) {
@@ -1086,17 +1175,26 @@ fn setup_state(s: &mut State, waker: Waker) {
 
 fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if s.screen == Screen::Installed || s.browse.is_scroll_settled() {
-        changed |= s.browse.drain_completed();
-        if s.browse.deferred_thumb_fetch.swap(false, Ordering::Relaxed) {
-            changed = true;
-        }
-    } else if s.browse.thumbs.has_completed()
-        || s.browse.hero_icons.has_completed()
-        || s.browse.gallery_thumbs.has_completed()
-        || s.browse.deferred_thumb_fetch.load(Ordering::Relaxed)
+    changed |= s.browse.drain_completed(s.screen == Screen::Installed);
+    if !s.browse.is_scroll_settled()
+        && (s.browse.thumbs.has_completed()
+            || s.browse.deferred_thumb_fetch.load(Ordering::Relaxed))
     {
         tx.wake_after(Duration::from_millis(140));
+    } else if s.browse.deferred_thumb_fetch.swap(false, Ordering::Relaxed) {
+        changed = true;
+    }
+    if s.screen == Screen::Browse
+        && s.browse.selected_id.is_none()
+        && let Some((target_y, attempts)) = s.browse.pending_restore_scroll_y
+    {
+        tx.scroll_to_y("browse-scroll", target_y);
+        if attempts > 1 {
+            s.browse.pending_restore_scroll_y = Some((target_y, attempts - 1));
+            tx.wake_after(Duration::from_millis(16));
+        } else {
+            s.browse.pending_restore_scroll_y = None;
+        }
     }
     changed |= s.complock.drain_completed();
     if s.settings_ui.theme_picker.has_pending_timer() {
@@ -1140,7 +1238,10 @@ fn main() {
     tune_allocator();
 
     let api_url = std::env::var("SHIV_API_URL").unwrap_or_else(|_| DEFAULT_API_URL.to_owned());
-    let startup_uri = cli_runner::dispatch_before_gui(&api_url);
+    let cli_runner::StartupLaunch {
+        uri: startup_uri,
+        _instance_guard,
+    } = cli_runner::dispatch_before_gui(&api_url);
     let probe_mode = probe::frame_probe_mode(std::env::var_os("SHIV_FRAME_PROBE").as_deref());
     let wait_for_scroll = std::env::var("SHIV_SCROLL_SECS").is_ok_and(|v| v.parse::<u64>().is_ok());
     let recorder = (probe_mode != FrameProbeMode::Off)

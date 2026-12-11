@@ -21,8 +21,8 @@ use shiv_core::settings::{AppSettings, HeroPortraitStyle, NavLayout, StartupScre
 use shiv_core::steam_user::{SteamAccount, TrackerSite};
 
 use self::kit::{
-    HEADER_H, HELPER, INSET, NAV_WIDTH, PAGE_HEADER, PAGE_INSET, ROW_LABEL, ROW_LABEL_MED,
-    search_box, selection_colors, tint,
+    GROUP_CAPS, HEADER_H, HELPER, INSET, NAV_WIDTH, PAGE_HEADER, PAGE_INSET, ROW_LABEL,
+    ROW_LABEL_MED, search_box, selection_colors, tint,
 };
 use crate::i18n::{self, LangPref};
 use crate::icons;
@@ -44,7 +44,7 @@ pub(super) const SOURCES_DOCS_URL: &str =
 pub(crate) enum SettingsSection {
     #[default]
     Appearance,
-    Navigation,
+    General,
     Game,
     Integrations,
     Updates,
@@ -53,7 +53,7 @@ pub(crate) enum SettingsSection {
 impl SettingsSection {
     pub(crate) const ALL: [Self; 5] = [
         Self::Appearance,
-        Self::Navigation,
+        Self::General,
         Self::Game,
         Self::Integrations,
         Self::Updates,
@@ -62,7 +62,7 @@ impl SettingsSection {
     const fn key(self) -> &'static str {
         match self {
             Self::Appearance => "appearance",
-            Self::Navigation => "navigation",
+            Self::General => "general",
             Self::Game => "game",
             Self::Integrations => "integrations",
             Self::Updates => "updates",
@@ -72,25 +72,40 @@ impl SettingsSection {
     fn title(self) -> &'static str {
         match self {
             Self::Appearance => i18n::settings_nav_appearance(),
-            Self::Navigation => i18n::settings_nav_navigation(),
+            Self::General => i18n::settings_nav_general(),
             Self::Game => i18n::settings_nav_game(),
             Self::Integrations => i18n::settings_nav_integrations(),
             Self::Updates => i18n::settings_nav_updates(),
         }
     }
 
+    fn subtitle(self) -> &'static str {
+        match self {
+            Self::Appearance => i18n::settings_subtitle_appearance(),
+            Self::General => i18n::settings_subtitle_general(),
+            Self::Game => i18n::settings_subtitle_game(),
+            Self::Integrations => i18n::settings_subtitle_integrations(),
+            Self::Updates => i18n::settings_subtitle_updates(),
+        }
+    }
+
     const fn icon(self) -> &'static Icon {
         match self {
             Self::Appearance => &icons::APPEARANCE,
-            Self::Navigation => &icons::LAYOUT_NAV,
+            Self::General => &icons::LAYOUT_NAV,
             Self::Game => &icons::FOLDER,
             Self::Integrations => &icons::PLUG,
             Self::Updates => &icons::UPDATE_ARROW,
         }
     }
 
-    const fn starts_group(self) -> bool {
-        matches!(self, Self::Game | Self::Updates)
+    fn group_header(self) -> Option<&'static str> {
+        match self {
+            Self::Appearance => Some(i18n::settings_group_app()),
+            Self::Game => Some(i18n::settings_group_deadlock()),
+            Self::Updates => Some(i18n::settings_group_system()),
+            Self::General | Self::Integrations => None,
+        }
     }
 }
 
@@ -147,6 +162,7 @@ pub(crate) struct SettingsUiState {
     pub(crate) uri_registered: bool,
     pub(crate) uri_busy: bool,
     pub(crate) uri_error: Option<String>,
+    pub(crate) changelog_expanded: bool,
 }
 
 impl SettingsUiState {
@@ -180,11 +196,13 @@ impl SettingsUiState {
             uri_registered: false,
             uri_busy: false,
             uri_error: None,
+            changelog_expanded: false,
         }
     }
 
     pub(crate) fn seed_showcase(&mut self) {
         self.active_section = SettingsSection::Appearance;
+        self.changelog_expanded = false;
         self.search = TextEdit::new("");
         self.open_popover = None;
         self.theme_picker = theme_picker::ThemePickerState::Closed;
@@ -245,6 +263,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) check_updates: fn(&mut S),
     pub(crate) apply_update: fn(&mut S),
     pub(crate) restart_update: fn(&mut S),
+    pub(crate) toggle_changelog_expanded: fn(&mut S),
     pub(crate) game_path_edit: fn(&mut S) -> &mut TextEdit,
     pub(crate) browse_game_path: fn(&mut S),
     pub(crate) apply_game_path: fn(&mut S),
@@ -343,7 +362,7 @@ const SEARCH_ENTRIES: &[SearchEntry] = &[
     entry(
         SettingsSection::Appearance,
         i18n::settings_nav_appearance,
-        "appearance theme dark light color mode omarchy palette font language",
+        "appearance theme dark light color mode omarchy palette font typography",
         true,
     ),
     entry(
@@ -365,39 +384,33 @@ const SEARCH_ENTRIES: &[SearchEntry] = &[
         false,
     ),
     entry(
-        SettingsSection::Appearance,
+        SettingsSection::General,
+        i18n::settings_nav_general,
+        "general language locale startup navigation sidebar topbar layout compact nsfw visibility sections",
+        true,
+    ),
+    entry(
+        SettingsSection::General,
         i18n::settings_label_language,
         "language locale i18n translation auto",
         false,
     ),
     entry(
-        SettingsSection::Navigation,
-        i18n::settings_nav_navigation,
-        "navigation sidebar topbar layout compact startup nsfw visibility sections trackers",
-        true,
-    ),
-    entry(
-        SettingsSection::Navigation,
-        i18n::settings_label_nav_layout,
-        "sidebar top bar layout compact icon rail",
-        false,
-    ),
-    entry(
-        SettingsSection::Navigation,
+        SettingsSection::General,
         i18n::settings_startup_screen,
         "startup start section default nsfw",
         false,
     ),
     entry(
-        SettingsSection::Navigation,
-        i18n::settings_label_visible_sections,
-        "hide show crosshair complock gameinfo repair profiles activity trackers",
+        SettingsSection::General,
+        i18n::settings_label_nav_layout,
+        "sidebar top bar layout compact icon rail",
         false,
     ),
     entry(
-        SettingsSection::Navigation,
-        i18n::settings_label_tracker_links,
-        "deadlock labs deadchaps statlocker deadlock api tracker",
+        SettingsSection::General,
+        i18n::settings_label_visible_sections,
+        "hide show crosshair complock gameinfo repair profiles activity",
         false,
     ),
     entry(
@@ -433,13 +446,19 @@ const SEARCH_ENTRIES: &[SearchEntry] = &[
     entry(
         SettingsSection::Integrations,
         i18n::settings_nav_integrations,
-        "integrations steam account id discord rich presence rpc portrait timer condebug",
+        "integrations steam account id tracker links discord rich presence rpc portrait timer condebug",
         true,
     ),
     entry(
         SettingsSection::Integrations,
         i18n::settings_label_steam_account,
         "steam account id3 id64 rescan override tracker",
+        false,
+    ),
+    entry(
+        SettingsSection::Integrations,
+        i18n::settings_label_tracker_links,
+        "deadlock labs deadchaps statlocker deadlock api tracker links",
         false,
     ),
     entry(
@@ -451,13 +470,19 @@ const SEARCH_ENTRIES: &[SearchEntry] = &[
     entry(
         SettingsSection::Updates,
         i18n::settings_nav_updates,
-        "updates version release upgrade check runtime memory gpu cache",
+        "updates version release upgrade check changelog notes history runtime memory gpu cache",
         true,
     ),
     entry(
         SettingsSection::Updates,
         i18n::settings_label_updates,
         "version release check auto update download restart",
+        false,
+    ),
+    entry(
+        SettingsSection::Updates,
+        i18n::settings_updates_changelog,
+        "changelog release notes whats new history version features fixes",
         false,
     ),
     entry(
@@ -580,7 +605,18 @@ fn section_list<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let p = ctx.p;
     let on_select = hooks.select_section;
     let mut list = col().key("settings-sections").role("tablist").gap(2.0);
-    for sec in SettingsSection::ALL {
+    for (idx, sec) in SettingsSection::ALL.into_iter().enumerate() {
+        if let Some(group) = sec.group_header() {
+            let mut hdr = text(group)
+                .font(GROUP_CAPS)
+                .color(p.text_subtle)
+                .px(8.0)
+                .pb(4.0);
+            if idx > 0 {
+                hdr = hdr.pt(12.0);
+            }
+            list = list.child(hdr);
+        }
         let selected = ctx.ui.active_section == sec;
         let mut item = row()
             .key(format!("settings-section-{}", sec.key()))
@@ -602,9 +638,6 @@ fn section_list<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
                     .color(if selected { p.text } else { p.text_muted })
                     .truncate(),
             );
-        if sec.starts_group() {
-            item = item.mt(10.0);
-        }
         item = if selected {
             item.fill(tint(p, 0.09))
         } else {
@@ -709,7 +742,7 @@ fn narrow_section_bar<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
 fn active_page<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>, select_layer: &mut Vec<El>) -> El {
     match ctx.ui.active_section {
         SettingsSection::Appearance => appearance::appearance_page(ctx, hooks, select_layer),
-        SettingsSection::Navigation => appearance::navigation_page(ctx, hooks, select_layer),
+        SettingsSection::General => appearance::general_page(ctx, hooks, select_layer),
         SettingsSection::Game => system::game_page(ctx, hooks),
         SettingsSection::Integrations => discord::integrations_page(ctx, hooks, select_layer),
         SettingsSection::Updates => system::updates_page(ctx, hooks),
@@ -740,23 +773,31 @@ pub(crate) fn view<S: 'static>(
                 .w_full()
                 .max_w(740.0)
                 .px(PAGE_INSET)
-                .pt(4.0)
+                .pt(16.0)
                 .pb(28.0)
                 .child(page_body),
         )
         .scroll_bar_styled(ui_kit::scrollbar_style(p, ctx.kit));
 
-    let header = row()
+    let header = col()
         .key("settings-header")
         .w_full()
-        .h(HEADER_H)
         .px(PAGE_INSET + INSET)
-        .center_y()
+        .py(12.0)
+        .gap(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], tint(p, 0.08))
         .child(
             text(active.title())
                 .key("settings-title")
                 .font(PAGE_HEADER)
                 .color(p.text),
+        )
+        .child(
+            text(active.subtitle())
+                .font(HELPER)
+                .color(p.text_muted)
+                .w_full()
+                .wrap(),
         );
 
     let right_pane = col()

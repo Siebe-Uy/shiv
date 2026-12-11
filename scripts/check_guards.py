@@ -79,6 +79,7 @@ RUNE_MODULES_OUTSIDE = {"cli_runner", "scenes"}
 APP_MODULES_UNDER_GUARD = {
     "builder_bridge",
     "catalog_cache",
+    "changelog",
     "complock_calc",
     "game_locator",
     "ipc",
@@ -118,7 +119,16 @@ PREFIX_RULES: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         FILE_RULE,
     ),
-    "perf": (("apply(", "restore_original(", "read_current("), FILE_RULE),
+    "perf": (
+        (
+            "apply(",
+            "apply_from_original(",
+            "diff_from_original(",
+            "restore_original(",
+            "read_current(",
+        ),
+        FILE_RULE,
+    ),
     "profiles": (
         (
             "load(",
@@ -138,6 +148,8 @@ PREFIX_RULES: dict[str, tuple[tuple[str, ...], str]] = {
             "inspect_profile(",
             "folder_of(",
             "set_mod_enabled(",
+            "load_profile_gameinfo(",
+            "save_active_gameinfo(",
         ),
         FILE_RULE,
     ),

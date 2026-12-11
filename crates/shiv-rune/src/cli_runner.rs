@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use shiv_api::{Client, DownloadFile, GameBananaClient, ModDto};
 use shiv_app::cli::{Cli, CliCommand, parse};
 use shiv_app::game_locator::{locate_game, set_game_root_override};
-use shiv_app::ipc::try_forward_uri;
+use shiv_app::ipc::{AcquireError, SingleInstanceGuard, try_focus_existing, try_forward_uri};
 use shiv_core::complock;
 use shiv_core::drift::{Drift, Published, drift};
 use shiv_core::game::{self, GamePaths};
@@ -39,13 +39,17 @@ fn attach_parent_console() {
 #[cfg(not(windows))]
 fn attach_parent_console() {}
 
+/// Startup outcome from CLI / single-instance check before GUI initialization.
+pub(crate) struct StartupLaunch {
+    pub(crate) uri: Option<String>,
+    pub(crate) _instance_guard: Option<SingleInstanceGuard>,
+}
+
 /// Run any CLI flag or subcommand before initializing the GUI window.
 ///
 /// Exits the process directly for `--help`, `--version`, invalid flags,
-/// headless subcommands, or URIs forwarded to an already-running GUI instance.
-/// Returns `Some(uri)` when the GUI should start and handle the URI locally.
-#[must_use]
-pub(crate) fn dispatch_before_gui(api_url: &str) -> Option<String> {
+/// headless subcommands, or when an existing interactive instance is running.
+pub(crate) fn dispatch_before_gui(api_url: &str) -> StartupLaunch {
     let mut utf8_args = Vec::new();
     for raw in std::env::args_os().skip(1) {
         let Ok(s) = raw.into_string() else {
@@ -55,6 +59,11 @@ pub(crate) fn dispatch_before_gui(api_url: &str) -> Option<String> {
         };
         utf8_args.push(s);
     }
+    let is_probe_or_scene = utf8_args
+        .iter()
+        .any(|a| a == "--scene" || a.starts_with("--scene="))
+        || std::env::var_os("SHIV_FRAME_PROBE").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("SHIV_SCROLL_SECS").is_some_and(|v| !v.is_empty());
 
     match parse(utf8_args, env!("CARGO_PKG_VERSION")) {
         Cli::Print(out) => {
@@ -68,12 +77,35 @@ pub(crate) fn dispatch_before_gui(api_url: &str) -> Option<String> {
             process::exit(2);
         }
         Cli::Run { uri } => {
-            if let Some(ref target) = uri
-                && try_forward_uri(target)
-            {
+            if is_probe_or_scene {
+                return StartupLaunch {
+                    uri,
+                    _instance_guard: None,
+                };
+            }
+            if notify_running_instance(uri.as_deref()) {
                 process::exit(0);
             }
-            uri
+            match SingleInstanceGuard::acquire() {
+                Ok(guard) => StartupLaunch {
+                    uri,
+                    _instance_guard: Some(guard),
+                },
+                Err(AcquireError::AlreadyRunning) => {
+                    // Brief backoff handles the race while an earlier instance binds its IPC socket.
+                    for _ in 0..6 {
+                        std::thread::sleep(Duration::from_millis(50));
+                        if notify_running_instance(uri.as_deref()) {
+                            break;
+                        }
+                    }
+                    process::exit(0);
+                }
+                Err(AcquireError::Io(_)) => StartupLaunch {
+                    uri,
+                    _instance_guard: None,
+                },
+            }
         }
         Cli::Command(cmd) => {
             attach_parent_console();
@@ -83,6 +115,13 @@ pub(crate) fn dispatch_before_gui(api_url: &str) -> Option<String> {
             }
             process::exit(0);
         }
+    }
+}
+
+fn notify_running_instance(uri: Option<&str>) -> bool {
+    match uri {
+        Some(target) => try_forward_uri(target),
+        None => try_focus_existing(),
     }
 }
 

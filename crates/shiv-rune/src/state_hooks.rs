@@ -35,6 +35,10 @@ pub(crate) fn browse_hooks() -> browse::Hooks<State> {
         on_installed_changed: State::on_mods_changed,
         review_source_update: State::open_source_update_review,
         dismiss_source_update_banner: State::dismiss_source_update_banner,
+        close_detail: State::close_browse_detail,
+        open_complock: |s| s.set_screen(Screen::CompLock),
+        open_builder: State::open_builder,
+        update_mod: State::update_installed_mod,
     }
 }
 
@@ -49,8 +53,8 @@ pub(crate) fn installed_hooks() -> installed::Hooks<State> {
         handle_of: |s| s.handle.clone(),
         pack_store: |s| Arc::clone(&s.pack_store),
         catalog_snapshot: |s| s.browse.mods_arc(),
-        open_browse_mod: State::open_browse_mod,
-        open_local_detail: State::open_local_detail,
+        open_browse_mod: |s, id| s.open_browse_mod_from(id, browse::DetailOrigin::Installed),
+        open_local_detail: State::open_installed_detail,
         open_gb_link: |_, audio, id| {
             let segment = if audio { "sounds" } else { "mods" };
             let url = format!("https://gamebanana.com/{segment}/{id}");
@@ -71,6 +75,7 @@ pub(crate) fn complock_hooks() -> complock::Hooks<State> {
         open_settings: |s| s.set_screen(Screen::Settings),
         open_builder: State::open_builder,
         restore_builder: State::open_builder_restore_modal,
+        save_ui_prefs: State::save_complock_ui_prefs,
     }
 }
 
@@ -295,6 +300,10 @@ pub(crate) fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut
             st.browse.close_menus();
             return true;
         }
+        if st.launch.menu_open {
+            st.launch.menu_open = false;
+            return true;
+        }
         if st.profiles.picker_open || st.profiles.has_modal() {
             st.profiles.close_modals();
             return true;
@@ -304,6 +313,10 @@ pub(crate) fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut
             return true;
         }
         if st.installed.close_active_modal() {
+            return true;
+        }
+        if !tx.text_focused() && st.screen == Screen::Browse && st.browse.selected_id.is_some() {
+            st.close_browse_detail();
             return true;
         }
     }

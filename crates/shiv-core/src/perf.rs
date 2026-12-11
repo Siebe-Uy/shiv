@@ -31,11 +31,11 @@ use crate::platform;
 /// The catalog schema this build understands (`SCHEMA_VERSION` in schema.ts).
 pub const SCHEMA_VERSION: u32 = 1;
 
-const BACKUP_SUFFIX: &str = ".bak";
+pub(crate) const BACKUP_SUFFIX: &str = ".bak";
 /// The file as it was before Shiv changed it. Written the first time, and
 /// replaced when a game update reset `gameinfo.gi` (Core.cs copies the file
 /// again on `Gi.Reset`). The rolling `.bak` holds the file before the last apply.
-const ORIGINAL_SUFFIX: &str = ".shiv-orig";
+pub(crate) const ORIGINAL_SUFFIX: &str = ".shiv-orig";
 /// `<addons>/.shiv/gameinfo.json`: size and CRC of the `gameinfo.gi` Shiv last
 /// wrote, and the text it was aiming at. CompLock keeps the same pair as
 /// `GiSize` / `GiCrc` on its state file.
@@ -43,9 +43,11 @@ const GAMEINFO_RECORD: &str = "gameinfo.json";
 const DENY_REGEX_SIZE_LIMIT: usize = 64 * 1024;
 const DENY_DFA_SIZE_LIMIT: usize = 256 * 1024;
 /// Prefix of a line Shiv commented out (`value: None`).
-const OFF_TAG: &str = "// shiv off: ";
+pub(crate) const OFF_TAG: &str = "// shiv off: ";
 const CACHE_FILE: &str = "perf-catalog.json";
 const ETAG_FILE: &str = "perf-catalog.etag";
+
+pub use crate::perf_snapshot::{apply_from_original, diff_from_original};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PerfError {
@@ -74,7 +76,7 @@ pub enum PerfError {
     },
 }
 
-fn io_err(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> PerfError {
+pub(crate) fn io_err(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> PerfError {
     let path = path.to_path_buf();
     move |source| PerfError::Io {
         action,
@@ -506,7 +508,7 @@ fn path_eq(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
-fn path_key(path: &[String]) -> String {
+pub(crate) fn path_key(path: &[String]) -> String {
     path.iter()
         .map(|p| p.to_ascii_lowercase())
         .collect::<Vec<_>>()
@@ -625,16 +627,16 @@ fn parse_options() -> ParseOptions {
 }
 
 /// A symlinked file is read and written through to its target.
-fn resolve(path: &Path) -> Result<PathBuf, PerfError> {
+pub(crate) fn resolve(path: &Path) -> Result<PathBuf, PerfError> {
     crate::fs_util::resolve_file(path).map_err(io_err("resolve", path))
 }
 
-fn read_text(path: &Path) -> Result<String, PerfError> {
+pub(crate) fn read_text(path: &Path) -> Result<String, PerfError> {
     let bytes = fs::read(path).map_err(io_err("read", path))?;
     String::from_utf8(bytes).map_err(|_| PerfError::NotText(path.to_path_buf()))
 }
 
-fn parse_doc(path: &Path, text: &str) -> Result<SourceDocument, PerfError> {
+pub(crate) fn parse_doc(path: &Path, text: &str) -> Result<SourceDocument, PerfError> {
     SourceDocument::parse(text, parse_options()).map_err(|e| PerfError::Unparsable {
         path: path.to_path_buf(),
         reason: e.to_string(),
@@ -642,7 +644,7 @@ fn parse_doc(path: &Path, text: &str) -> Result<SourceDocument, PerfError> {
 }
 
 /// The site's path below the root key, or `None` for the root itself.
-fn rel(site: &SourceSite) -> Option<&[String]> {
+pub(crate) fn rel(site: &SourceSite) -> Option<&[String]> {
     site.path.split_first().map(|(_, rest)| rest)
 }
 
@@ -879,7 +881,7 @@ fn sharing_replace_error(path: &Path, error: io::Error) -> Option<io::Error> {
     crate::fs_util::probe_writable_dir(path).err()
 }
 
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     path.with_file_name(name)
@@ -1158,7 +1160,7 @@ fn search_entries(body: &str) -> Vec<SearchEntry> {
 }
 
 /// Write `contents` to `path` through a unique temp file in the same folder.
-fn write_atomic(
+pub(crate) fn write_atomic(
     path: &Path,
     contents: &[u8],
     permissions: Option<fs::Permissions>,
@@ -1169,13 +1171,13 @@ fn write_atomic(
 }
 
 /// One line of the text with its own ending.
-struct Line<'a> {
-    start: usize,
-    content: &'a str,
-    eol: &'a str,
+pub(crate) struct Line<'a> {
+    pub(crate) start: usize,
+    pub(crate) content: &'a str,
+    pub(crate) eol: &'a str,
 }
 
-fn split_lines(text: &str) -> Vec<Line<'_>> {
+pub(crate) fn split_lines(text: &str) -> Vec<Line<'_>> {
     let mut lines = Vec::new();
     let mut start = 0;
     for segment in text.split_inclusive('\n') {
@@ -1226,7 +1228,7 @@ fn read_token(content: &str, start: usize) -> Option<(usize, &str)> {
 }
 
 /// A `key value` line: the key, and the value token's range within the line.
-fn parse_entry_line(content: &str) -> Option<(&str, Range<usize>)> {
+pub(crate) fn parse_entry_line(content: &str) -> Option<(&str, Range<usize>)> {
     let key_start = indent_of(content).len();
     let (key_end, key) = read_token(content, key_start)?;
     let value_start = key_end + indent_of(&content[key_end..]).len();
@@ -1314,7 +1316,7 @@ fn check_entry(entry: &ConfigEntry) -> Result<(), PerfError> {
 }
 
 /// The edited text, or why it can't be edited safely.
-fn edit(path: &Path, text: &str, entries: &[ConfigEntry]) -> Result<String, PerfError> {
+pub(crate) fn edit(path: &Path, text: &str, entries: &[ConfigEntry]) -> Result<String, PerfError> {
     let doc = parse_doc(path, text)?;
     let lines = split_lines(text);
     let fallback_eol = if text.contains("\r\n") { "\r\n" } else { "\n" };

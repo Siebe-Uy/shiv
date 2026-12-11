@@ -45,6 +45,7 @@ pub(crate) struct LaunchState {
     pub(crate) auto_fixing: bool,
     pub(crate) dialog_open: bool,
     pub(crate) dialog_pending_launch: bool,
+    pub(crate) menu_open: bool,
     pub(crate) fixing_mount: bool,
     pub(crate) console_log: Option<PathBuf>,
     last_clean: Option<Instant>,
@@ -68,6 +69,7 @@ impl LaunchState {
             auto_fixing: false,
             dialog_open: false,
             dialog_pending_launch: false,
+            menu_open: false,
             fixing_mount: false,
             console_log: None,
             last_clean: None,
@@ -186,6 +188,7 @@ pub(crate) fn request_launch<S: 'static>(s: &mut S, vanilla_mode: bool, hooks: H
     let write = hooks.write;
     let auto_fix = (hooks.auto_fix_enabled)(s);
     let st = write(s);
+    st.menu_open = false;
     if st.busy || st.running || st.auto_fixing {
         return;
     }
@@ -215,6 +218,7 @@ pub(crate) fn repair_and_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     };
     let on_repair_finished = hooks.on_repair_finished;
     let st = write(s);
+    st.menu_open = false;
     st.dialog_open = false;
     st.auto_fixing = true;
     st.status_error = false;
@@ -269,6 +273,7 @@ pub(crate) fn repair_and_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 pub(crate) fn open_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let st = write(s);
+    st.menu_open = false;
     st.dialog_open = true;
     st.dialog_pending_launch = false;
     check_health(s, true, hooks);
@@ -277,6 +282,7 @@ pub(crate) fn open_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 pub(crate) fn cancel_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let st = write(s);
+    st.menu_open = false;
     st.cancel_flag.store(true, Ordering::Relaxed);
     *st.cancel_signal
         .0
@@ -325,6 +331,7 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
     };
     let condebug = (hooks.use_condebug)(s);
     let st = write(s);
+    st.menu_open = false;
     st.dialog_open = false;
     st.dialog_pending_launch = false;
     st.busy = true;
@@ -484,8 +491,9 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     );
 }
 
-fn launch_action_button<S: 'static>(
+fn launch_split_button<S: 'static>(
     key: &'static str,
+    menu_key: &'static str,
     state: &LaunchState,
     p: &Palette,
     hooks: Hooks<S>,
@@ -496,39 +504,162 @@ fn launch_action_button<S: 'static>(
     } else {
         i18n::launch_button()
     };
+    let h = if full_width { 34.0 } else { 32.0 };
     let enabled = !(state.running || state.busy);
-    let mut launch_btn = el()
-        .key(key)
-        .h(32.0)
-        .px(if full_width { 12.0 } else { 14.0 })
+    let split = enabled && state.can_launch_vanilla && !state.waiting;
+    let fg = if enabled { p.accent_fg } else { p.text_subtle };
+    let fill = if enabled { p.accent } else { p.pill };
+    let border = if enabled { p.accent } else { p.border };
+
+    let mut primary = el()
+        .h_full()
+        .px(if full_width { 12.0 } else { 11.0 })
         .center()
-        .radius(radius::SM)
-        .fill(if enabled { p.accent } else { p.pill })
-        .border(1.0, if enabled { p.accent } else { p.border })
-        .child(text(launch_label).font(type_::LABEL).color(if enabled {
-            p.accent_fg
-        } else {
-            p.text_subtle
-        }));
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .child(icon(&icons::DEADLOCK_MARK, 15.0).color(fg))
+                .child(text(launch_label).font(type_::LABEL).color(fg)),
+        );
     if full_width {
-        launch_btn = launch_btn.grow(1.0);
+        primary = primary.grow(1.0);
     }
     if enabled {
-        launch_btn = launch_btn
+        primary = primary
             .cursor(Cursor::Pointer)
             .hover_fill(p.accent.alpha(0.88))
             .on_press(move |s: &mut S| request_launch(s, false, hooks));
     }
-    launch_btn
+
+    if !split {
+        let mut single = el()
+            .key(key)
+            .h(h)
+            .radius(radius::SM)
+            .clip_rounded(radius::SM)
+            .fill(fill)
+            .border(1.0, border)
+            .child(primary);
+        if full_width {
+            single = single.w_full();
+        }
+        return single;
+    }
+
+    let write = hooks.write;
+    let menu_trigger = el()
+        .key(menu_key)
+        .w(28.0)
+        .h_full()
+        .center()
+        .cursor(Cursor::Pointer)
+        .fill(if state.menu_open {
+            p.accent.alpha(0.82)
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .hover_fill(p.accent.alpha(0.88))
+        .help(i18n::launch_options())
+        .label(i18n::launch_options())
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(fg))
+        .on_press(move |s: &mut S| {
+            let open = write(s).menu_open;
+            write(s).menu_open = !open;
+        });
+
+    let mut outer = row()
+        .key(key)
+        .h(h)
+        .radius(radius::SM)
+        .clip_rounded(radius::SM)
+        .fill(fill)
+        .border(1.0, border)
+        .center_y()
+        .child(primary)
+        .child(
+            el().w(1.0)
+                .h_full()
+                .py(5.0)
+                .child(el().w_full().h_full().fill(fg.alpha(0.24))),
+        )
+        .child(menu_trigger);
+    if full_width {
+        outer = outer.w_full();
+    }
+    outer
 }
 
-/// Renders Sidebar bottom Launch panel aligned with Slint's sidebar screenshot.
-pub(crate) fn sidebar_panel<S: 'static>(
+/// Anchored launch options menu ("Launch" vs "Launch without mods") opened from the split chevron.
+pub(crate) fn menu_overlay<S: 'static>(
     state: &LaunchState,
+    anchor_key: &str,
+    win_size: (f32, f32),
     p: &Palette,
     hooks: Hooks<S>,
-    open_settings: fn(&mut S),
-) -> El {
+) -> Option<El> {
+    if !state.menu_open || state.running || state.busy || state.waiting || !state.can_launch_vanilla
+    {
+        return None;
+    }
+    let write = hooks.write;
+    let modded = row()
+        .key("launch-opt-modded")
+        .role("menuitem")
+        .label(i18n::launch_dialog_title())
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(7.0)
+        .continuous_corners()
+        .cursor(Cursor::Pointer)
+        .hover(ui_kit::tint(p, 0.06))
+        .press(ui_kit::tint(p, 0.10))
+        .child(icon(&icons::DEADLOCK_MARK, 14.0).color(p.accent))
+        .child(
+            text(i18n::launch_dialog_title())
+                .font(type_::LABEL)
+                .color(p.text),
+        )
+        .on_press(move |s: &mut S| request_launch(s, false, hooks));
+    let vanilla = row()
+        .key("launch-opt-vanilla")
+        .role("menuitem")
+        .label(i18n::launch_vanilla())
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(7.0)
+        .continuous_corners()
+        .cursor(Cursor::Pointer)
+        .hover(ui_kit::tint(p, 0.06))
+        .press(ui_kit::tint(p, 0.10))
+        .child(icon(&icons::PLAY_VANILLA, 14.0).color(p.text_muted))
+        .child(
+            text(i18n::launch_vanilla())
+                .font(type_::LABEL)
+                .color(p.text),
+        )
+        .on_press(move |s: &mut S| request_launch(s, true, hooks));
+    let body = col().w_full().gap(2.0).child(modded).child(vanilla);
+    Some(ui_kit::anchored_popover(
+        "launch-options-popover",
+        anchor_key,
+        214.0,
+        82.0,
+        win_size,
+        p,
+        body,
+        move |s: &mut S| write(s).menu_open = false,
+    ))
+}
+
+/// Renders Sidebar bottom Launch panel.
+pub(crate) fn sidebar_panel<S: 'static>(state: &LaunchState, p: &Palette, hooks: Hooks<S>) -> El {
     let mut panel = col().key("launch-panel").w_full().gap(6.0);
 
     if let Some(note) = state.status_text.as_deref() {
@@ -573,23 +704,14 @@ pub(crate) fn sidebar_panel<S: 'static>(
         );
     }
 
-    let launch_btn = launch_action_button("launch-btn", state, p, hooks, true);
-
-    let btn_row = row().w_full().gap(6.0).center_y().child(launch_btn).child(
-        el().key("nav-settings")
-            .size(32.0, 32.0)
-            .center()
-            .cursor(Cursor::Pointer)
-            .radius(radius::SM)
-            .fill(p.pill)
-            .border(1.0, p.border)
-            .hover_fill(p.pill_hover)
-            .help(i18n::nav_settings())
-            .label(i18n::nav_settings())
-            .child(icon(&icons::SETTINGS, 15.0).color(p.text_muted))
-            .on_press(move |s: &mut S| open_settings(s)),
-    );
-    panel = panel.child(btn_row);
+    panel = panel.child(launch_split_button(
+        "launch-btn",
+        "launch-menu-btn",
+        state,
+        p,
+        hooks,
+        true,
+    ));
 
     if state.waiting {
         panel = panel.child(
@@ -605,31 +727,16 @@ pub(crate) fn sidebar_panel<S: 'static>(
                 )
                 .on_press(move |s: &mut S| cancel_launch(s, hooks)),
         );
-    } else if state.can_launch_vanilla && !state.running {
-        panel = panel.child(
-            el().key("launch-vanilla")
-                .w_full()
-                .py(2.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .child(
-                    text(i18n::launch_vanilla())
-                        .font(type_::LABEL)
-                        .color(p.text_muted),
-                )
-                .on_press(move |s: &mut S| request_launch(s, true, hooks)),
-        );
     }
 
     panel
 }
 
-/// Renders collapsed icon-only launch controls + Settings gear at the bottom of the narrow rail.
+/// Renders collapsed icon-only launch controls at the bottom of the narrow rail.
 pub(crate) fn sidebar_panel_collapsed<S: 'static>(
     state: &LaunchState,
     p: &Palette,
     hooks: Hooks<S>,
-    open_settings: fn(&mut S),
 ) -> El {
     let mut stack = col()
         .key("launch-panel-collapsed")
@@ -671,7 +778,11 @@ pub(crate) fn sidebar_panel_collapsed<S: 'static>(
         .border(1.0, if enabled { p.accent } else { p.border })
         .help(launch_tip)
         .label(launch_tip)
-        .child(icon(&icons::PLAY, 15.0).color(if enabled { p.accent_fg } else { p.text_subtle }));
+        .child(icon(&icons::DEADLOCK_MARK, 16.0).color(if enabled {
+            p.accent_fg
+        } else {
+            p.text_subtle
+        }));
     if enabled {
         play_btn = play_btn
             .cursor(Cursor::Pointer)
@@ -712,23 +823,10 @@ pub(crate) fn sidebar_panel_collapsed<S: 'static>(
         );
     }
 
-    stack.child(
-        el().key("nav-settings")
-            .size(32.0, 32.0)
-            .center()
-            .cursor(Cursor::Pointer)
-            .radius(radius::SM)
-            .fill(p.pill)
-            .border(1.0, p.border)
-            .hover_fill(p.pill_hover)
-            .help(i18n::nav_settings())
-            .label(i18n::nav_settings())
-            .child(icon(&icons::SETTINGS, 15.0).color(p.text_muted))
-            .on_press(move |s: &mut S| open_settings(s)),
-    )
+    stack
 }
 
-/// Renders compact Top Bar Launch strip aligned with Slint's top-bar screenshot.
+/// Renders compact Top Bar Launch split button + pre-launch health indicator.
 pub(crate) fn topbar_controls<S: 'static>(state: &LaunchState, p: &Palette, hooks: Hooks<S>) -> El {
     let mut r = row().gap(8.0).center_y();
     if state.problem_count() > 0 {
@@ -767,22 +865,10 @@ pub(crate) fn topbar_controls<S: 'static>(state: &LaunchState, p: &Palette, hook
                 )
                 .on_press(move |s: &mut S| cancel_launch(s, hooks)),
         );
-    } else if state.can_launch_vanilla && !state.running {
-        r = r.child(
-            el().key("top-launch-vanilla")
-                .cursor(Cursor::Pointer)
-                .px(6.0)
-                .py(4.0)
-                .child(
-                    text(i18n::launch_vanilla())
-                        .font(type_::LABEL)
-                        .color(p.text_muted),
-                )
-                .on_press(move |s: &mut S| request_launch(s, true, hooks)),
-        );
     }
-    r.child(launch_action_button(
+    r.child(launch_split_button(
         "top-launch-btn",
+        "top-launch-menu-btn",
         state,
         p,
         hooks,

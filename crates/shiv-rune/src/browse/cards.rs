@@ -12,12 +12,12 @@ use shiv_api::ModDto;
 use shiv_app::format::fmt_count;
 
 use super::worker::{start_add_files, start_install};
-use super::{BrowseState, CARD_TITLE, Hooks, METRIC, RowMeta};
+use super::{BrowseState, CARD_TITLE, Hooks, InstallPhase, METRIC, RowMeta};
 use crate::i18n;
 use crate::icons;
 use crate::mod_cards::{
-    GRID_CARD_HEIGHT, GRID_COVER_HEIGHT, GRID_ROW_GAP, LIST_ROW_GAP, LIST_ROW_HEIGHT,
-    LIST_ROW_PITCH, LIST_THUMB_WIDTH, cover_box, grid_card_frame, hero_head_box, list_row_frame,
+    GRID_CARD_HEIGHT, GRID_COVER_HEIGHT, GRID_ROW_GAP, LIST_ROW_GAP, LIST_ROW_PITCH,
+    LIST_THUMB_HEIGHT, LIST_THUMB_WIDTH, cover_box, grid_card_frame, hero_head_box, list_row_frame,
 };
 use crate::theme::Palette;
 use crate::ui_kit::{self, MICRO_MONO};
@@ -35,37 +35,40 @@ pub(super) fn install_control<S: 'static>(
 ) -> El {
     let write = hooks.write;
     if let Some(inst) = state.active_installs.get(&mod_dto.id) {
-        let cid = mod_dto.id.clone();
-        return col()
-            .w(118.0)
-            .gap(4.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(6.0)
-                    .center_y()
-                    .child(
-                        text(if inst.installing {
-                            i18n::installing_label().to_owned()
-                        } else if let Some((cur, total)) = inst.file_step {
-                            format!("{cur}/{total} · {}%", inst.pct)
-                        } else {
-                            format!("{}%", inst.pct)
-                        })
-                        .font(MICRO_MONO)
-                        .color(p.accent),
-                    )
-                    .child(spacer())
-                    .child(
-                        el().key(format!("br-cancel-{cid}"))
-                            .cursor(Cursor::Pointer)
-                            .child(text(i18n::cancel()).font(type_::LABEL).color(p.text_muted))
-                            .on_press(move |s: &mut S| write(s).cancel_install(&cid)),
-                    ),
-            )
-            .child(
-                Progress::new((!inst.installing).then_some(f32::from(inst.pct) / 100.0)).build(kit),
+        if inst.phase == InstallPhase::Installing {
+            return ui_kit::pill(
+                i18n::installing_ellipsis(),
+                p.accent_soft,
+                p.accent.alpha(0.45),
+                p.accent,
             );
+        }
+        let cid = mod_dto.id.clone();
+        let status_label = if inst.phase == InstallPhase::Fetching {
+            i18n::updates_checking().to_owned()
+        } else if let Some((cur, total)) = inst.file_step {
+            format!("{cur}/{total} · {}%", inst.pct)
+        } else {
+            format!("{}%", inst.pct)
+        };
+        let mut col_el = col().w(118.0).gap(4.0).child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(text(status_label).font(MICRO_MONO).color(p.accent))
+                .child(spacer())
+                .child(
+                    el().key(format!("br-cancel-{cid}"))
+                        .cursor(Cursor::Pointer)
+                        .child(text(i18n::cancel()).font(type_::LABEL).color(p.text_muted))
+                        .on_press(move |s: &mut S| write(s).cancel_install(&cid)),
+                ),
+        );
+        if inst.phase == InstallPhase::Downloading {
+            col_el = col_el.child(Progress::new(Some(f32::from(inst.pct) / 100.0)).build(kit));
+        }
+        return col_el;
     }
 
     if state.installed_ids.contains(&mod_dto.id) {
@@ -118,36 +121,43 @@ fn compact_install_control<S: 'static>(
 ) -> El {
     let write = hooks.write;
     if let Some(inst) = state.active_installs.get(&mod_dto.id) {
+        if inst.phase == InstallPhase::Installing {
+            return ui_kit::pill(
+                i18n::installing_ellipsis(),
+                p.accent_soft,
+                p.accent.alpha(0.45),
+                p.accent,
+            );
+        }
         let cid = mod_dto.id.clone();
-        return col()
-            .w(88.0)
-            .gap(3.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(4.0)
-                    .center_y()
-                    .child(
-                        text(if inst.installing {
-                            i18n::installing_label().to_owned()
-                        } else {
-                            format!("{}%", inst.pct)
-                        })
+        let status_label = if inst.phase == InstallPhase::Fetching {
+            i18n::updates_checking().to_owned()
+        } else {
+            format!("{}%", inst.pct)
+        };
+        let mut col_el = col().w(88.0).gap(3.0).child(
+            row()
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text(status_label)
                         .font(MICRO_MONO)
                         .color(p.accent)
                         .truncate(),
-                    )
-                    .child(spacer())
-                    .child(
-                        el().key(format!("br-cancel-{cid}"))
-                            .cursor(Cursor::Pointer)
-                            .child(icon(&icons::CLOSE, 11.0).color(p.text_muted))
-                            .on_press(move |s: &mut S| write(s).cancel_install(&cid)),
-                    ),
-            )
-            .child(
-                Progress::new((!inst.installing).then_some(f32::from(inst.pct) / 100.0)).build(kit),
-            );
+                )
+                .child(spacer())
+                .child(
+                    el().key(format!("br-cancel-{cid}"))
+                        .cursor(Cursor::Pointer)
+                        .child(icon(&icons::CLOSE, 11.0).color(p.text_muted))
+                        .on_press(move |s: &mut S| write(s).cancel_install(&cid)),
+                ),
+        );
+        if inst.phase == InstallPhase::Downloading {
+            col_el = col_el.child(Progress::new(Some(f32::from(inst.pct) / 100.0)).build(kit));
+        }
+        return col_el;
     }
 
     if state.installed_ids.contains(&mod_dto.id) {
@@ -639,7 +649,7 @@ pub(super) fn build_list_row<S: 'static>(
         mod_dto,
         meta,
         Some(LIST_THUMB_WIDTH),
-        LIST_ROW_HEIGHT,
+        LIST_THUMB_HEIGHT,
         p,
     );
     let row_el = list_row_frame(mod_dto.id.clone(), false, p)
