@@ -59,8 +59,8 @@ const PRESET_SWATCHES: [(Rgb, &str); 6] = [
     ),
 ];
 
-const STREET_BACKDROP_JPG: &[u8] = include_bytes!("../assets/crosshair/street.jpg");
-const SANDBOX_BACKDROP_JPG: &[u8] = include_bytes!("../assets/crosshair/sandbox.jpg");
+const STREET_BACKDROP_WEBP: &[u8] = include_bytes!("../assets/crosshair/street.webp");
+const SANDBOX_BACKDROP_WEBP: &[u8] = include_bytes!("../assets/crosshair/sandbox.webp");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CrosshairBackdrop {
@@ -84,10 +84,9 @@ impl CrosshairBackdrop {
     }
 }
 
-fn decode_backdrop_jpg(bytes: &[u8]) -> Pixels {
-    if let Ok(img) = image::load_from_memory(bytes) {
-        let scaled = img.resize(1280, 720, image::imageops::FilterType::Triangle);
-        let rgba = scaled.to_rgba8();
+fn decode_backdrop_webp(bytes: &[u8]) -> Pixels {
+    if let Ok(img) = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP) {
+        let rgba = img.to_rgba8();
         Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
     } else {
         Pixels::new()
@@ -99,10 +98,10 @@ fn backdrop_pixels(kind: CrosshairBackdrop) -> Option<&'static Pixels> {
     static SANDBOX: OnceLock<Pixels> = OnceLock::new();
     match kind {
         CrosshairBackdrop::Street => {
-            Some(STREET.get_or_init(|| decode_backdrop_jpg(STREET_BACKDROP_JPG)))
+            Some(STREET.get_or_init(|| decode_backdrop_webp(STREET_BACKDROP_WEBP)))
         }
         CrosshairBackdrop::Sandbox => {
-            Some(SANDBOX.get_or_init(|| decode_backdrop_jpg(SANDBOX_BACKDROP_JPG)))
+            Some(SANDBOX.get_or_init(|| decode_backdrop_webp(SANDBOX_BACKDROP_WEBP)))
         }
         CrosshairBackdrop::Dark | CrosshairBackdrop::Light => None,
     }
