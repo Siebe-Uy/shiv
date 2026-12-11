@@ -503,8 +503,15 @@ impl State {
         }
     }
 
+    pub(crate) fn cancel_update(&mut self) {
+        if !self.boot.is_sample() {
+            self.updater.cancel_apply();
+        }
+    }
+
     pub(crate) fn restart_update(&mut self) {
         if !self.boot.is_sample() {
+            self.instance_server = None;
             updater::restart_if_ready(self, |s| &mut s.updater);
         }
     }

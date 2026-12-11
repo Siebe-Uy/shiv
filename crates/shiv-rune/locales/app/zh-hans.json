@@ -1029,5 +1029,7 @@
   "settings.runtime.cache_label": "已缓存界面纹理",
   "settings.runtime.cache_value": "{{browse}} 浏览 · {{previews}} 预览",
   "settings.state.up_to_date": "已是最新",
-  "settings.state.update_available": "有可用更新"
+  "settings.state.update_available": "有可用更新",
+  "settings.updates.verifying": "正在验证 {{tag}} 的签名...",
+  "settings.updates.whats_new_since": "已从 v{{from}} 更新至 v{{to}}"
 }

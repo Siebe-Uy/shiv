@@ -679,6 +679,17 @@ pub(crate) fn settings_updates_version_tag(ver: &str) -> String {
     fmt(k!("settings.updates.version_tag"), &[("ver", &ver)])
 }
 
+pub(crate) fn settings_updates_verifying(tag: &str) -> String {
+    fmt(k!("settings.updates.verifying"), &[("tag", &tag)])
+}
+
+pub(crate) fn settings_updates_whats_new_since(from: &str, to: &str) -> String {
+    fmt(
+        k!("settings.updates.whats_new_since"),
+        &[("from", &from), ("to", &to)],
+    )
+}
+
 pub(crate) fn settings_runtime_cache_value(browse_px: usize, preview_px: usize) -> String {
     let browse = I18N.integer(i64::try_from(browse_px).unwrap_or(0));
     let previews = I18N.integer(i64::try_from(preview_px).unwrap_or(0));

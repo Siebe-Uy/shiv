@@ -257,12 +257,14 @@ fn registries_disclosure_row<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) ->
 fn update_actions<S: 'static>(status: &UpdateStatus, kit: &Kit, hooks: &Hooks<S>) -> El {
     let release_url = match status {
         UpdateStatus::Available { url, .. } => Some(url.clone()),
-        UpdateStatus::Checking | UpdateStatus::Downloading { .. } => None,
+        UpdateStatus::Checking
+        | UpdateStatus::Downloading { .. }
+        | UpdateStatus::Verifying { .. } => None,
         _ => Some(RELEASES_URL.to_owned()),
     };
     let busy = matches!(
         status,
-        UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+        UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Verifying { .. }
     );
     let check_cb = hooks.check_updates;
     let mut check_btn = Button::new(if matches!(status, UpdateStatus::Checking) {
@@ -282,6 +284,19 @@ fn update_actions<S: 'static>(status: &UpdateStatus, kit: &Kit, hooks: &Hooks<S>
         el().key("settings-check-update")
             .child(check_btn.build(kit)),
     );
+
+    if matches!(status, UpdateStatus::Downloading { .. }) {
+        let cancel_cb = hooks.cancel_update;
+        actions = actions.child(
+            el().key("settings-cancel-update").child(
+                Button::new(i18n::cancel())
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut S| cancel_cb(s))
+                    .build(kit),
+            ),
+        );
+    }
 
     if let UpdateStatus::Available {
         can_apply: true, ..
@@ -355,6 +370,7 @@ fn update_version_row<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
         UpdateStatus::Idle
         | UpdateStatus::Checking
         | UpdateStatus::Downloading { .. }
+        | UpdateStatus::Verifying { .. }
         | UpdateStatus::Error(_) => None,
     };
 
@@ -426,6 +442,17 @@ fn updates_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
                             Progress::new(Some(f32::from(*progress_pct) / 100.0)).build(kit),
                         ),
                     ),
+            );
+        }
+        UpdateStatus::Verifying { tag } => {
+            rows.push(
+                col().w_full().px(INSET).py(10.0).child(
+                    text(i18n::settings_updates_verifying(tag))
+                        .font(ROW_LABEL)
+                        .color(p.accent)
+                        .w_full()
+                        .wrap(),
+                ),
             );
         }
         UpdateStatus::Error(err) => {
@@ -551,6 +578,39 @@ fn changelog_release_row(rel: &ChangelogRelease, badge: Option<ReleaseBadge>, p:
     block
 }
 
+fn whats_new_row<S: 'static>(
+    prev: &str,
+    current_ver: &str,
+    p: &Palette,
+    dismiss_cb: fn(&mut S),
+) -> El {
+    row_frame(false)
+        .key("settings-whats-new-row")
+        .fill(tint(p, 0.04))
+        .child(icon(&icons::UPDATE_ARROW, 14.0).color(p.accent))
+        .child(
+            text(i18n::settings_updates_whats_new_since(prev, current_ver))
+                .font(ROW_LABEL)
+                .color(p.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink()
+                .wrap(),
+        )
+        .child(
+            el().key("settings-whats-new-dismiss")
+                .role("button")
+                .label(i18n::close_label())
+                .size(24.0, 24.0)
+                .center()
+                .radius(6.0)
+                .cursor(Cursor::Pointer)
+                .hover(tint(p, 0.08))
+                .child(icon(&icons::CLOSE, 13.0).color(p.text_muted))
+                .on_press(move |s: &mut S| dismiss_cb(s)),
+        )
+}
+
 fn changelog_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let p = ctx.p;
     let current_ver = env!("CARGO_PKG_VERSION");
@@ -584,19 +644,31 @@ fn changelog_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
 
     let total = entries.len();
     let expanded = ctx.ui.changelog_expanded;
+    let min_for_whats_new = ctx.ui.updated_from_version.as_deref().map_or(0, |prev| {
+        entries
+            .iter()
+            .take_while(|(rel, _)| shiv_api::tag_is_newer(&rel.version, prev))
+            .count()
+    });
+    let default_visible = DEFAULT_VISIBLE_RELEASES.max(min_for_whats_new);
     let visible = if expanded {
         total
     } else {
-        total.min(DEFAULT_VISIBLE_RELEASES)
+        total.min(default_visible)
     };
 
-    let mut rows: Vec<El> = entries
-        .into_iter()
-        .take(visible)
-        .map(|(rel, badge)| changelog_release_row(rel, badge, p))
-        .collect();
+    let mut rows: Vec<El> = Vec::with_capacity(visible + 2);
+    if let Some(prev) = ctx.ui.updated_from_version.as_deref() {
+        rows.push(whats_new_row(prev, current_ver, p, hooks.dismiss_whats_new));
+    }
+    rows.extend(
+        entries
+            .into_iter()
+            .take(visible)
+            .map(|(rel, badge)| changelog_release_row(rel, badge, p)),
+    );
 
-    if total > DEFAULT_VISIBLE_RELEASES {
+    if total > default_visible {
         let toggle_cb = hooks.toggle_changelog_expanded;
         let label = if expanded {
             i18n::settings_updates_changelog_show_less().to_owned()

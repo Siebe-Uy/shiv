@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rune::tok::TextStyle;
@@ -12,12 +12,15 @@ use rune::{
     AppHandle, Color, Cursor, El, Shadow, Spring, SpringPair, Transition, col, el, icon, row, text,
 };
 use shiv_api::{
-    ASSET_ORIGINS, Client, Release, UPDATE_PUBLIC_KEY, asset_signature, latest_release,
-    release_json, tag_is_at_least, tag_is_newer, verify_release_signature,
+    ASSET_ORIGINS, Client, Release, ReleaseCheck, UPDATE_PUBLIC_KEY, asset_signature,
+    latest_release_cached, release_json_conditional, tag_is_at_least, tag_is_newer,
+    verify_release_signature,
 };
 use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::{open_system_link, spawn_open_link, spawn_worker};
-use shiv_app::update_target::{ManagedChannel, Target, asset_for, detect_target};
+use shiv_app::update_target::{
+    ManagedChannel, Target, asset_for, detect_target, swap_binary_with_retries,
+};
 
 use crate::i18n;
 use crate::icons;
@@ -64,6 +67,9 @@ pub(crate) enum UpdateStatus {
         tag: String,
         progress_pct: u8,
     },
+    Verifying {
+        tag: String,
+    },
     ReadyToRestart {
         tag: String,
         exe: PathBuf,
@@ -76,6 +82,11 @@ pub(crate) struct UpdaterState {
     pub(crate) status: UpdateStatus,
     latest_release: Option<Arc<Release>>,
     target: Target,
+    last_etag: Option<String>,
+    check_attempt: u64,
+    apply_attempt: u64,
+    cancel_download: Option<Arc<AtomicBool>>,
+    last_check_at: Option<Instant>,
 }
 
 impl UpdaterState {
@@ -84,6 +95,41 @@ impl UpdaterState {
             status: UpdateStatus::Idle,
             latest_release: None,
             target: detect_target(),
+            last_etag: None,
+            check_attempt: 0,
+            apply_attempt: 0,
+            cancel_download: None,
+            last_check_at: None,
+        }
+    }
+
+    pub(crate) fn periodic_check_due(&self, interval: Duration) -> bool {
+        !matches!(self.target, Target::Dev)
+            && !matches!(
+                self.status,
+                UpdateStatus::Checking
+                    | UpdateStatus::Downloading { .. }
+                    | UpdateStatus::Verifying { .. }
+                    | UpdateStatus::ReadyToRestart { .. }
+            )
+            && self.last_check_at.is_some_and(|t| t.elapsed() >= interval)
+    }
+
+    pub(crate) fn cancel_apply(&mut self) {
+        if let Some(flag) = self.cancel_download.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.apply_attempt = self.apply_attempt.wrapping_add(1);
+        if let Some(rel) = self.latest_release.as_deref()
+            && tag_is_newer(&rel.tag, VERSION)
+        {
+            self.status = UpdateStatus::Available {
+                tag: rel.tag.clone(),
+                url: release_notes_url(&rel.tag),
+                can_apply: self.can_self_update(),
+            };
+        } else {
+            self.status = UpdateStatus::Idle;
         }
     }
 
@@ -331,6 +377,29 @@ pub(crate) fn toast_card<S: 'static>(
     )
 }
 
+fn apply_release_result(
+    up: &mut UpdaterState,
+    rel: &Release,
+    can_apply: bool,
+    silent: bool,
+) -> Option<String> {
+    let _ = tag_is_at_least(VERSION, VERSION);
+    if tag_is_newer(&rel.tag, VERSION) {
+        up.status = UpdateStatus::Available {
+            url: release_notes_url(&rel.tag),
+            tag: rel.tag.clone(),
+            can_apply,
+        };
+        Some(rel.tag.clone())
+    } else if !silent {
+        up.status = UpdateStatus::UpToDate(VERSION.to_owned());
+        None
+    } else {
+        up.status = UpdateStatus::Idle;
+        None
+    }
+}
+
 pub(crate) fn check_for_updates<S: 'static>(
     s: &mut S,
     silent: bool,
@@ -342,13 +411,17 @@ pub(crate) fn check_for_updates<S: 'static>(
     let st = lens(s);
     if matches!(
         st.status,
-        UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+        UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Verifying { .. }
     ) {
         return;
     }
     if matches!(st.target, Target::Dev) && silent {
         return;
     }
+    st.check_attempt = st.check_attempt.wrapping_add(1);
+    st.last_check_at = Some(Instant::now());
+    let attempt = st.check_attempt;
+    let etag = st.last_etag.clone();
     if !silent {
         st.status = UpdateStatus::Checking;
     }
@@ -360,32 +433,34 @@ pub(crate) fn check_for_updates<S: 'static>(
     spawn_worker(
         "shiv-rune-update",
         move || {
-            let rel =
-                latest_release(|url| release_json(url, USER_AGENT)).map_err(|e| e.to_string())?;
-            Ok::<Release, String>(rel)
+            latest_release_cached(etag.as_deref(), |url, et| {
+                release_json_conditional(url, USER_AGENT, et)
+            })
+            .map_err(|e| e.to_string())
         },
         move |res| {
             handle.update(move |app, _| {
                 let mut available_tag = None;
                 {
                     let up = lens(app);
+                    if up.check_attempt != attempt {
+                        return;
+                    }
                     match res {
-                        Ok(Ok(rel)) => {
-                            pack_store.set_latest_release(Some(rel.tag.clone()));
-                            let _ = tag_is_at_least(VERSION, VERSION);
-                            if tag_is_newer(&rel.tag, VERSION) {
-                                available_tag = Some(rel.tag.clone());
-                                up.status = UpdateStatus::Available {
-                                    url: release_notes_url(&rel.tag),
-                                    tag: rel.tag.clone(),
-                                    can_apply,
-                                };
+                        Ok(Ok(ReleaseCheck::Modified { release, etag })) => {
+                            pack_store.set_latest_release(Some(release.tag.clone()));
+                            up.last_etag = etag;
+                            available_tag = apply_release_result(up, &release, can_apply, silent);
+                            up.latest_release = Some(Arc::new(release));
+                        }
+                        Ok(Ok(ReleaseCheck::NotModified)) => {
+                            if let Some(rel) = up.latest_release.clone() {
+                                available_tag = apply_release_result(up, &rel, can_apply, silent);
                             } else if !silent {
                                 up.status = UpdateStatus::UpToDate(VERSION.to_owned());
                             } else {
                                 up.status = UpdateStatus::Idle;
                             }
-                            up.latest_release = Some(Arc::new(rel));
                         }
                         Ok(Err(err)) | Err(err) if !silent => up.status = UpdateStatus::Error(err),
                         Ok(Err(_)) | Err(_) => {}
@@ -410,29 +485,7 @@ fn install_staged_update(
 ) -> Result<Option<PathBuf>, String> {
     match target {
         Target::Swap(exe_path) => {
-            let parent = exe_path.parent().unwrap_or_else(|| Path::new("."));
-            let stem = exe_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("shiv");
-            let new_path = parent.join(format!("{stem}.new"));
-            let old_path = parent.join(format!("{stem}.old"));
-            fs::copy(staged, &new_path).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&new_path, fs::Permissions::from_mode(0o755));
-            }
-            let _ = fs::remove_file(&old_path);
-            if exe_path.exists() {
-                fs::rename(&exe_path, &old_path).map_err(|e| e.to_string())?;
-            }
-            if let Err(err) = fs::rename(&new_path, &exe_path) {
-                if old_path.exists() {
-                    let _ = fs::rename(&old_path, &exe_path);
-                }
-                return Err(err.to_string());
-            }
+            swap_binary_with_retries(staged, &exe_path).map_err(|e| e.to_string())?;
             Ok(Some(exe_path))
         }
         Target::Installer => {
@@ -447,30 +500,40 @@ fn install_staged_update(
 }
 
 /// Worker body: downloads, verifies, and applies a self-update in the background.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "update worker carries asset metadata, target, cancellation flag, attempt fence, and UI handle"
+)]
 fn apply_self_update_blocking<S: 'static>(
+    tag: &str,
     asset_name: &str,
     bin_url: &str,
     sig_url: &str,
     target: Target,
+    cancel: &Arc<AtomicBool>,
+    attempt: u64,
     lens: fn(&mut S) -> &mut UpdaterState,
     handle: &AppHandle<S>,
 ) -> Result<Option<PathBuf>, String> {
     let signature = asset_signature(sig_url).map_err(|e| e.to_string())?;
     let client = Client::new(DOWNLOADS_BASE);
-    let cancel = AtomicBool::new(false);
     let allowed: Vec<String> = ASSET_ORIGINS.iter().map(|s| (*s).to_owned()).collect();
     let temp_dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let staged = temp_dir.path().join(asset_name);
 
     let prog_handle = handle.clone();
+    let prog_cancel = Arc::clone(cancel);
     let mut last_pct: Option<u8> = None;
     let mut last_emit: Option<Instant> = None;
     client
         .fetch_cancellable(
             bin_url,
             &staged,
-            &cancel,
+            cancel.as_ref(),
             move |done, total| {
+                if prog_cancel.load(Ordering::Relaxed) {
+                    return;
+                }
                 if let Some(tot) = total
                     && tot > 0
                 {
@@ -492,8 +555,9 @@ fn apply_self_update_blocking<S: 'static>(
                     last_pct = Some(pct);
                     last_emit = Some(Instant::now());
                     prog_handle.update(move |app, _| {
-                        if let UpdateStatus::Downloading { progress_pct, .. } =
-                            &mut lens(app).status
+                        let up = lens(app);
+                        if up.apply_attempt == attempt
+                            && let UpdateStatus::Downloading { progress_pct, .. } = &mut up.status
                         {
                             *progress_pct = pct;
                         }
@@ -503,6 +567,19 @@ fn apply_self_update_blocking<S: 'static>(
             Some(&allowed),
         )
         .map_err(|e| e.to_string())?;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+
+    let verify_handle = handle.clone();
+    let verify_tag = tag.to_owned();
+    verify_handle.update(move |app, _| {
+        let up = lens(app);
+        if up.apply_attempt == attempt {
+            up.status = UpdateStatus::Verifying { tag: verify_tag };
+        }
+    });
 
     verify_release_signature(UPDATE_PUBLIC_KEY, &signature, &staged)
         .map_err(|e| i18n::updater_signature_invalid(&e.to_string()))?;
@@ -515,6 +592,12 @@ pub(crate) fn start_apply<S: 'static>(
     handle: Option<AppHandle<S>>,
 ) {
     let st = lens(s);
+    if matches!(
+        st.status,
+        UpdateStatus::Downloading { .. } | UpdateStatus::Verifying { .. }
+    ) {
+        return;
+    }
     let Some(rel) = st.latest_release.clone() else {
         spawn_open_link(
             "shiv-rune-rel-open",
@@ -554,6 +637,11 @@ pub(crate) fn start_apply<S: 'static>(
     let target = st.target.clone();
     let done_tag = rel.tag.clone();
     let ui_handle = handle.clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    st.apply_attempt = st.apply_attempt.wrapping_add(1);
+    let attempt = st.apply_attempt;
+    st.cancel_download = Some(cancel);
     st.status = UpdateStatus::Downloading {
         tag: done_tag.clone(),
         progress_pct: 0,
@@ -561,13 +649,33 @@ pub(crate) fn start_apply<S: 'static>(
 
     spawn_worker(
         "shiv-rune-self-update",
-        move || apply_self_update_blocking(&asset_name, &bin_url, &sig_url, target, lens, &handle),
+        move || {
+            apply_self_update_blocking(
+                &done_tag,
+                &asset_name,
+                &bin_url,
+                &sig_url,
+                target,
+                &worker_cancel,
+                attempt,
+                lens,
+                &handle,
+            )
+        },
         move |res| {
+            let finish_tag = rel.tag.clone();
             ui_handle.update(move |app, _| {
                 let up = lens(app);
+                if up.apply_attempt != attempt {
+                    return;
+                }
+                up.cancel_download = None;
                 match res {
                     Ok(Ok(Some(exe))) => {
-                        up.status = UpdateStatus::ReadyToRestart { tag: done_tag, exe };
+                        up.status = UpdateStatus::ReadyToRestart {
+                            tag: finish_tag,
+                            exe,
+                        };
                     }
                     Ok(Ok(None)) => up.status = UpdateStatus::UpToDate(VERSION.to_owned()),
                     Ok(Err(err)) | Err(err) => up.status = UpdateStatus::Error(err),
@@ -585,7 +693,7 @@ pub(crate) fn restart_if_ready<S: 'static>(s: &mut S, lens: fn(&mut S) -> &mut U
     spawn_worker(
         "shiv-rune-restart",
         move || {
-            let _ = Command::new(&exe).spawn();
+            let _ = Command::new(&exe).arg("--after-update").spawn();
             rune::shutdown_gpu();
             std::process::exit(0);
         },

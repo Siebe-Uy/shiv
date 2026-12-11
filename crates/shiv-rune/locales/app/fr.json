@@ -1089,5 +1089,7 @@
   "settings.runtime.cache_label": "Textures UI en cache",
   "settings.runtime.cache_value": "{{browse}} parcourir · {{previews}} aperçus",
   "settings.state.up_to_date": "À jour",
-  "settings.state.update_available": "Mise à jour disponible"
+  "settings.state.update_available": "Mise à jour disponible",
+  "settings.updates.verifying": "Vérification de la signature pour {{tag}}...",
+  "settings.updates.whats_new_since": "Mis à jour de v{{from}} vers v{{to}}"
 }

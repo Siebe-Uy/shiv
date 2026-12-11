@@ -1089,5 +1089,7 @@
   "settings.runtime.cache_label": "Texturas de interfaz en caché",
   "settings.runtime.cache_value": "{{browse}} explorar · {{previews}} vistas previas",
   "settings.state.up_to_date": "Al día",
-  "settings.state.update_available": "Actualización disponible"
+  "settings.state.update_available": "Actualización disponible",
+  "settings.updates.verifying": "Verificando firma para {{tag}}...",
+  "settings.updates.whats_new_since": "Actualizado de v{{from}} a v{{to}}"
 }

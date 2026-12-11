@@ -163,6 +163,7 @@ pub(crate) struct SettingsUiState {
     pub(crate) uri_busy: bool,
     pub(crate) uri_error: Option<String>,
     pub(crate) changelog_expanded: bool,
+    pub(crate) updated_from_version: Option<String>,
 }
 
 impl SettingsUiState {
@@ -197,12 +198,14 @@ impl SettingsUiState {
             uri_busy: false,
             uri_error: None,
             changelog_expanded: false,
+            updated_from_version: None,
         }
     }
 
     pub(crate) fn seed_showcase(&mut self) {
         self.active_section = SettingsSection::Appearance;
         self.changelog_expanded = false;
+        self.updated_from_version = None;
         self.search = TextEdit::new("");
         self.open_popover = None;
         self.theme_picker = theme_picker::ThemePickerState::Closed;
@@ -262,8 +265,10 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) auto_updates: fn(&mut S, bool),
     pub(crate) check_updates: fn(&mut S),
     pub(crate) apply_update: fn(&mut S),
+    pub(crate) cancel_update: fn(&mut S),
     pub(crate) restart_update: fn(&mut S),
     pub(crate) toggle_changelog_expanded: fn(&mut S),
+    pub(crate) dismiss_whats_new: fn(&mut S),
     pub(crate) game_path_edit: fn(&mut S) -> &mut TextEdit,
     pub(crate) browse_game_path: fn(&mut S),
     pub(crate) apply_game_path: fn(&mut S),

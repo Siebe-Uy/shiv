@@ -49,6 +49,22 @@ pub struct Release {
     pub assets: Vec<ReleaseAsset>,
 }
 
+/// Conditional release metadata fetch outcome (`If-None-Match`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReleaseFetch {
+    Modified { body: String, etag: Option<String> },
+    NotModified,
+}
+
+/// Result of checking GitHub's latest release endpoint with optional `ETag` revalidation.
+pub enum ReleaseCheck {
+    Modified {
+        release: Release,
+        etag: Option<String>,
+    },
+    NotModified,
+}
+
 impl Release {
     /// The asset named `name`, if the release publishes one.
     #[must_use]
@@ -118,6 +134,26 @@ pub fn latest_release(
     parse_release(&fetch(&url)?)
 }
 
+/// The latest release with optional `ETag` (`If-None-Match`) revalidation.
+///
+/// # Errors
+///
+/// Propagates fetch failures and [`ApiError::Parse`] when a modified body
+/// does not match the expected GitHub release schema.
+pub fn latest_release_cached(
+    etag: Option<&str>,
+    fetch: impl FnOnce(&str, Option<&str>) -> Result<ReleaseFetch, ApiError>,
+) -> Result<ReleaseCheck, ApiError> {
+    let url = format!("{API_ORIGIN}/repos/{UPDATES_REPO}/releases/latest");
+    match fetch(&url, etag)? {
+        ReleaseFetch::NotModified => Ok(ReleaseCheck::NotModified),
+        ReleaseFetch::Modified { body, etag } => Ok(ReleaseCheck::Modified {
+            release: parse_release(&body)?,
+            etag,
+        }),
+    }
+}
+
 /// The live `fetch` behind [`latest_release`]: a GET bearing
 /// `user_agent` (GitHub refuses requests without one), pinned to
 /// [`API_ORIGIN`], the body capped.
@@ -132,6 +168,26 @@ pub fn release_json(url: &str, user_agent: &str) -> Result<String, ApiError> {
         url,
         &[API_ORIGIN.to_owned()],
         user_agent,
+        RELEASE_JSON_LIMIT,
+    )
+}
+
+/// Conditional GET pinned to [`API_ORIGIN`] sending `If-None-Match` when `etag` is valid.
+///
+/// # Errors
+///
+/// [`ApiError::Http`] for non-2xx/304 responses; [`ApiError::Network`] for transport/size limits;
+/// [`ApiError::RedirectRefused`] for disallowed origins; [`ApiError::Parse`] for non-UTF-8 bodies.
+pub fn release_json_conditional(
+    url: &str,
+    user_agent: &str,
+    etag: Option<&str>,
+) -> Result<ReleaseFetch, ApiError> {
+    pinned_conditional_text(
+        url,
+        &[API_ORIGIN.to_owned()],
+        user_agent,
+        etag,
         RELEASE_JSON_LIMIT,
     )
 }
@@ -197,6 +253,50 @@ fn pinned_text(
         .read_to_vec()
         .map_err(|e| ApiError::Network(e.to_string()))?;
     String::from_utf8(bytes).map_err(|e| ApiError::Parse(e.utf8_error().to_string()))
+}
+
+fn sanitize_header_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty() && !trimmed.chars().any(char::is_control)).then(|| trimmed.to_owned())
+}
+
+fn pinned_conditional_text(
+    url: &str,
+    origins: &[String],
+    user_agent: &str,
+    etag: Option<&str>,
+    limit: u64,
+) -> Result<ReleaseFetch, ApiError> {
+    let agent = shared_api_agent();
+    let clean_etag = etag.and_then(sanitize_header_token);
+    let mut headers = vec![("user-agent", user_agent)];
+    if let Some(ref val) = clean_etag {
+        headers.push(("if-none-match", val.as_str()));
+    }
+    let mut resp = match get_with_redirects(&agent, url, &headers, Some(origins)) {
+        Ok(resp) => resp,
+        Err(ApiError::Http { status: 304, .. }) => return Ok(ReleaseFetch::NotModified),
+        Err(err) => return Err(err),
+    };
+    if resp.status().as_u16() == 304 {
+        return Ok(ReleaseFetch::NotModified);
+    }
+    let next_etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .and_then(sanitize_header_token);
+    let bytes = resp
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|e| ApiError::Network(e.to_string()))?;
+    let body = String::from_utf8(bytes).map_err(|e| ApiError::Parse(e.utf8_error().to_string()))?;
+    Ok(ReleaseFetch::Modified {
+        body,
+        etag: next_etag,
+    })
 }
 
 fn parse_release(json: &str) -> Result<Release, ApiError> {
@@ -399,6 +499,33 @@ mod tests {
             !cross_origin.to_string().contains("could not parse"),
             "{cross_origin}"
         );
+    }
+
+    #[test]
+    fn latest_release_cached_handles_not_modified_and_etag_forwarding() {
+        let mut seen_etag = None;
+        let check = latest_release_cached(Some("\"abc\""), |_, etag| {
+            seen_etag = etag.map(str::to_owned);
+            Ok(ReleaseFetch::NotModified)
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(seen_etag.as_deref(), Some("\"abc\""));
+        assert!(matches!(check, ReleaseCheck::NotModified));
+
+        let modified = latest_release_cached(None, |_, _| {
+            Ok(ReleaseFetch::Modified {
+                body: RELEASE.to_owned(),
+                etag: Some("\"def\"".to_owned()),
+            })
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        match modified {
+            ReleaseCheck::Modified { release, etag } => {
+                assert_eq!(release.tag, "v0.6.1");
+                assert_eq!(etag.as_deref(), Some("\"def\""));
+            }
+            ReleaseCheck::NotModified => panic!("expected modified"),
+        }
     }
 
     #[test]

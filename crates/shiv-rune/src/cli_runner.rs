@@ -50,6 +50,7 @@ pub(crate) struct StartupLaunch {
 /// Exits the process directly for `--help`, `--version`, invalid flags,
 /// headless subcommands, or when an existing interactive instance is running.
 pub(crate) fn dispatch_before_gui(api_url: &str) -> StartupLaunch {
+    let mut after_update = false;
     let mut utf8_args = Vec::new();
     for raw in std::env::args_os().skip(1) {
         let Ok(s) = raw.into_string() else {
@@ -57,6 +58,10 @@ pub(crate) fn dispatch_before_gui(api_url: &str) -> StartupLaunch {
             eprintln!("error: non-UTF-8 command-line argument");
             process::exit(2);
         };
+        if s == "--after-update" {
+            after_update = true;
+            continue;
+        }
         utf8_args.push(s);
     }
     let is_probe_or_scene = utf8_args
@@ -82,6 +87,31 @@ pub(crate) fn dispatch_before_gui(api_url: &str) -> StartupLaunch {
                     uri,
                     _instance_guard: None,
                 };
+            }
+            if after_update {
+                // Wait for the previous process to drop `instance.lock` before deciding another
+                // instance is genuinely active.
+                for _ in 0..100 {
+                    match SingleInstanceGuard::acquire() {
+                        Ok(guard) => {
+                            return StartupLaunch {
+                                uri,
+                                _instance_guard: Some(guard),
+                            };
+                        }
+                        Err(AcquireError::AlreadyRunning) => {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        Err(AcquireError::Io(_)) => {
+                            return StartupLaunch {
+                                uri,
+                                _instance_guard: None,
+                            };
+                        }
+                    }
+                }
+                let _ = notify_running_instance(uri.as_deref());
+                process::exit(0);
             }
             if notify_running_instance(uri.as_deref()) {
                 process::exit(0);
