@@ -13,7 +13,7 @@ name: Release-plz
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**"]
+    paths-ignore: ["**.md", "docs/**", "site/**", "style/**", ".github/workflows/docs.yml"]
 
 jobs:
   release-plz:
