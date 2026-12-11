@@ -505,3 +505,45 @@ pub(crate) static X_CIRCLE: Icon = Icon {
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="m6 6 4 4m0-4-4 4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
 };
+
+/// Rocket launch-arguments icon.
+pub(crate) static ROCKET: Icon = Icon {
+    name: "shiv-rocket",
+    view: 16.0,
+    body: r#"<path d="M9.75 2.25c2.25 0 4 1.75 4 4-1.35 2.75-3.4 4.8-6.15 6.15-1.25-.4-2.6-1.75-3-3C5.95 6.65 8 4.6 9.75 2.25Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><circle cx="10.25" cy="5.75" r="1" fill="currentColor"/><path d="M6.25 6.25 3.25 7.25l1.5 2M9.75 9.75l-1 3-2-1.5M3 13l1.75-1.75" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Floppy save icon.
+pub(crate) static SAVE: Icon = Icon {
+    name: "shiv-save",
+    view: 16.0,
+    body: r#"<path d="M3 2.5h8l2.5 2.5v8.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.5 2.5v3.25h4.5V2.5M5 13.5V9.25h6v4.25" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
+};
+
+/// Lightning performance preset icon.
+pub(crate) static ZAP: Icon = Icon {
+    name: "shiv-zap",
+    view: 16.0,
+    body: r#"<path d="M9 1.75 3.5 9h4.25L7 14.25 12.5 7H8.25L9 1.75Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
+};
+
+/// Globe network preset icon.
+pub(crate) static GLOBE: Icon = Icon {
+    name: "shiv-globe",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.25"/><ellipse cx="8" cy="8" rx="2.6" ry="5.75" fill="none" stroke="currentColor" stroke-width="1.15"/><path d="M2.5 8h11" fill="none" stroke="currentColor" stroke-width="1.15"/>"#,
+};
+
+/// Users matchmaking preset icon.
+pub(crate) static USERS: Icon = Icon {
+    name: "shiv-users",
+    view: 16.0,
+    body: r#"<circle cx="6.25" cy="5.5" r="2.25" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M2.5 13c0-2 1.65-3.25 3.75-3.25S10 11 10 13" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M10.75 3.75a2 2 0 0 1 0 3.75M11.5 9.75c1.25.4 2.25 1.4 2.25 3.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
+
+/// Mouse cursor sensitivity icon.
+pub(crate) static MOUSE_POINTER: Icon = Icon {
+    name: "shiv-mouse-pointer",
+    view: 16.0,
+    body: r#"<path d="m3.25 2.5 4 10.5 1.65-3.65L12.55 7.7 3.25 2.5Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="m8.9 9.35 3.35 3.35" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+};

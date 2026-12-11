@@ -17,6 +17,7 @@ mod browse;
 mod cli_runner;
 mod clipboard;
 mod complock;
+mod config;
 mod conflict;
 mod crosshair;
 mod detail_tabs;
@@ -61,6 +62,7 @@ use crate::activity::{ActivityState, RetryTarget};
 use crate::browse::{BrowseState, LoadStatus};
 use crate::clipboard::{ClipboardState, ResolvedClipboard};
 use crate::complock::CompLockState;
+use crate::config::{ConfigState, ConfigTab};
 use crate::conflict::ConflictState;
 use crate::crosshair::CrosshairState;
 use crate::installed::InstalledState;
@@ -74,8 +76,8 @@ use crate::repair::RepairState;
 use crate::settings::SettingsUiState;
 use crate::settings::theme_picker::ThemePickerEvent;
 pub(crate) use crate::state_hooks::{
-    activity_hooks, browse_hooks, complock_hooks, conflict_hooks, crosshair_hooks, installed_hooks,
-    launch_hooks, perf_hooks, profiles_hooks, repair_hooks,
+    activity_hooks, browse_hooks, complock_hooks, config_hooks, conflict_hooks, crosshair_hooks,
+    installed_hooks, launch_hooks, perf_hooks, profiles_hooks, repair_hooks,
 };
 use crate::state_hooks::{on_key_capture_event, on_window_focus};
 use crate::theme::{CachedTheme, DEFAULT_MONO_FAMILY, DEFAULT_SANS_FAMILY};
@@ -155,6 +157,7 @@ pub(crate) struct State {
     pub(crate) crosshair: CrosshairState,
     pub(crate) complock: CompLockState,
     pub(crate) perf: PerfState,
+    pub(crate) config: ConfigState,
     pub(crate) repair: RepairState,
     pub(crate) profiles: ProfilesState,
     pub(crate) activity: ActivityState,
@@ -200,6 +203,7 @@ impl State {
             crosshair: CrosshairState::new(),
             complock: CompLockState::with_store(pack_store),
             perf: PerfState::new(),
+            config: ConfigState::new(),
             repair: RepairState::new(),
             profiles: ProfilesState::new(),
             activity: ActivityState::new(),
@@ -240,6 +244,7 @@ impl State {
         self.pending_builder_upload.is_some()
             || self.settings_ui.active_source_update.is_some()
             || self.launch.is_dialog_open()
+            || self.config.has_modal()
             || self.conflict.has_modal()
             || self.browse.has_modal()
             || self.repair.has_modal()
@@ -281,10 +286,20 @@ impl State {
                 installed::reload(self, false, installed_hooks());
             }
             Screen::Crosshair => crosshair::reload(self, false, crosshair_hooks()),
-            Screen::CompLock | Screen::Performance => {
+            Screen::CompLock => {
                 self.refresh_complock_pack(false);
-                performance::refresh_disk_state(self, screen == Screen::Performance, perf_hooks());
+                performance::refresh_disk_state(self, false, perf_hooks());
             }
+            Screen::Performance => match self.config.tab {
+                ConfigTab::Gameinfo => {
+                    self.refresh_complock_pack(false);
+                    performance::refresh_disk_state(self, true, perf_hooks());
+                }
+                ConfigTab::Autoexec => config::reload_autoexec(self, false, config_hooks()),
+                ConfigTab::LaunchOptions => {
+                    config::reload_launch_options(self, false, config_hooks());
+                }
+            },
             Screen::Repair => repair::scan_if_needed(self, false, repair_hooks()),
             Screen::Profiles => profiles::refresh(self, true, profiles_hooks()),
             Screen::Browse | Screen::Activity | Screen::Settings => {}
@@ -475,6 +490,7 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.complock.drain_completed();
     changed |= s.crosshair.poll_flash(std::time::Instant::now(), tx);
+    changed |= s.config.poll_flash(std::time::Instant::now(), tx);
     if s.boot.is_live() && matches!(s.probe, ActiveProbe::None) {
         let now = std::time::Instant::now();
         changed |= if s.window_visible && s.window_focused {

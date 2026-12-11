@@ -9,6 +9,7 @@
 pub mod activity;
 pub mod addons;
 pub mod alloc_count;
+pub mod autoexec;
 pub mod complock;
 pub mod crosshair;
 pub mod drift;
@@ -19,6 +20,7 @@ mod hero_settings;
 pub mod install;
 pub mod interchange;
 pub mod launch;
+pub mod launch_options;
 pub mod link;
 pub mod migrate;
 pub mod mount;

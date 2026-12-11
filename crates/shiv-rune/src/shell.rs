@@ -13,14 +13,13 @@ use crate::browse::{self};
 use crate::i18n;
 use crate::icons;
 use crate::installed;
-use crate::performance;
 use crate::settings;
 use crate::theme::{Palette, SystemThemeCtx, resolve_cached};
 use crate::updater::{self, ToastHooks, UpdateStatus, UpdaterState};
 use crate::{
-    Screen, State, activity, activity_hooks, browse_hooks, complock, complock_hooks, conflict,
-    conflict_hooks, crosshair, crosshair_hooks, installed_hooks, launch, launch_hooks, perf_hooks,
-    profiles, profiles_hooks, repair, repair_hooks,
+    Screen, State, activity, activity_hooks, browse_hooks, complock, complock_hooks, config,
+    config_hooks, conflict, conflict_hooks, crosshair, crosshair_hooks, installed_hooks, launch,
+    launch_hooks, perf_hooks, profiles, profiles_hooks, repair, repair_hooks,
 };
 
 const BRAND_TITLE: TextStyle = TextStyle::new(19.0, 800.0).tracking(1.6);
@@ -86,9 +85,16 @@ fn active_screen_content(
             complock_hooks(),
             perf_hooks(),
         ),
-        Screen::Performance => {
-            performance::view(&s.perf, s.launch.is_running(), p, kit, perf_hooks())
-        }
+        Screen::Performance => config::view(
+            &s.config,
+            &s.perf,
+            s.launch.is_running(),
+            stage_width,
+            p,
+            kit,
+            config_hooks(),
+            perf_hooks(),
+        ),
         Screen::Repair => repair::view(
             &s.repair,
             s.app_settings.auto_fix_mods,
@@ -263,6 +269,9 @@ fn active_overlay(
         return Some(dlg);
     }
     if let Some(dlg) = repair::dialog_view(&s.repair, p, kit, repair_hooks()) {
+        return Some(dlg);
+    }
+    if let Some(dlg) = config::dialog_view(&s.config, p, kit, config_hooks()) {
         return Some(dlg);
     }
     if let Some(dlg) = browse::registries_modal(

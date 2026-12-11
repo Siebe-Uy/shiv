@@ -335,6 +335,7 @@ impl State {
             BrowseViewMode::Grid
         };
         self.complock.apply_ui_prefs(&boot.app_settings.complock);
+        self.config.hydrate_from_settings(&boot.app_settings);
         let current_ver = env!("CARGO_PKG_VERSION");
         if let Some(prev) = boot.app_settings.last_seen_version.as_deref()
             && shiv_api::tag_is_newer(current_ver, prev)

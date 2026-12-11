@@ -294,6 +294,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) on_repair_finished: fn(&mut S),
     pub(crate) on_game_toggled: fn(&mut S),
     pub(crate) use_condebug: fn(&S) -> bool,
+    pub(crate) steam_launch_options: fn(&S) -> (String, bool, Option<u32>),
 }
 
 impl<S: 'static> Clone for Hooks<S> {
@@ -518,6 +519,7 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
         return;
     };
     let condebug = (hooks.use_condebug)(s);
+    let (launch_opts, launch_opts_managed, preferred_account) = (hooks.steam_launch_options)(s);
     let st = write(s);
     st.overlay = LaunchOverlay::None;
     st.activity = GameActivity::Launching;
@@ -542,6 +544,13 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
             }
             if vanilla_mode {
                 vanilla::enable(&paths).map_err(|e| e.to_string())?;
+            }
+            if let Err(err) = shiv_core::launch_options::sync_before_launch(
+                &launch_opts,
+                launch_opts_managed,
+                preferred_account,
+            ) {
+                shiv_app::log::line(format!("Could not sync Steam LaunchOptions: {err}"));
             }
             if let Err(err) = launch_cancellable_with_condebug(&paths, condebug, &cancel) {
                 if vanilla_mode {
