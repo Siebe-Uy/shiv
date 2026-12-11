@@ -75,7 +75,7 @@ Full details and bug provenance are in `docs/code-quality.md`.
 
 ## The non-negotiables
 
-- Green checks after edits: run `just ci` (which runs `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `python3 scripts/check_dep_budget.py`, `python3 scripts/check_pak_occupancy.py`, `python3 -m unittest discover -s scripts -p 'test_*.py'`, and workspace tests). Locally, use `nix develop -c just ci` on Linux or `export CC=/usr/bin/cc CXX=/usr/bin/cc` on macOS.
+- Green checks after edits: run `just ci` (which runs `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `python3 scripts/check_dep_budget.py`, `python3 scripts/check_pak_occupancy.py`, `python3 -m unittest discover -s scripts -p 'test_*.py'`, and workspace tests). Locally, use `devenv shell -- just ci` (or `direnv allow` + `just ci`) or `nix develop -c just ci` on Linux, or `export CC=/usr/bin/cc CXX=/usr/bin/cc` on macOS.
 - **lea** (`ssh lea.local`) is the Linux reference machine for hardware measurements recorded in `docs/perf-results.md`.
 - No "what" inline comments; inline comments only for non-obvious **why** (1–2 lines). Doc comments state contracts on public items (and private `/// Worker body` helpers read by `guards.rs`).
 - Keep PR and verification summaries concise and signal-only: state what changed and what checks ran in 1–2 lines. Include speed, memory, or binary-size measurements **only** when the change touches hot paths, dependencies, memory, or build profiles — omit those sections when not relevant.

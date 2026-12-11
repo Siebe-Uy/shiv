@@ -368,11 +368,11 @@ flatpak run io.github.baxter_society.shiv`,
       label: 'NixOS / Nix',
       summary:
         'Try Shiv immediately or add the flake to your NixOS / Home Manager configuration with desktop entry, icon, and patched Wayland/Vulkan runtime paths included.',
-      commands: `# Try once without installing
-nix run github:baxter-society/shiv
+      commands: `# Try once without installing (pulls from baxter-society.cachix.org)
+nix run --accept-flake-config github:baxter-society/shiv
 
 # Or install into your user profile
-nix profile install github:baxter-society/shiv
+nix profile install --accept-flake-config github:baxter-society/shiv
 
 # Declarative NixOS / Home Manager (flake.nix)
 {
@@ -386,6 +386,12 @@ nix profile install github:baxter-society/shiv
       specialArgs = { inherit shiv; };
       modules = [
         ({ pkgs, shiv, ... }: {
+          nix.settings = {
+            extra-substituters = [ "https://baxter-society.cachix.org" ];
+            extra-trusted-public-keys = [
+              "baxter-society.cachix.org-1:le3uet/jxkgxY3mEnUgG3pr1R9f0UPQ+PmX+jaOsPA4="
+            ];
+          };
           environment.systemPackages = [
             shiv.packages.\${pkgs.stdenv.hostPlatform.system}.default
           ];
@@ -394,16 +400,16 @@ nix profile install github:baxter-society/shiv
     };
   };
 }`,
-      note: 'The flake exports packages.<system>.default (and .shiv) for x86_64-linux / aarch64-linux, bundling the desktop entry, icon, and runtime RPATH (Wayland, Vulkan, fontconfig, libxkbcommon, dbus). For Home Manager, put the same package in home.packages. Run nix flake update shiv to update.',
+      note: 'Prebuilt Linux binaries are cached at baxter-society.cachix.org. The flake exports packages.<system>.default (and .shiv) for x86_64-linux / aarch64-linux, bundling the desktop entry, icon, and runtime RPATH (Wayland, Vulkan, fontconfig, libxkbcommon, dbus). For Home Manager, put the same package in home.packages. Run nix flake update shiv to update.',
     },
     {
       id: 'source',
       label: 'From source',
-      summary: 'Build with stable Rust (Linux, Windows, or macOS) or the repository Nix dev shell.',
+      summary: 'Build with stable Rust (Linux, Windows, or macOS) or the repository Nix / devenv shell.',
       commands: `git clone https://github.com/baxter-society/shiv.git
 cd shiv
 cargo build --release --locked -p shiv-rune --bin shiv`,
-      note: 'On Linux, nix develop provides the pinned Rust toolchain plus Wayland, Vulkan, fontconfig, and libxkbcommon libraries.',
+      note: 'On Linux, direnv allow, devenv shell, or nix develop provides the pinned Rust toolchain plus Wayland, Vulkan, fontconfig, libxkbcommon, and dbus libraries.',
     },
     {
       id: 'cli',
