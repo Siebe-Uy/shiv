@@ -46,6 +46,7 @@ THREAD_LOCAL_RULE = (
 
 RUNE_MODULES_UNDER_GUARD = {
     "activity",
+    "boot",
     "browse",
     "clipboard",
     "complock",
@@ -248,6 +249,18 @@ TEST_ATTR_RE = re.compile(r"#\[\s*(?:test|cfg\s*\(\s*test\s*\))\s*\]")
 RUNE_REV_RE = re.compile(
     r'git\s*=\s*"https://github\.com/anomalyco/rune(?:\.git)?"[^}\n]*?rev\s*=\s*"([0-9a-fA-F]{7,40})"'
 )
+REQUIRED_RUNE_PATCHES = ("wgpu-hal", "naga", "winit", "sctk-adwaita", "parley_engine")
+DIALOG_ROLE_RE = re.compile(r'role\("(?:alert)?dialog"\)')
+DIALOG_ADHOC_SIZE_RE = re.compile(
+    r'\.(?:w|h|max_w|max_h)\(\s*(?:3[89][0-9]|[4-9][0-9]{2}|[0-9]{4,})(?:\.[0-9]*)?\s*\)'
+)
+BACKDROP_BLUR_RE = re.compile(r'\.backdrop_blur\(')
+BACKDROP_BLUR_ALLOW_FILES = {"crates/shiv-rune/src/ui_kit.rs", "crates/shiv-rune/src/settings/kit.rs"}
+LOCK_IN_HEADER_RE = re.compile(
+    r'\b(?:if\s+let|while\s+let|match)\b[^;{}]*\.(?:lock|read|write)\(\s*\)'
+)
+LET_UNDERSCORE_WRITE_RE = re.compile(r'\blet\s+_\s*=\s*write!\s*\(')
+MAX_DIR_RS_FILES = 40
 TAILNET_RE = re.compile(r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.ts\.net\b", re.IGNORECASE)
 CGNAT_IPV4_RE = re.compile(
     r"(?<![.\d])100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![.\d]|/10\b)"
@@ -268,10 +281,6 @@ ALLOWED_HOME_USERS = {
 }
 FILE_SIZE_LIMIT = 1500
 FILE_SIZE_RATCHET: dict[str, int] = {
-    "crates/shiv-core/src/complock.rs": 3820,
-    "crates/shiv-core/src/install.rs": 3200,
-    "crates/shiv-core/src/perf.rs": 1550,
-    "crates/shiv-core/src/profiles.rs": 1520,
     "crates/shiv-rune/src/i18n.rs": 3950,
 }
 
@@ -931,7 +940,115 @@ def check_rune_rev_pin(root: Path) -> list[str]:
     if len(revs) > 1:
         details = ", ".join(f"{rel}={rev}" for rel, rev in found)
         return [f"mismatched anomalyco/rune rev pins ({len(revs)} distinct): {details}"]
-    return []
+    pin = revs[0]
+    root_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+    errors: list[str] = []
+    for crate in REQUIRED_RUNE_PATCHES:
+        pat = re.compile(
+            rf'^\s*{re.escape(crate)}\s*=\s*\{{[^}}\n]*git\s*=\s*"https://github\.com/anomalyco/rune(?:\.git)?"[^}}\n]*rev\s*=\s*"{re.escape(pin)}"',
+            re.MULTILINE,
+        )
+        if not pat.search(root_cargo):
+            errors.append(
+                f"Cargo.toml: missing `[patch.crates-io]` pin for `{crate}` at rev `{pin}`"
+            )
+    return errors
+
+
+def dialog_size_in_text(rel: str, raw: str) -> list[str]:
+    if rel == "crates/shiv-rune/src/ui_kit.rs":
+        return []
+    text = raw.split("#[cfg(test)]", 1)[0]
+    if not DIALOG_ROLE_RE.search(text):
+        return []
+    errors: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("//") or "// dialog-size: ok" in line:
+            continue
+        if DIALOG_ADHOC_SIZE_RE.search(line):
+            errors.append(
+                f"{rel}:{lineno}: use `ui_kit::DialogSize` instead of ad-hoc dialog dimensions"
+            )
+    return errors
+
+
+def backdrop_blur_in_text(rel: str, raw: str) -> list[str]:
+    if rel in BACKDROP_BLUR_ALLOW_FILES:
+        return []
+    text = raw.split("#[cfg(test)]", 1)[0]
+    errors: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("//"):
+            continue
+        if BACKDROP_BLUR_RE.search(line):
+            errors.append(
+                f"{rel}:{lineno}: `.backdrop_blur()` is restricted to transient overlay helpers"
+            )
+    return errors
+
+
+def lock_in_header_in_text(rel: str, raw: str) -> list[str]:
+    text = raw.split("#[cfg(test)]", 1)[0]
+    errors: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        code = line.split("//", 1)[0]
+        if LOCK_IN_HEADER_RE.search(code):
+            errors.append(
+                f"{rel}:{lineno}: bind `.lock()`/`.read()`/`.write()` into a standalone `let` before `if let`/`while let`/`match`"
+            )
+        if LET_UNDERSCORE_WRITE_RE.search(code):
+            errors.append(
+                f"{rel}:{lineno}: use `write!(...).ok()` instead of `let _ = write!(...)`"
+            )
+    return errors
+
+
+def check_ui_and_rust_hygiene(root: Path) -> list[str]:
+    errors: list[str] = []
+    rune_src = root / "crates/shiv-rune/src"
+    if rune_src.is_dir():
+        for path in sorted(rune_src.rglob("*.rs")):
+            rel = str(path.relative_to(root))
+            raw = path.read_text(encoding="utf-8")
+            errors.extend(dialog_size_in_text(rel, raw))
+            errors.extend(backdrop_blur_in_text(rel, raw))
+    first_party = [
+        *(root / "crates" / c / "src" for c in ("shiv-rune", "shiv-app", "shiv-core", "shiv-api")),
+    ]
+    repair_owned = [
+        root / "crates/shiv-repair/src/lib.rs",
+        root / "crates/shiv-repair/src/api.rs",
+        root / "crates/shiv-repair/src/gameinfo.rs",
+        root / "crates/shiv-repair/src/repair_backup.rs",
+    ]
+    for src_dir in first_party:
+        if not src_dir.is_dir():
+            continue
+        for path in sorted(src_dir.rglob("*.rs")):
+            rel = str(path.relative_to(root))
+            errors.extend(lock_in_header_in_text(rel, path.read_text(encoding="utf-8")))
+    for path in repair_owned:
+        if path.is_file():
+            rel = str(path.relative_to(root))
+            errors.extend(lock_in_header_in_text(rel, path.read_text(encoding="utf-8")))
+    return errors
+
+
+def check_folder_shapes(root: Path) -> list[str]:
+    errors: list[str] = []
+    for crate in ("shiv-rune", "shiv-app", "shiv-core", "shiv-api", "shiv-repair"):
+        src_dir = root / "crates" / crate / "src"
+        if not src_dir.is_dir():
+            continue
+        dirs = [src_dir, *(p for p in sorted(src_dir.rglob("*")) if p.is_dir())]
+        for d in dirs:
+            count = sum(1 for p in d.iterdir() if p.is_file() and p.suffix == ".rs")
+            if count > MAX_DIR_RS_FILES:
+                rel = d.relative_to(root)
+                errors.append(
+                    f"{rel}: {count} `.rs` files in one directory exceeds limit {MAX_DIR_RS_FILES}"
+                )
+    return errors
 
 
 def private_strings_in_text(rel: str, raw: str, *, strip_cfg_test: bool = False) -> list[str]:
@@ -1015,6 +1132,8 @@ def main() -> int:
     errors.extend(check_rune_rev_pin(ROOT))
     errors.extend(check_private_strings(ROOT))
     errors.extend(check_file_sizes(ROOT))
+    errors.extend(check_ui_and_rust_hygiene(ROOT))
+    errors.extend(check_folder_shapes(ROOT))
 
     if errors:
         print("guardrails check failed:", file=sys.stderr)

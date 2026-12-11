@@ -44,7 +44,7 @@ fn header_actions<S: 'static>(
 ) -> El {
     let write = hooks.write;
     let mut r = row().gap(8.0).center_y();
-    if state.set_up {
+    if state.availability.is_set_up() {
         let mut import_btn = Button::new(i18n::profiles_import_btn())
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Regular)
@@ -56,7 +56,7 @@ fn header_actions<S: 'static>(
             .label(i18n::profiles_sync())
             .help(i18n::profiles_sync())
             .on_press(move |s: &mut S| {
-                write(s).busy = true;
+                write(s).availability.set_busy(true);
                 refresh(s, true, hooks);
             });
         let mut create_btn = Button::new(i18n::profiles_new_profile())
@@ -684,7 +684,7 @@ pub(crate) fn view<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let write = hooks.write;
-    let locked = state.busy || game_running;
+    let locked = state.availability.is_busy() || game_running;
 
     let mut page = col()
         .key("profiles-root")
@@ -699,7 +699,7 @@ pub(crate) fn view<S: 'static>(
             header_actions(state, locked, kit, hooks),
         ));
 
-    if !state.supported {
+    if !state.availability.is_supported() {
         return page.child(ui_kit::banner::<S>(
             "profiles-unsupported",
             Tone::Info,
@@ -738,7 +738,7 @@ pub(crate) fn view<S: 'static>(
         ));
     }
 
-    if !state.set_up {
+    if !state.availability.is_set_up() {
         return page.child(enable_card(locked, p, kit, hooks));
     }
 
@@ -783,7 +783,7 @@ fn picker_rows_inner<S: 'static>(
 ) -> El {
     let write = hooks.write;
     let open_mgr = hooks.open_profiles_screen;
-    let locked = state.busy || game_running;
+    let locked = state.availability.is_busy() || game_running;
     let (sel_fill, sel_border) = ui_kit::selection_colors(p);
     let mut dropdown = col().w_full().gap(2.0);
 

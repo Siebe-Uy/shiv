@@ -166,11 +166,11 @@ impl State {
         });
         if !config.settings.enabled {
             self.settings_ui.rpc_status = RpcStatus::Disabled;
-        } else if !self.launch.running || console_log.is_none() {
+        } else if !self.launch.is_running() || console_log.is_none() {
             self.settings_ui.rpc_status = RpcStatus::Idle;
         }
         self.rpc_controller
-            .sync(self.launch.running, console_log, config, on_status);
+            .sync(self.launch.is_running(), console_log, config, on_status);
     }
 
     pub(crate) fn set_rpc_enabled(&mut self, on: bool) {
@@ -178,7 +178,7 @@ impl State {
             self.app_settings.discord_rpc.enabled = on;
             self.save_app_settings();
             self.sync_discord_rpc();
-            if on && !self.boot.is_sample() && !self.launch.running {
+            if on && !self.boot.is_sample() && !self.launch.is_running() {
                 launch::check_health(self, true, launch_hooks());
             }
         }

@@ -55,7 +55,7 @@ pub fn desktop_entry_contents(exe: &Path) -> io::Result<String> {
         .replace('%', "%%");
     let mime_types: String = SCHEMES.iter().fold(String::new(), |mut acc, s| {
         use std::fmt::Write as _;
-        let _ = write!(acc, "x-scheme-handler/{s};");
+        write!(acc, "x-scheme-handler/{s};").ok();
         acc
     });
     Ok(format!(

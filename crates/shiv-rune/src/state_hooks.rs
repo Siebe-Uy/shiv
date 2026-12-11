@@ -158,7 +158,7 @@ pub(crate) fn launch_hooks() -> launch::Hooks<State> {
             repair::scan_if_needed(s, true, repair_hooks());
         },
         on_game_toggled: |s| {
-            s.complock.set_game_running(s.launch.running);
+            s.complock.set_game_running(s.launch.is_running());
             s.sync_discord_rpc();
             launch::check_health(s, true, launch_hooks());
         },
@@ -300,8 +300,8 @@ pub(crate) fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut
             st.browse.close_menus();
             return true;
         }
-        if st.launch.menu_open {
-            st.launch.menu_open = false;
+        if st.launch.overlay.is_menu() {
+            st.launch.overlay.close_menu();
             return true;
         }
         if st.profiles.picker_open || st.profiles.has_modal() {
@@ -347,7 +347,8 @@ pub(crate) fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut
     false
 }
 
-pub(crate) fn on_window_focus(st: &mut State, focused: bool, _tx: &mut Tx) {
+pub(crate) fn on_window_focus(st: &mut State, focused: bool, tx: &mut Tx) {
+    st.window_focused = focused;
     if st.boot.is_sample() {
         return;
     }
@@ -355,6 +356,7 @@ pub(crate) fn on_window_focus(st: &mut State, focused: bool, _tx: &mut Tx) {
     if !focused {
         return;
     }
+    tx.request_poll();
     #[cfg(target_os = "linux")]
     st.refresh_omarchy_theme();
     if st.boot.is_live() && matches!(st.probe, ActiveProbe::None) {
@@ -364,7 +366,7 @@ pub(crate) fn on_window_focus(st: &mut State, focused: bool, _tx: &mut Tx) {
         } else if st.screen == Screen::Installed {
             installed::reload(st, false, installed_hooks());
         }
-        if st.app_settings.discord_rpc.enabled && !st.launch.running {
+        if st.app_settings.discord_rpc.enabled && !st.launch.is_running() {
             launch::check_health(st, false, launch_hooks());
         }
     }

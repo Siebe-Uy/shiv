@@ -1,6 +1,8 @@
 //! Mod Repair state, filters, multi-select, showcase fixtures, and host hooks.
 
+mod compat_cards;
 mod conflicts;
+mod health_view;
 pub(crate) mod view;
 pub(crate) mod worker;
 
@@ -62,15 +64,36 @@ pub(crate) struct ProgressState {
     pub(crate) fraction: Option<f32>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RepairPhase {
+    #[default]
+    Idle,
+    Scanning,
+    Busy,
+    AnalyzingReview,
+}
+
+impl RepairPhase {
+    pub(crate) const fn is_active(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    pub(crate) const fn is_scanning_or_busy(self) -> bool {
+        matches!(self, Self::Scanning | Self::Busy)
+    }
+
+    pub(crate) const fn is_scanning(self) -> bool {
+        matches!(self, Self::Scanning)
+    }
+
+    pub(crate) const fn is_analyzing_review(self) -> bool {
+        matches!(self, Self::AnalyzingReview)
+    }
+}
+
 /// Complete state for the Mod Repair screen (compatibility, conflicts/overlaps, folder health & backups).
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent scan/busy/review/undo/package status flags"
-)]
 pub(crate) struct RepairState {
-    pub(crate) scanning: bool,
-    pub(crate) busy: bool,
-    pub(crate) analyzing_review: bool,
+    pub(crate) phase: RepairPhase,
     pub(crate) tab: RepairTab,
     pub(crate) filter: StatusFilter,
     pub(crate) search: TextEdit,
@@ -99,9 +122,7 @@ pub(crate) struct RepairState {
 impl RepairState {
     pub(crate) fn new() -> Self {
         Self {
-            scanning: false,
-            busy: false,
-            analyzing_review: false,
+            phase: RepairPhase::Idle,
             tab: RepairTab::Compatibility,
             filter: StatusFilter::All,
             search: TextEdit::new(""),
@@ -354,9 +375,7 @@ impl RepairState {
     }
 
     pub(crate) fn seed_showcase(&mut self) {
-        self.scanning = false;
-        self.busy = false;
-        self.analyzing_review = false;
+        self.phase = RepairPhase::Idle;
         self.tab = RepairTab::Compatibility;
         self.filter = StatusFilter::All;
         self.conflict_filter = ConflictFilter::All;

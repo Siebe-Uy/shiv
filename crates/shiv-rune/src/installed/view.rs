@@ -43,7 +43,7 @@ fn installed_header_actions<S: 'static>(
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| run_update_all(s, hooks));
-        if game_running || state.batch_running {
+        if game_running || state.batch_queue.is_running() {
             all_btn = all_btn.state(KitState::Disabled);
         }
         actions = actions.child(el().key("inst-update-all").child(all_btn.build(kit)));
@@ -54,7 +54,7 @@ fn installed_header_actions<S: 'static>(
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| write(s).open_reorder_modal());
-    if !has_movable || state.loading || state.bulk_busy {
+    if !has_movable || state.load_phase.is_loading() || state.bulk_busy {
         reorder_btn = reorder_btn.state(KitState::Disabled);
     }
     actions = actions.child(el().key("inst-reorder-btn").child(reorder_btn.build(kit)));
@@ -82,7 +82,7 @@ fn installed_header_actions<S: 'static>(
                         reload(s, false, hooks);
                     }
                 });
-            if state.loading {
+            if state.load_phase.is_loading() {
                 btn = btn.state(KitState::Disabled);
             }
             el().key("inst-conflicts-btn").child(btn.build(kit))
@@ -403,7 +403,7 @@ fn installed_list_view<S: 'static>(
     kit: &Kit,
     hooks: Hooks<S>,
 ) -> El {
-    if state.loading && state.rows.is_empty() {
+    if state.load_phase.is_loading() && state.rows.is_empty() {
         return el().w_full().grow(1.0).center().child(
             text(i18n::installed_loading())
                 .font(type_::BODY)

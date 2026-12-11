@@ -49,11 +49,10 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
     let pack_store = (hooks.pack_store)(s);
     let pack = pack_store.current();
     let st = write(s);
-    if st.loading {
+    if st.load_phase.is_loading() {
         return;
     }
-    st.loading = true;
-    st.error = None;
+    st.load_phase = super::InstalledLoadPhase::Loading;
 
     if refresh_pack {
         (hooks.refresh_pack)(s, true);
@@ -78,14 +77,16 @@ pub(crate) fn reload<S: 'static>(s: &mut S, refresh_pack: bool, hooks: Hooks<S>)
         move |res| {
             handle.update(move |app, _| {
                 let st = write(app);
-                st.loading = false;
                 match res {
                     Ok(Ok((addons_dir, raw, rows, stale, conflicts))) => {
+                        st.load_phase = super::InstalledLoadPhase::Idle;
                         st.repair_stale = stale;
                         st.set_rows(rows, raw, addons_dir);
                         st.set_conflicts(conflicts);
                     }
-                    Ok(Err(err)) | Err(err) => st.error = Some(err),
+                    Ok(Err(err)) | Err(err) => {
+                        st.load_phase = super::InstalledLoadPhase::Error(err);
+                    }
                 }
             });
         },
@@ -1224,23 +1225,23 @@ pub(crate) fn run_update_all<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let ids = write(s).updatable_ids();
     let st = write(s);
-    if ids.is_empty() || st.batch_running {
+    if ids.is_empty() || st.batch_queue.is_running() {
         return;
     }
-    st.batch_queue = ids.into_iter().collect();
-    st.batch_running = true;
+    st.batch_queue = super::BatchQueueState::Running(ids.into_iter().collect());
     pump_batch_queue(s, hooks);
 }
 
 pub(crate) fn pump_batch_queue<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let st = write(s);
-    if !st.batch_running {
-        return;
-    }
-    if let Some(next_id) = st.batch_queue.pop_front() {
+    let next_id = match &mut st.batch_queue {
+        super::BatchQueueState::Idle => return,
+        super::BatchQueueState::Running(q) => q.pop_front(),
+    };
+    if let Some(next_id) = next_id {
         (hooks.update_browse_mod)(s, next_id);
     } else {
-        st.batch_running = false;
+        st.batch_queue = super::BatchQueueState::Idle;
     }
 }

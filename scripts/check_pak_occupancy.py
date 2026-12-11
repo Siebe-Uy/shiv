@@ -38,16 +38,28 @@ def main() -> int:
                         "Call pak_slot::occupied, or pak_slot::free_slots to take a number."
                     )
 
-    install = (src / "install.rs").read_text(encoding="utf-8")
+    install_file = src / "install.rs"
+    install_dir = src / "install"
+    if install_file.is_file():
+        install = install_file.read_text(encoding="utf-8")
+    elif install_dir.is_dir():
+        install = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted(install_dir.glob("*.rs"))
+            if p.name != "tests.rs"
+        )
+    else:
+        print(f"no install module source at {install_file} or {install_dir}", file=sys.stderr)
+        return 2
     if "pak_slot::free_slots(" not in install:
         problems.append(
-            "crates/shiv-core/src/install.rs: new-mod slots come from "
+            "crates/shiv-core/src/install: new-mod slots come from "
             "pak_slot::free_slots. That is the hold-back for an installed "
             "CompLock pack (b2c5f0e) and the sidecar set (fdee4cb), in one place."
         )
     if "pak_slot::occupied(" not in install:
         problems.append(
-            "crates/shiv-core/src/install.rs: a slot named by a sidecar is "
+            "crates/shiv-core/src/install: a slot named by a sidecar is "
             "taken. Call pak_slot::occupied (fdee4cb)."
         )
 

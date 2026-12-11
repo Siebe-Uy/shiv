@@ -9,13 +9,14 @@ mod view;
 mod worker;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use rune::{AppHandle, TextEdit};
 use rune_kit::SortableState;
+use rustc_hash::FxHashMap;
 use shiv_api::ModDto;
 use shiv_app::builder_bridge::BuilderKind;
 use shiv_app::describe;
@@ -193,15 +194,41 @@ pub(crate) struct ActiveTransferBar {
     pub(crate) installing: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InstalledLoadPhase {
+    #[default]
+    Idle,
+    Loading,
+    Error(String),
+}
+
+impl InstalledLoadPhase {
+    pub(crate) const fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) enum BatchQueueState {
+    #[default]
+    Idle,
+    Running(VecDeque<String>),
+}
+
+impl BatchQueueState {
+    pub(crate) const fn is_running(&self) -> bool {
+        matches!(self, Self::Running(_))
+    }
+}
+
 /// Complete state for the Installed Mods screen, modals, multi-select, and `DnD` handling.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "independent loading, busy, batch, DnD, and filter state flags"
+    reason = "four orthogonal UI/disk flags: bulk_busy, repair_stale, drag_hovering, and show_nsfw"
 )]
 pub(crate) struct InstalledState {
-    pub(crate) loading: bool,
+    pub(crate) load_phase: InstalledLoadPhase,
     pub(crate) bulk_busy: bool,
-    pub(crate) error: Option<String>,
     pub(crate) repair_stale: bool,
     pub(crate) health_by_id: BTreeMap<String, (RepairStatus, bool)>,
     pub(crate) rows: Vec<RowItem>,
@@ -215,23 +242,21 @@ pub(crate) struct InstalledState {
     pub(crate) transfers: BTreeMap<String, ActiveTransferBar>,
     pub(crate) modal: Option<Box<InstalledModal>>,
     pub(crate) reorder_sortable: SortableState,
-    pub(crate) batch_queue: VecDeque<String>,
-    pub(crate) batch_running: bool,
+    pub(crate) batch_queue: BatchQueueState,
     pub(crate) drag_hovering: bool,
     pub(crate) drop_queue: VecDeque<PathBuf>,
     pub(crate) show_nsfw: bool,
     pub(crate) list_version: u64,
     pub(crate) addons_dir: PathBuf,
-    id_to_index: HashMap<String, usize>,
+    id_to_index: FxHashMap<String, usize>,
     raw_mods: Vec<InstalledMod>,
 }
 
 impl InstalledState {
     pub(crate) fn new(show_nsfw: bool) -> Self {
         Self {
-            loading: false,
+            load_phase: InstalledLoadPhase::Idle,
             bulk_busy: false,
-            error: None,
             repair_stale: false,
             health_by_id: BTreeMap::new(),
             rows: Vec::new(),
@@ -245,14 +270,13 @@ impl InstalledState {
             transfers: BTreeMap::new(),
             modal: None,
             reorder_sortable: SortableState::new(),
-            batch_queue: VecDeque::new(),
-            batch_running: false,
+            batch_queue: BatchQueueState::Idle,
             drag_hovering: false,
             drop_queue: VecDeque::new(),
             show_nsfw,
             list_version: 0,
             addons_dir: PathBuf::new(),
-            id_to_index: HashMap::new(),
+            id_to_index: FxHashMap::default(),
             raw_mods: Vec::new(),
         }
     }
@@ -641,8 +665,7 @@ impl InstalledState {
     }
 
     pub(crate) fn seed_showcase(&mut self) {
-        self.loading = false;
-        self.error = None;
+        self.load_phase = InstalledLoadPhase::Idle;
         self.repair_stale = false;
         self.status_filter = StatusFilter::All;
         self.search.text.clear();

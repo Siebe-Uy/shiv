@@ -174,7 +174,7 @@ jobs:
             --pack-data "$t/pack-data.json" \
             --game "$(tr -d '[:space:]' < "$t/game")" \
             --fetched "$fetched" \
-            --head-complock crates/shiv-core/src/complock.rs \
+            --head-complock crates/shiv-core/src/complock/mod.rs \
             --repo . \
             --model-bumped "$MODEL_BUMPED" \
             --out-dir "$t/artifact" \

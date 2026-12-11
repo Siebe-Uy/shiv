@@ -35,16 +35,42 @@ Side-by-side measurements of **Shiv**, **Deadlock Mod Manager (DMM)**, and **Gri
 - DMM's low GPU VRAM (`6 MiB`) reflects WebKitGTK falling back mostly to CPU rasterization on Linux/NVIDIA, which also explains its higher foreground (`22.3 s`) and background (`6.04%`) CPU usage.
 - Shiv releases `16 MiB` of VRAM (`65 -> 49 MiB`) and retires 4 idle worker threads (`15 -> 11`) automatically when sitting in the background. Reducing idle RAM and background GPU footprint further remains an active goal.
 
+## Shiv `v0.28.0` update — lea, 2026-12-11
+
+Follow-up Shiv-only measurement on the same `lea` reference host after upgrading `anomalyco/rune` to `7415d795`, adding `GpuMemoryPolicy::MemoryUsage`, idle blink pause (`pause_blink`), `.on_rest(...)` off-screen/heavy-cache eviction, zero-copy `Arc<[u8]>` thumbnail sharing via `Pixels::from_shared`/`set_shared`, and `Gauge::heap` accounting:
+
+| Metric | Shiv (`0.21.0`, 2026-12-10) | **Shiv (`0.28.0`, 2026-12-11)** | Change |
+| --- | --- | --- | --- |
+| Startup to window mapped | `44.2 ms` (`25.5–44.3 ms`) | `45.4 ms` (`25.1–46.2 ms`) | Parity |
+| Startup + 20 s FG CPU time | `0.90 s` | `1.45 s` | Warm catalog/thumb paint |
+| Foreground RAM — PSS | `175.4 MB` | `189.7 MB` | `+14.3 MB` |
+| Foreground RAM — RSS | `258.7 MB` | `285.4 MB` | `+26.7 MB` |
+| Foreground private heap (`Anonymous`) | `90.9 MB` | `117.0 MB` | `+26.1 MB` |
+| Background RAM — PSS (60 s) | `174.9 MB` (`-0.5 MB` vs FG) | **`156.1 MB`** (**`-33.6 MB`** vs FG) | **`-18.8 MB`** |
+| Background RAM — RSS (60 s) | `258.2 MB` | **`251.4 MB`** (`-34.0 MB` vs FG) | **`-6.8 MB`** |
+| Background private heap (60 s) | `90.3 MB` | **`83.3 MB`** (`-33.7 MB` vs FG) | **`-7.0 MB`** |
+| Background CPU over 60 s | `0.005 s` (`0.008%`) | **`0.005 s`** (**`0.008%` of 1 core**) | Parity |
+| GPU VRAM (FG / BG, RTX 4090) | `65 MiB` / `49 MiB` | `85 MiB` / `63 MiB` (`-22 MiB` on rest) | Active `MemoryUsage` release |
+| Threads (FG / BG) | `15` / `11` | `15` / `11` | Retire 4 idle workers |
+| Stripped Linux ELF / gzipped | `43.6 MiB` / `25.0 MB` | `45.66 MiB` (`47.9 MB`) / `25.08 MiB` (`26.3 MB`) | Pre-1.0 binary |
+
+### Linux allocator & startup A/B checks (`lea`, 2026-12-11)
+
+- **Tuned glibc vs `mimalloc v0.1.52`:** tested `mimalloc` against Shiv's default Linux allocator (`std::alloc::System` + `mallopt(64 KiB, M_ARENA_MAX=2)` + Rune `trim_c_heap_at_rest`). `mimalloc` tightened 60 s scroll latency (`1.68 ms` p50, `2.58 ms` p99, `0` frames > 16 ms), but increased FG PSS by **`+62.0 MB`** (`251.7 MB`), BG PSS by **`+67.3 MB`** (`223.4 MB`), BG private heap by **`+70.1 MB`** (`153.4 MB`), and stripped ELF size by **`+169 KiB`** (`+52 KiB` gzipped). Kept tuned glibc.
+- **`CpuFirst::Auto` vs `CpuFirst::Gpu`:** verified in Rune that both behave identically on hardware Vulkan adapters (`RTX 4090`), differing only on software adapters (`llvmpipe`/`WARP`). Kept default `CpuFirst::Auto`.
+
 ## Shiv scroll, search, and CI baselines
 
-Internal probes on `lea` (`v0.15.2` refactor baseline, enforced by CI Criterion + allocation gates):
+Internal probes on `lea` (`v0.28.0`, 120 Hz Wayland output, isolated warm catalog, enforced by CI Criterion + allocation gates):
 
 | Probe | Measured on `lea` | Gate |
 | --- | --- | --- |
-| 60 s full-catalog scroll (60 Hz, 3,601 frames) | `1.47–1.51 ms` p50, `2.66–2.70 ms` p99, `0` frames > 16 ms | `< 16 ms` frame budget, `0` drops |
-| Search keystroke rebuild (10,000+ mods, 33 keystrokes) | `0.38–0.45 ms` p50, `5.22–5.62 ms` max, `0` frames > 16 ms | `< 16 ms` per keystroke |
-| 60 s idle memory growth | `-184 kB` warm / `-324 kB` cold (`0` leak growth) | `±10%` leak ceiling |
-| Stripped Linux ELF binary | `43.6 MiB` (`25.0 MB` gzipped) | `< 25 MB` AppImage CI |
+| 60 s full-catalog scroll (120 Hz, 7,167 frames) | `1.80 ms` p50, `2.33 ms` p95, `3.58 ms` p99 (`5` startup/sync frames > 16 ms) | `< 16 ms` steady-state budget |
+| Search keystroke rebuild (`hazeskinmod`, 21 frames) | `0.42–4.13 ms` per refresh, `1.14 ms` frame p50, `10.99 ms` max, `0` frames > 16 ms | `< 16 ms` per keystroke |
+| Criterion `reorder` (`move_mod/25`, `/99`, `group/1000`, `/dev/shm`) | `174.0 µs` / `680.3 µs` / `2.01 ms` | `> 25%` regression gate |
+| Criterion `catalog` (`list_mods/10000`, `query_search/10000`, `sort_name/10000`) | `15.14 ms` (`491 MiB/s`) / `429.9 µs` / `775.5 ns` | `> 25%` regression gate |
+| Allocation ceilings (`alloc_ceilings`, `interchange_import_peak`) | All 4 ceiling checks green | Hard ceiling assertions |
+| Stripped Linux ELF binary | `45.66 MiB` (`47,878,264 B`, `26,295,946 B` gzipped) | Dependency budget checked in CI |
 
 CI (`.github/workflows/ci.yml`) runs same-runner Criterion A/B benchmarks (`reorder` and `catalog` on `tmpfs`), allocation ceiling tests (`alloc_ceilings`, `interchange_import_peak`), and dependency budget checks (`scripts/check_dep_budget.py`), failing closed on missing logs or `>25%` regressions.
 

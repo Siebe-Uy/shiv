@@ -1,8 +1,6 @@
 //! Self-updater: release checks, `PackStore` version gating, SHA-256 verification, and binary swap.
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -19,7 +17,8 @@ use shiv_api::{
 use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::{open_system_link, spawn_open_link, spawn_worker};
 use shiv_app::update_target::{
-    ManagedChannel, Target, asset_for, detect_target, swap_binary_with_retries,
+    ManagedChannel, Target, asset_for, detect_target, launch_installer, launch_updated_exe,
+    swap_binary_with_retries,
 };
 
 use crate::i18n;
@@ -489,9 +488,7 @@ fn install_staged_update(
             Ok(Some(exe_path))
         }
         Target::Installer => {
-            let keep = std::env::temp_dir().join(asset_name);
-            fs::copy(staged, &keep).map_err(|e| e.to_string())?;
-            Command::new(&keep).spawn().map_err(|e| e.to_string())?;
+            launch_installer(staged, asset_name).map_err(|e| e.to_string())?;
             rune::shutdown_gpu();
             std::process::exit(0);
         }
@@ -693,7 +690,7 @@ pub(crate) fn restart_if_ready<S: 'static>(s: &mut S, lens: fn(&mut S) -> &mut U
     spawn_worker(
         "shiv-rune-restart",
         move || {
-            let _ = Command::new(&exe).arg("--after-update").spawn();
+            let _ = launch_updated_exe(&exe);
             rune::shutdown_gpu();
             std::process::exit(0);
         },

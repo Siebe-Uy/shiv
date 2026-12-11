@@ -44,7 +44,7 @@ def _hypr_signature() -> str:
 
 
 def _base_env() -> dict[str, str]:
-    return {
+    env = {
         "PATH": os.environ.get("PATH", "/run/current-system/sw/bin:/usr/bin:/bin"),
         "HOME": str(Path.home()),
         "USER": os.environ.get("USER", ""),
@@ -63,6 +63,16 @@ def _base_env() -> dict[str, str]:
         "ELECTRON_OZONE_PLATFORM_HINT": "wayland",
         "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
     }
+    for key in (
+        "LD_LIBRARY_PATH",
+        "NIX_LD_LIBRARY_PATH",
+        "NIX_LD",
+        "VK_ICD_FILENAMES",
+        "VK_DRIVER_FILES",
+    ):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
 
 
 def hyprctl(env: dict[str, str], *args: str) -> str:

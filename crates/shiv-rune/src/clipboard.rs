@@ -4,11 +4,15 @@
 use std::path::PathBuf;
 
 use arboard::Clipboard;
-use rune::AppHandle;
+use rune::{AppHandle, TextEdit};
 use shiv_api::DeadlockerClient;
-use shiv_app::link_target::{self, ClipboardTarget};
+use shiv_app::link_target::{self, ClipboardTarget, LinkTarget};
 use shiv_app::runtime::spawn_worker;
+use shiv_app::source_filter::SourceKey;
 use shiv_core::complock;
+
+use crate::browse::LoadStatus;
+use crate::{Screen, browse, browse_hooks, i18n, profiles, profiles_hooks};
 
 /// Prevents overlapping clipboard worker reads when paste is pressed repeatedly.
 #[derive(Default)]
@@ -44,7 +48,7 @@ pub(crate) fn trigger_paste<S: 'static>(
             let mut board = Clipboard::new().ok()?;
             let text = board.get_text().ok()?;
             let trimmed = text.trim();
-            let target = link_target::classify_clipboard(trimmed)?;
+            let target = crate::clipboard::link_target::classify_clipboard(trimmed)?;
             resolve_target(target)
         },
         move |res| {
@@ -71,7 +75,7 @@ fn resolve_target(target: ClipboardTarget) -> Option<ResolvedClipboard> {
     match target {
         ClipboardTarget::DeadlockerPage { slug } => {
             let url = DeadlockerClient::default().mod_link(&slug).ok()?;
-            let inner = link_target::classify_clipboard(&url)?;
+            let inner = crate::clipboard::link_target::classify_clipboard(&url)?;
             resolve_target(inner)
         }
         ClipboardTarget::LocalModFile { path } => {
@@ -125,4 +129,180 @@ pub(crate) fn copy_text<S: 'static>(
             handle.update(move |app, _| on_done(app, flattened));
         },
     );
+}
+
+impl crate::State {
+    pub(crate) fn flush_pending_clipboard(&mut self) {
+        if self.browse.status == LoadStatus::Loading {
+            return;
+        }
+        if let Some(pending) = self.pending_clipboard.take() {
+            self.open_clipboard_target(pending);
+        }
+        if let Some(uri) = self.pending_uri.take() {
+            self.handle_incoming_uri(uri);
+        }
+    }
+
+    pub(crate) fn handle_incoming_uri(&mut self, uri: String) {
+        if !self.boot.is_sample() && self.browse.status == LoadStatus::Loading {
+            self.pending_uri = Some(uri);
+            return;
+        }
+        match link_target::classify(&uri) {
+            Ok(Some(LinkTarget::ManagerInstall {
+                archive_url,
+                audio,
+                mod_id,
+            })) => {
+                if let Some(ref remote_id) = mod_id
+                    && let Some(id) = self
+                        .browse
+                        .bundle
+                        .mods
+                        .iter()
+                        .find(|m| m.remote_id == *remote_id && m.is_audio == audio)
+                        .map(|m| m.id.clone())
+                {
+                    self.open_browse_mod(&id);
+                    browse::start_install(self, id, browse_hooks());
+                    return;
+                }
+                self.installed.open_local_modal(&archive_url, "");
+                self.set_screen(Screen::Installed);
+            }
+            Ok(Some(LinkTarget::GameBananaPage { audio, remote_id })) => {
+                self.open_clipboard_target(ResolvedClipboard {
+                    target: ClipboardTarget::GameBananaPage { audio, remote_id },
+                    local_suggested_name: None,
+                });
+            }
+            Ok(Some(LinkTarget::GameBananaCollection { id })) => {
+                self.open_clipboard_target(ResolvedClipboard {
+                    target: ClipboardTarget::GameBananaCollection { id },
+                    local_suggested_name: None,
+                });
+            }
+            Ok(Some(LinkTarget::DeadlockerPage { slug })) => {
+                self.open_clipboard_target(ResolvedClipboard {
+                    target: ClipboardTarget::DeadlockerPage { slug },
+                    local_suggested_name: None,
+                });
+            }
+            Ok(Some(LinkTarget::Download { url })) => {
+                self.installed.open_local_modal(&url, "");
+                self.set_screen(Screen::Installed);
+            }
+            Ok(None) | Err(_) => {}
+        }
+    }
+
+    fn open_profiles_share_import(&mut self, input: &str) {
+        self.set_screen(Screen::Profiles);
+        self.profiles.open_import_modal();
+        if let Some(m) = self.profiles.import_modal_mut() {
+            m.tab = profiles::ImportTab::ShareCode;
+            m.share_code_input = TextEdit::new(input);
+        }
+        profiles::worker::fetch_share_code(self, profiles_hooks());
+    }
+
+    pub(crate) fn open_clipboard_target(&mut self, resolved: ResolvedClipboard) {
+        let ResolvedClipboard {
+            target,
+            local_suggested_name,
+        } = resolved;
+        match target {
+            ClipboardTarget::GameBananaPage { audio, remote_id } => {
+                if let Some(id) = self
+                    .browse
+                    .bundle
+                    .mods
+                    .iter()
+                    .find(|m| m.remote_id == remote_id && m.is_audio == audio)
+                    .map(|m| m.id.clone())
+                {
+                    self.open_browse_mod(&id);
+                } else if !self.boot.is_sample() && self.browse.status == LoadStatus::Loading {
+                    self.pending_clipboard = Some(ResolvedClipboard {
+                        target: ClipboardTarget::GameBananaPage { audio, remote_id },
+                        local_suggested_name,
+                    });
+                } else {
+                    let seg = if audio { "sounds" } else { "mods" };
+                    let url = format!("https://gamebanana.com/{seg}/{remote_id}");
+                    self.installed
+                        .open_local_modal(&url, i18n::installed_clipboard_linked_mod());
+                    self.set_screen(Screen::Installed);
+                }
+            }
+            ClipboardTarget::DeadlockerPage { slug } => {
+                let url = format!("https://deadlocker.net/mods/{slug}");
+                self.installed
+                    .open_local_modal(&url, i18n::installed_clipboard_deadlocker_mod());
+                self.set_screen(Screen::Installed);
+            }
+            ClipboardTarget::RegistryDescriptor { url } => {
+                self.browse.close_detail();
+                self.browse.open_registries();
+                self.settings_ui.add_source_input = TextEdit::new(&url);
+                self.set_screen(Screen::Browse);
+                self.review_custom_source();
+            }
+            ClipboardTarget::DirectDownload { url } => {
+                self.installed.open_local_modal(&url, "");
+                self.set_screen(Screen::Installed);
+            }
+            ClipboardTarget::LocalModFile { path } => {
+                self.installed
+                    .open_local_modal(&path, local_suggested_name.as_deref().unwrap_or(""));
+                self.set_screen(Screen::Installed);
+            }
+            ClipboardTarget::GameBananaCollection { id } => {
+                let url = format!("https://gamebanana.com/collections/{id}");
+                self.open_profiles_share_import(&url);
+            }
+            ClipboardTarget::GrimoireShareCode { code } => {
+                self.open_profiles_share_import(&code);
+            }
+            ClipboardTarget::WebUrl { url } => {
+                let needle = url.trim().trim_end_matches('/');
+                if let Some(id) = self
+                    .browse
+                    .bundle
+                    .mods
+                    .iter()
+                    .find(|m| {
+                        m.remote_url
+                            .as_deref()
+                            .is_some_and(|r| r.trim().trim_end_matches('/') == needle)
+                    })
+                    .map(|m| m.id.clone())
+                {
+                    self.open_browse_mod(&id);
+                    return;
+                }
+                let url_origin = shiv_api::origin_of(&url);
+                if let Some(src) = self.settings_ui.saved_sources.iter().find(|src| {
+                    src.descriptor_url.trim().trim_end_matches('/') == needle
+                        || url_origin.as_deref() == Some(src.origin.trim().trim_end_matches('/'))
+                }) {
+                    let key = SourceKey::Added {
+                        origin: src.origin.clone(),
+                        source_id: src.source_id.clone(),
+                    };
+                    self.set_browse_source(key);
+                    self.browse.close_detail();
+                    self.set_screen(Screen::Browse);
+                    return;
+                }
+                if !self.boot.is_sample() && self.browse.status == LoadStatus::Loading {
+                    self.pending_clipboard = Some(ResolvedClipboard {
+                        target: ClipboardTarget::WebUrl { url },
+                        local_suggested_name,
+                    });
+                }
+            }
+        }
+    }
 }

@@ -39,26 +39,114 @@ enum EyeBlink {
     Opening { step_at: Instant },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum GameActivity {
+    #[default]
+    Idle,
+    AutoFixing,
+    Launching,
+    WaitingForWindow,
+    Running,
+}
+
+impl GameActivity {
+    pub(crate) const fn is_running(self) -> bool {
+        matches!(self, Self::Running)
+    }
+
+    pub(crate) const fn is_busy(self) -> bool {
+        matches!(self, Self::Launching)
+    }
+
+    pub(crate) const fn is_waiting(self) -> bool {
+        matches!(self, Self::Launching | Self::WaitingForWindow)
+    }
+
+    pub(crate) const fn is_auto_fixing(self) -> bool {
+        matches!(self, Self::AutoFixing)
+    }
+
+    pub(crate) const fn blocks_launch(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LaunchOverlay {
+    #[default]
+    None,
+    Menu,
+    Dialog {
+        pending_launch: bool,
+        fixing_mount: bool,
+    },
+}
+
+impl LaunchOverlay {
+    pub(crate) const fn is_menu(self) -> bool {
+        matches!(self, Self::Menu)
+    }
+
+    pub(crate) const fn is_dialog(self) -> bool {
+        matches!(self, Self::Dialog { .. })
+    }
+
+    pub(crate) const fn is_fixing_mount(self) -> bool {
+        matches!(
+            self,
+            Self::Dialog {
+                fixing_mount: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) const fn set_fixing_mount(&mut self, next: bool) {
+        if let Self::Dialog { fixing_mount, .. } = self {
+            *fixing_mount = next;
+        }
+    }
+
+    pub(crate) const fn close_menu(&mut self) {
+        if matches!(self, Self::Menu) {
+            *self = Self::None;
+        }
+    }
+
+    pub(crate) const fn close_dialog(&mut self) {
+        if matches!(self, Self::Dialog { .. }) {
+            *self = Self::None;
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LaunchNotice {
+    #[default]
+    None,
+    Info(String),
+    Error(String),
+}
+
+impl LaunchNotice {
+    pub(crate) fn as_str(&self) -> Option<(&str, bool)> {
+        match self {
+            Self::None => None,
+            Self::Info(s) => Some((s.as_str(), false)),
+            Self::Error(s) => Some((s.as_str(), true)),
+        }
+    }
+}
+
 /// UI state backing Launch buttons, health status badge, and `LaunchDialog`.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "tracks game running/busy/waiting, health, dialog, and watcher flags"
-)]
 pub(crate) struct LaunchState {
-    pub(crate) running: bool,
-    pub(crate) busy: bool,
-    pub(crate) waiting: bool,
+    pub(crate) activity: GameActivity,
+    pub(crate) overlay: LaunchOverlay,
+    pub(crate) notice: LaunchNotice,
     pub(crate) can_launch_vanilla: bool,
-    pub(crate) status_text: Option<String>,
-    pub(crate) status_error: bool,
     pub(crate) findings: Vec<Finding>,
     pub(crate) repair_stale: bool,
     pub(crate) fixable_mods: usize,
-    pub(crate) auto_fixing: bool,
-    pub(crate) dialog_open: bool,
-    pub(crate) dialog_pending_launch: bool,
-    pub(crate) menu_open: bool,
-    pub(crate) fixing_mount: bool,
     pub(crate) console_log: Option<PathBuf>,
     last_clean: Option<Instant>,
     cancel_flag: Arc<AtomicBool>,
@@ -70,20 +158,13 @@ pub(crate) struct LaunchState {
 impl LaunchState {
     pub(crate) fn new() -> Self {
         Self {
-            running: false,
-            busy: false,
-            waiting: false,
+            activity: GameActivity::Idle,
+            overlay: LaunchOverlay::None,
+            notice: LaunchNotice::None,
             can_launch_vanilla: can_detect(),
-            status_text: None,
-            status_error: false,
             findings: Vec::new(),
             repair_stale: false,
             fixable_mods: 0,
-            auto_fixing: false,
-            dialog_open: false,
-            dialog_pending_launch: false,
-            menu_open: false,
-            fixing_mount: false,
             console_log: None,
             last_clean: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -95,8 +176,20 @@ impl LaunchState {
         }
     }
 
+    pub(crate) const fn is_running(&self) -> bool {
+        self.activity.is_running()
+    }
+
+    pub(crate) const fn is_waiting(&self) -> bool {
+        self.activity.is_waiting()
+    }
+
+    pub(crate) const fn is_dialog_open(&self) -> bool {
+        self.overlay.is_dialog()
+    }
+
     pub(crate) fn eye_scale_y(&self) -> f32 {
-        if self.running || self.busy {
+        if self.activity.is_running() || self.activity.is_busy() {
             return 1.0;
         }
         match self.blink {
@@ -106,8 +199,16 @@ impl LaunchState {
         }
     }
 
+    pub(crate) fn pause_blink(&mut self, now: Instant) -> bool {
+        let changed = !matches!(self.blink, EyeBlink::Open { .. });
+        self.blink = EyeBlink::Open {
+            next_at: now + BLINK_INTERVAL,
+        };
+        changed
+    }
+
     pub(crate) fn poll_blink(&mut self, now: Instant, tx: &mut rune::Tx) -> bool {
-        if self.running || self.busy {
+        if self.activity.is_running() || self.activity.is_busy() {
             if !matches!(self.blink, EyeBlink::Open { .. }) {
                 self.blink = EyeBlink::Open {
                     next_at: now + BLINK_INTERVAL,
@@ -242,8 +343,16 @@ pub(crate) fn check_health<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) 
             handle.update(move |app, _| {
                 let prev = {
                     let l = write(app);
-                    let p = l.running;
-                    l.running = running;
+                    let p = l.activity.is_running();
+                    match (l.activity, running) {
+                        (GameActivity::Idle | GameActivity::WaitingForWindow, true) => {
+                            l.activity = GameActivity::Running;
+                        }
+                        (GameActivity::Running, false) => {
+                            l.activity = GameActivity::Idle;
+                        }
+                        _ => {}
+                    }
                     l.findings = findings;
                     l.repair_stale = stale;
                     l.console_log = console_log;
@@ -266,8 +375,8 @@ pub(crate) fn request_launch<S: 'static>(s: &mut S, vanilla_mode: bool, hooks: H
     let write = hooks.write;
     let auto_fix = (hooks.auto_fix_enabled)(s);
     let st = write(s);
-    st.menu_open = false;
-    if st.busy || st.running || st.auto_fixing {
+    st.overlay.close_menu();
+    if st.activity.blocks_launch() {
         return;
     }
     if !vanilla_mode
@@ -279,8 +388,10 @@ pub(crate) fn request_launch<S: 'static>(s: &mut S, vanilla_mode: bool, hooks: H
         return;
     }
     if !vanilla_mode && st.problem_count() > 0 {
-        st.dialog_open = true;
-        st.dialog_pending_launch = true;
+        st.overlay = LaunchOverlay::Dialog {
+            pending_launch: true,
+            fixing_mount: false,
+        };
         return;
     }
     start_launch_now(s, vanilla_mode, hooks);
@@ -288,7 +399,7 @@ pub(crate) fn request_launch<S: 'static>(s: &mut S, vanilla_mode: bool, hooks: H
 
 pub(crate) fn repair_and_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).auto_fixing || write(s).busy || write(s).running {
+    if write(s).activity.blocks_launch() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
@@ -296,11 +407,9 @@ pub(crate) fn repair_and_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     };
     let on_repair_finished = hooks.on_repair_finished;
     let st = write(s);
-    st.menu_open = false;
-    st.dialog_open = false;
-    st.auto_fixing = true;
-    st.status_error = false;
-    st.status_text = Some(i18n::launch_status_auto_repairing().into());
+    st.overlay = LaunchOverlay::None;
+    st.activity = GameActivity::AutoFixing;
+    st.notice = LaunchNotice::Info(i18n::launch_status_auto_repairing().into());
 
     spawn_worker(
         "shiv-rune-repair-launch",
@@ -327,7 +436,7 @@ pub(crate) fn repair_and_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let l = write(app);
-                l.auto_fixing = false;
+                l.activity = GameActivity::Idle;
                 on_repair_finished(app);
                 match res {
                     Ok(Ok(())) => {
@@ -338,9 +447,11 @@ pub(crate) fn repair_and_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                     }
                     Ok(Err(err)) | Err(err) => {
                         let l = write(app);
-                        l.status_error = true;
-                        l.status_text = Some(err);
-                        l.dialog_open = true;
+                        l.notice = LaunchNotice::Error(err);
+                        l.overlay = LaunchOverlay::Dialog {
+                            pending_launch: false,
+                            fixing_mount: false,
+                        };
                     }
                 }
             });
@@ -351,37 +462,36 @@ pub(crate) fn repair_and_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 pub(crate) fn open_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let st = write(s);
-    st.menu_open = false;
-    st.dialog_open = true;
-    st.dialog_pending_launch = false;
+    st.overlay = LaunchOverlay::Dialog {
+        pending_launch: false,
+        fixing_mount: false,
+    };
     check_health(s, true, hooks);
 }
 
 pub(crate) fn cancel_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let st = write(s);
-    st.menu_open = false;
+    st.overlay.close_menu();
     st.cancel_flag.store(true, Ordering::Relaxed);
     *st.cancel_signal
         .0
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = true;
     st.cancel_signal.1.notify_all();
-    st.busy = false;
-    st.waiting = false;
-    st.status_text = Some(i18n::launch_status_cancelled().into());
-    st.status_error = false;
+    st.activity = GameActivity::Idle;
+    st.notice = LaunchNotice::Info(i18n::launch_status_cancelled().into());
 }
 
 pub(crate) fn fix_mount<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).fixing_mount {
+    if write(s).overlay.is_fixing_mount() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    write(s).fixing_mount = true;
+    write(s).overlay.set_fixing_mount(true);
     spawn_worker(
         "shiv-rune-fix-mount",
         || -> Result<bool, String> {
@@ -391,10 +501,9 @@ pub(crate) fn fix_mount<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let l = write(app);
-                l.fixing_mount = false;
+                l.overlay.set_fixing_mount(false);
                 if let Err(err) = res {
-                    l.status_text = Some(err);
-                    l.status_error = true;
+                    l.notice = LaunchNotice::Error(err);
                 }
                 check_health(app, true, hooks);
             });
@@ -409,13 +518,9 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
     };
     let condebug = (hooks.use_condebug)(s);
     let st = write(s);
-    st.menu_open = false;
-    st.dialog_open = false;
-    st.dialog_pending_launch = false;
-    st.busy = true;
-    st.waiting = true;
-    st.status_error = false;
-    st.status_text = Some(if vanilla_mode {
+    st.overlay = LaunchOverlay::None;
+    st.activity = GameActivity::Launching;
+    st.notice = LaunchNotice::Info(if vanilla_mode {
         i18n::launch_status_preparing_vanilla().into()
     } else {
         i18n::launch_status_launching().into()
@@ -448,7 +553,6 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
         move |res| {
             handle.update(move |app, _| {
                 let l = write(app);
-                l.busy = false;
                 match res {
                     Ok(Ok(())) => {
                         if should_close {
@@ -456,17 +560,18 @@ pub(crate) fn start_launch_now<S: 'static>(s: &mut S, vanilla_mode: bool, hooks:
                             return;
                         }
                         if detect_supported {
-                            l.status_text = Some(i18n::launch_status_waiting_window().into());
+                            l.activity = GameActivity::WaitingForWindow;
+                            l.notice =
+                                LaunchNotice::Info(i18n::launch_status_waiting_window().into());
                             start_watcher(app, hooks);
                         } else {
-                            l.waiting = false;
-                            l.status_text = Some(i18n::launch_status_sent_steam().into());
+                            l.activity = GameActivity::Idle;
+                            l.notice = LaunchNotice::Info(i18n::launch_status_sent_steam().into());
                         }
                     }
                     Ok(Err(err)) | Err(err) => {
-                        l.waiting = false;
-                        l.status_error = true;
-                        l.status_text = Some(err);
+                        l.activity = GameActivity::Idle;
+                        l.notice = LaunchNotice::Error(err);
                     }
                 }
             });
@@ -522,11 +627,9 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             let console_log = paths.console_log();
             handle.update(move |app, _| {
                 let l = write(app);
-                l.running = true;
-                l.waiting = false;
-                l.status_error = false;
+                l.activity = GameActivity::Running;
                 l.console_log = Some(console_log);
-                l.status_text = Some(i18n::launch_status_running().into());
+                l.notice = LaunchNotice::Info(i18n::launch_status_running().into());
                 on_game_toggled(app);
             });
 
@@ -551,10 +654,9 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             }
             handle.update(move |app, _| {
                 let l = write(app);
-                l.running = false;
+                l.activity = GameActivity::Idle;
                 l.watching = false;
-                l.status_error = false;
-                l.status_text = Some(i18n::launch_status_closed().into());
+                l.notice = LaunchNotice::Info(i18n::launch_status_closed().into());
                 on_game_toggled(app);
                 check_health(app, true, hooks);
             });
@@ -563,7 +665,9 @@ fn start_watcher<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             ui_handle.update(move |app, _| {
                 let l = write(app);
                 l.watching = false;
-                l.waiting = false;
+                if l.activity.is_waiting() {
+                    l.activity = GameActivity::Idle;
+                }
             });
         },
     );
@@ -577,14 +681,14 @@ fn launch_split_button<S: 'static>(
     hooks: Hooks<S>,
     full_width: bool,
 ) -> El {
-    let launch_label = if state.running {
+    let launch_label = if state.is_running() {
         i18n::launch_running()
     } else {
         i18n::launch_button()
     };
     let h = if full_width { 34.0 } else { 32.0 };
-    let enabled = !(state.running || state.busy);
-    let split = enabled && state.can_launch_vanilla && !state.waiting;
+    let enabled = !(state.is_running() || state.activity.is_busy());
+    let split = enabled && state.can_launch_vanilla && !state.is_waiting();
     let fg = if enabled { p.accent_fg } else { p.text_subtle };
     let fill = if enabled { p.accent } else { p.pill };
     let border = if enabled { p.accent } else { p.border };
@@ -632,7 +736,7 @@ fn launch_split_button<S: 'static>(
         .h_full()
         .center()
         .cursor(Cursor::Pointer)
-        .fill(if state.menu_open {
+        .fill(if state.overlay.is_menu() {
             p.accent.alpha(0.82)
         } else {
             rune::Color::TRANSPARENT
@@ -642,8 +746,12 @@ fn launch_split_button<S: 'static>(
         .label(i18n::launch_options())
         .child(icon(&icons::CHEVRON_DOWN, 12.0).color(fg))
         .on_press(move |s: &mut S| {
-            let open = write(s).menu_open;
-            write(s).menu_open = !open;
+            let l = write(s);
+            l.overlay = if l.overlay.is_menu() {
+                LaunchOverlay::None
+            } else {
+                LaunchOverlay::Menu
+            };
         });
 
     let mut outer = row()
@@ -676,7 +784,11 @@ pub(crate) fn menu_overlay<S: 'static>(
     p: &Palette,
     hooks: Hooks<S>,
 ) -> Option<El> {
-    if !state.menu_open || state.running || state.busy || state.waiting || !state.can_launch_vanilla
+    if !state.overlay.is_menu()
+        || state.is_running()
+        || state.activity.is_busy()
+        || state.is_waiting()
+        || !state.can_launch_vanilla
     {
         return None;
     }
@@ -732,7 +844,7 @@ pub(crate) fn menu_overlay<S: 'static>(
         win_size,
         p,
         body,
-        move |s: &mut S| write(s).menu_open = false,
+        move |s: &mut S| write(s).overlay.close_menu(),
     ))
 }
 
@@ -740,15 +852,11 @@ pub(crate) fn menu_overlay<S: 'static>(
 pub(crate) fn sidebar_panel<S: 'static>(state: &LaunchState, p: &Palette, hooks: Hooks<S>) -> El {
     let mut panel = col().key("launch-panel").w_full().gap(6.0);
 
-    if let Some(note) = state.status_text.as_deref() {
+    if let Some((note, is_err)) = state.notice.as_str() {
         panel = panel.child(
             text(note.to_owned())
                 .font(type_::LABEL)
-                .color(if state.status_error {
-                    p.danger
-                } else {
-                    p.text_muted
-                })
+                .color(if is_err { p.danger } else { p.text_muted })
                 .w_full()
                 .wrap(),
         );
@@ -791,7 +899,7 @@ pub(crate) fn sidebar_panel<S: 'static>(state: &LaunchState, p: &Palette, hooks:
         true,
     ));
 
-    if state.waiting {
+    if state.is_waiting() {
         panel = panel.child(
             el().key("launch-cancel")
                 .w_full()
@@ -841,8 +949,8 @@ pub(crate) fn sidebar_panel_collapsed<S: 'static>(
         );
     }
 
-    let enabled = !(state.running || state.busy);
-    let launch_tip = if state.running {
+    let enabled = !(state.is_running() || state.activity.is_busy());
+    let launch_tip = if state.is_running() {
         i18n::launch_running()
     } else {
         i18n::launch_button()
@@ -869,7 +977,7 @@ pub(crate) fn sidebar_panel_collapsed<S: 'static>(
     }
     stack = stack.child(play_btn);
 
-    if state.waiting {
+    if state.is_waiting() {
         stack = stack.child(
             el().key("launch-cancel")
                 .size(32.0, 32.0)
@@ -884,7 +992,7 @@ pub(crate) fn sidebar_panel_collapsed<S: 'static>(
                 .child(icon(&icons::CLOSE, 14.0).color(p.text_muted))
                 .on_press(move |s: &mut S| cancel_launch(s, hooks)),
         );
-    } else if state.can_launch_vanilla && !state.running {
+    } else if state.can_launch_vanilla && !state.is_running() {
         stack = stack.child(
             el().key("launch-vanilla")
                 .size(32.0, 32.0)
@@ -954,7 +1062,7 @@ pub(crate) fn topbar_controls<S: 'static>(
             );
         }
     }
-    if state.waiting {
+    if state.is_waiting() {
         if compact {
             r = r.child(
                 el().key("top-launch-cancel")
@@ -1013,7 +1121,7 @@ fn dialog_problems_list<S: 'static>(
             Some((
                 i18n::open_repair_label(),
                 Box::new(move |s: &mut S| {
-                    write(s).dialog_open = false;
+                    write(s).overlay.close_dialog();
                     open_repair(s);
                 }),
             )),
@@ -1031,7 +1139,7 @@ fn dialog_problems_list<S: 'static>(
             Some((
                 i18n::open_repair_label(),
                 Box::new(move |s: &mut S| {
-                    write(s).dialog_open = false;
+                    write(s).overlay.close_dialog();
                     open_repair(s);
                 }),
             )),
@@ -1081,7 +1189,7 @@ pub(crate) fn dialog_view<S: 'static>(
     kit: &Kit,
     hooks: Hooks<S>,
 ) -> Option<El> {
-    if !state.dialog_open {
+    if !state.is_dialog_open() {
         return None;
     }
     let write = hooks.write;
@@ -1092,11 +1200,7 @@ pub(crate) fn dialog_view<S: 'static>(
             Button::new(i18n::cancel())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| {
-                    let l = write(s);
-                    l.dialog_open = false;
-                    l.dialog_pending_launch = false;
-                })
+                .on_press(move |s: &mut S| write(s).overlay.close_dialog())
                 .build(kit),
         ),
     ];
@@ -1105,7 +1209,7 @@ pub(crate) fn dialog_view<S: 'static>(
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| fix_mount(s, hooks));
-        if state.fixing_mount {
+        if state.overlay.is_fixing_mount() {
             fix_btn = fix_btn.state(rune_kit::State::Disabled);
         }
         actions.push(el().key("launch-dlg-fix").child(fix_btn.build(kit)));
@@ -1115,7 +1219,7 @@ pub(crate) fn dialog_view<S: 'static>(
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| repair_and_launch(s, hooks));
-        if state.auto_fixing {
+        if state.activity.is_auto_fixing() {
             r_btn = r_btn.state(rune_kit::State::Disabled);
         }
         actions.push(el().key("launch-dlg-repair").child(r_btn.build(kit)));
@@ -1157,9 +1261,7 @@ pub(crate) fn dialog_view<S: 'static>(
         p,
         card,
         Some(Box::new(move |s: &mut S| {
-            let l = write(s);
-            l.dialog_open = false;
-            l.dialog_pending_launch = false;
+            write(s).overlay.close_dialog();
         })),
     ))
 }

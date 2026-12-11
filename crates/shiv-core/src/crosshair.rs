@@ -114,6 +114,19 @@ impl CrosshairConfig {
     }
 }
 
+#[derive(Debug)]
+pub struct CrosshairIoError {
+    pub action: &'static str,
+    pub path: PathBuf,
+    pub source: io::Error,
+}
+
+#[derive(Debug)]
+pub struct CrosshairRestoreError {
+    pub error: CrosshairError,
+    pub path: PathBuf,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CrosshairError {
     #[error("Steam was not found. Install Steam and sign in once, then try again")]
@@ -124,27 +137,43 @@ pub enum CrosshairError {
     NotText(PathBuf),
     #[error("{} is not a crosshair settings file Shiv can read, so Shiv left it unchanged", .0.display())]
     InvalidSettings(PathBuf),
-    #[error("could not {action} {}: {source}", path.display())]
-    Io {
-        action: &'static str,
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("{error}; {} could not be put back as it was", path.display())]
-    NotRestored {
-        error: Box<CrosshairError>,
-        path: PathBuf,
-    },
+    #[error("could not {} {}: {}", .0.action, .0.path.display(), .0.source)]
+    Io(Box<CrosshairIoError>),
+    #[error("{}; {} could not be put back as it was", .0.error, .0.path.display())]
+    NotRestored(Box<CrosshairRestoreError>),
 }
 
+#[cfg(all(target_pointer_width = "64", not(windows)))]
+const _: () = assert!(std::mem::size_of::<CrosshairError>() <= 32);
+#[cfg(all(target_pointer_width = "64", windows))]
+const _: () = assert!(std::mem::size_of::<CrosshairError>() <= 40);
+
+impl CrosshairError {
+    #[cold]
+    #[inline(never)]
+    fn io(action: &'static str, path: &Path, source: io::Error) -> Self {
+        Self::Io(Box::new(CrosshairIoError {
+            action,
+            path: path.to_path_buf(),
+            source,
+        }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_restored(error: Self, path: &Path) -> Self {
+        Self::NotRestored(Box::new(CrosshairRestoreError {
+            error,
+            path: path.to_path_buf(),
+        }))
+    }
+}
+
+#[cold]
+#[inline(never)]
 fn io_err(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> CrosshairError {
     let path = path.to_path_buf();
-    move |source| CrosshairError::Io {
-        action,
-        path,
-        source,
-    }
+    move |source| CrosshairError::io(action, &path, source)
 }
 
 /// Format a number the way JavaScript's template literals do for the values
@@ -689,10 +718,7 @@ pub fn apply(
         if let Err(error) = written {
             for done in changes[..i].iter().rev() {
                 if restore(done).is_err() {
-                    return Err(CrosshairError::NotRestored {
-                        error: Box::new(error),
-                        path: done.path.clone(),
-                    });
+                    return Err(CrosshairError::not_restored(error, &done.path));
                 }
             }
             return Err(error);

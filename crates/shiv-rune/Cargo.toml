@@ -20,15 +20,16 @@ shiv-repair = { path = "../shiv-repair" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 tempfile = "3.27.0"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
-procwatch = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c", default-features = false, features = [
+rustc-hash = "2"
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543", default-features = false, features = [
     "png",
     "accessibility",
     "wayland-csd-title",
 ] }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c", default-features = false }
-rune-perf = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543", default-features = false }
+rune-perf = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543" }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 arboard = { version = "3.7.0", default-features = false }
@@ -37,7 +38,10 @@ arboard = { version = "3.7.0", default-features = false }
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 
 [build-dependencies]
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c", features = ["codegen"] }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543", features = ["codegen"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[lints]
+workspace = true

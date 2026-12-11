@@ -223,7 +223,9 @@ fn render_compare_scene(width: u32, height: u32, clean: bool) -> (u32, u32, Vec<
                 (red, green, blue) = (228, 172, 72);
             }
 
-            let ring_d = ((xf - 0.5).powi(2) + (yf - 0.52).powi(2)).sqrt();
+            let dx = xf - 0.5;
+            let dy = yf - 0.52;
+            let ring_d = (dx * dx + dy * dy).sqrt();
             if (ring_d - 0.19).abs() < 0.012 {
                 (red, green, blue) = (76, 212, 242);
             }

@@ -17,6 +17,7 @@ use std::time::Instant;
 use rune::tok::TextStyle;
 use rune::{AppHandle, El, Pixels, TextEdit, col};
 use rune_kit::Kit;
+use rustc_hash::FxHashMap;
 use shiv_api::{
     CatalogIndex, DownloadFile, HeroIconEntry, ModDto, ModQueryRef, NativeListing, SortKey,
 };
@@ -450,7 +451,7 @@ pub(crate) struct BrowseState {
     pub(crate) banner: Option<(Tone, String)>,
     pub(crate) thumbs: ThumbPool,
     pub(crate) thumb_pixels: ThumbPixels,
-    pub(crate) hero_icon_urls: HashMap<String, String>,
+    pub(crate) hero_icon_urls: FxHashMap<String, String>,
     pub(crate) hero_icons: ThumbPool,
     pub(crate) hero_icon_pixels: ThumbPixels,
     pub(crate) gallery_thumbs: ThumbPool,
@@ -506,7 +507,7 @@ impl BrowseState {
             banner: None,
             thumbs: ThumbPool::new(),
             thumb_pixels: ThumbPixels::new(PIXEL_CACHE_CAP),
-            hero_icon_urls: HashMap::new(),
+            hero_icon_urls: FxHashMap::default(),
             hero_icons: ThumbPool::with_shape_and_queue(
                 "shiv-rune-hero",
                 1024 * 1024,
@@ -633,7 +634,7 @@ impl BrowseState {
         let meta = &self.bundle.row_meta;
 
         let mut general_count = 0_usize;
-        let mut per_hero: HashMap<&'static str, usize> = HashMap::new();
+        let mut per_hero: FxHashMap<&'static str, usize> = FxHashMap::default();
         let mut per_cat: BTreeMap<CanonicalCategory, usize> = BTreeMap::new();
 
         let mut tally = |range: std::ops::Range<usize>| {
@@ -1008,7 +1009,7 @@ impl BrowseState {
             for (url, img, blurred) in items {
                 let (w, h) = (img.width(), img.height());
                 self.thumb_pixels
-                    .insert_with_blur(url, w, h, img.into_rgba(), blurred);
+                    .insert_shared_with_blur(url, w, h, img.into_shared(), blurred);
                 changed = true;
             }
         }
@@ -1016,7 +1017,7 @@ impl BrowseState {
         for (url, img, _) in hero_items {
             let (w, h) = (img.width(), img.height());
             self.hero_icon_pixels
-                .insert_with_blur(url, w, h, img.into_rgba(), None);
+                .insert_shared_with_blur(url, w, h, img.into_shared(), None);
             changed = true;
         }
         if self.selected_id.is_some() {
@@ -1024,7 +1025,7 @@ impl BrowseState {
             for (url, img, blurred) in g_items {
                 let (w, h) = (img.width(), img.height());
                 self.gallery_pixels
-                    .insert_with_blur(url, w, h, img.into_rgba(), blurred);
+                    .insert_shared_with_blur(url, w, h, img.into_shared(), blurred);
                 changed = true;
             }
         }

@@ -2,6 +2,15 @@
 resolver = "3"
 members = ["crates/*"]
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"
+todo = "warn"
+
 [profile.dev]
 debug = "line-tables-only"
 
@@ -92,8 +101,8 @@ opt-level = 2
 opt-level = 2
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7415d79504eea87add368bc7c82bbaacaf7ea543" }

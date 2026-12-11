@@ -21,7 +21,8 @@ from typing import Any, Iterable, Sequence
 
 SCHEMA_VERSION = 1
 DEFAULT_SOURCE = "https://deadlockconfig.com/"
-COMPLOCK_RS_PATH = "crates/shiv-core/src/complock.rs"
+COMPLOCK_RS_PATH = "crates/shiv-core/src/complock/mod.rs"
+LEGACY_COMPLOCK_RS_PATH = "crates/shiv-core/src/complock.rs"
 _TAG_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _MODEL_LEVEL_RE = re.compile(r"\bpub\s+const\s+MODEL_LEVEL\s*:\s*u64\s*=\s*(\d+)\s*;")
 
@@ -66,10 +67,15 @@ def resolve_requires_shiv(
 
 
 def scan_git_tags_for_requires_shiv(
-    repo_dir: Path, target_model: int, complock_relpath: str = COMPLOCK_RS_PATH
+    repo_dir: Path, target_model: int, complock_relpath: str | None = None
 ) -> str | None:
     if target_model < 1:
         raise ArtifactError(f"target_model must be >= 1, got {target_model}")
+    relpaths = (
+        [complock_relpath]
+        if complock_relpath is not None
+        else [COMPLOCK_RS_PATH, LEGACY_COMPLOCK_RS_PATH]
+    )
     listed = subprocess.run(
         ["git", "-C", str(repo_dir), "tag", "-l", "v*"],
         check=True,
@@ -84,12 +90,17 @@ def scan_git_tags_for_requires_shiv(
             semver_tags.append((parsed, tag))
     semver_tags.sort(key=lambda item: item[0])
     for _parsed, tag in semver_tags:
-        shown = subprocess.run(
-            ["git", "-C", str(repo_dir), "show", f"{tag}:{complock_relpath}"],
-            capture_output=True,
-            text=True,
-        )
-        if shown.returncode != 0:
+        shown = None
+        for relpath in relpaths:
+            candidate = subprocess.run(
+                ["git", "-C", str(repo_dir), "show", f"{tag}:{relpath}"],
+                capture_output=True,
+                text=True,
+            )
+            if candidate.returncode == 0:
+                shown = candidate
+                break
+        if shown is None:
             continue
         try:
             level = read_model_level(shown.stdout)

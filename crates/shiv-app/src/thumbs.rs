@@ -54,19 +54,25 @@ pub trait PixelBuffer: Clone + Send + Sync + 'static {
     fn rgba(&self) -> &[u8];
 }
 
-/// Toolkit-agnostic RGBA8 pixel buffer backed by an `Arc<Vec<u8>>`.
+/// Toolkit-agnostic RGBA8 pixel buffer backed by a single-allocation `Arc<[u8]>`.
 #[derive(Clone)]
 pub struct RgbaImage {
     width: u32,
     height: u32,
-    rgba: Arc<Vec<u8>>,
+    rgba: Arc<[u8]>,
 }
 
 impl RgbaImage {
-    /// Unwraps the underlying buffer with zero copy when this is the sole handle.
+    /// Returns the shared immutable pixel buffer without copying.
+    #[must_use]
+    pub fn into_shared(self) -> Arc<[u8]> {
+        self.rgba
+    }
+
+    /// Copies the pixel slice into an owned `Vec<u8>`.
     #[must_use]
     pub fn into_rgba(self) -> Vec<u8> {
-        Arc::try_unwrap(self.rgba).unwrap_or_else(|arc| (*arc).clone())
+        self.rgba.to_vec()
     }
 }
 
@@ -84,7 +90,7 @@ impl PixelBuffer for RgbaImage {
         Self {
             width,
             height,
-            rgba: Arc::new(raw.to_vec()),
+            rgba: Arc::from(raw),
         }
     }
 
@@ -92,7 +98,7 @@ impl PixelBuffer for RgbaImage {
         Self {
             width,
             height,
-            rgba: Arc::new(raw),
+            rgba: Arc::from(raw.into_boxed_slice()),
         }
     }
 
@@ -1157,5 +1163,18 @@ mod tests {
         let cache = TestCache::fetching(10 * THUMB_BYTES, Shape::Fill(DISPLAY_W, DISPLAY_H));
         assert!(cache.get_or_fetch(&format!("{base}/flaky.png")).is_some());
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn into_shared_and_into_rgba_preserve_backing_and_dimensions() {
+        let img = RgbaImage::from_rgba_vec(2, 2, vec![10_u8; 16]);
+        let ptr = img.rgba.as_ptr();
+        let shared = img.into_shared();
+        assert_eq!(shared.len(), 16);
+        assert_eq!(shared.as_ptr(), ptr);
+
+        let img2 = RgbaImage::from_rgba(2, 2, &shared);
+        let owned = img2.into_rgba();
+        assert_eq!(owned, vec![10_u8; 16]);
     }
 }

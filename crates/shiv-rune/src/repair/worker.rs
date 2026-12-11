@@ -18,7 +18,7 @@ use shiv_repair::{
     set_mod_opted_out, state_signature,
 };
 
-use super::{ConfirmAction, Hooks, ProgressState};
+use super::{ConfirmAction, Hooks, ProgressState, RepairPhase};
 use crate::clipboard;
 use crate::i18n;
 use crate::ui_kit::Tone;
@@ -48,7 +48,7 @@ enum ActionResult {
 
 pub(crate) fn scan_if_needed<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).scanning || write(s).busy {
+    if write(s).phase.is_scanning_or_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
@@ -56,7 +56,7 @@ pub(crate) fn scan_if_needed<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>
     };
     let st = write(s);
     let prev_sig = if force { None } else { st.last_sig.clone() };
-    st.scanning = true;
+    st.phase = RepairPhase::Scanning;
     st.progress = Some(ProgressState {
         label: i18n::repair_scanning_mods().into(),
         fraction: None,
@@ -100,7 +100,7 @@ pub(crate) fn scan_if_needed<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>
         move |res| {
             handle.update(move |app, _| {
                 let r = write(app);
-                r.scanning = false;
+                r.phase = RepairPhase::Idle;
                 r.progress = None;
                 match res {
                     Ok(Ok(Some(b))) => {
@@ -166,7 +166,7 @@ fn run_apply_targets<S: 'static>(
         return;
     };
     let st = write(s);
-    if st.busy || st.scanning {
+    if st.phase.is_scanning_or_busy() {
         return;
     }
     let drafts: Option<Vec<LocalizationResolution>> =
@@ -176,7 +176,7 @@ fn run_apply_targets<S: 'static>(
         .iter()
         .map(|m| (m.mod_id.clone(), m.name.clone()))
         .collect();
-    st.busy = true;
+    st.phase = RepairPhase::Busy;
     st.confirm = None;
     st.progress = Some(ProgressState {
         label: i18n::repair_progress_starting().into(),
@@ -258,13 +258,13 @@ pub(crate) fn confirm_modal_action<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 
 fn run_package_op<S: 'static>(s: &mut S, is_undo: bool, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).busy || write(s).scanning {
+    if write(s).phase.is_scanning_or_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    write(s).busy = true;
+    write(s).phase = RepairPhase::Busy;
     let on_changed = hooks.on_repair_changed;
 
     spawn_worker(
@@ -296,7 +296,7 @@ fn handle_action_result<S: 'static>(
     let write = hooks.write;
     handle.update(move |app, _| {
         let r = write(app);
-        r.busy = false;
+        r.phase = RepairPhase::Idle;
         r.progress = None;
         match res {
             Ok(Ok(ActionResult::Applied {
@@ -366,7 +366,7 @@ pub(crate) fn toggle_original_files<S: 'static>(
     hooks: Hooks<S>,
 ) {
     let write = hooks.write;
-    if write(s).busy || write(s).scanning {
+    if write(s).phase.is_scanning_or_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
@@ -378,7 +378,7 @@ pub(crate) fn toggle_original_files<S: 'static>(
     } else if !target_ids.contains(&mod_id) {
         target_ids.push(mod_id.clone());
     }
-    write(s).busy = true;
+    write(s).phase = RepairPhase::Busy;
     let on_changed = hooks.on_repair_changed;
 
     spawn_worker(
@@ -400,7 +400,7 @@ pub(crate) fn toggle_original_files<S: 'static>(
         move |res| {
             handle.update(move |app, _| {
                 let r = write(app);
-                r.busy = false;
+                r.phase = RepairPhase::Idle;
                 match res {
                     Ok(Ok(Some(rep))) => {
                         let summary =
@@ -439,13 +439,13 @@ pub(crate) fn disable_mod<S: 'static>(s: &mut S, mod_id: ModId, hooks: Hooks<S>)
 
 pub(crate) fn run_bulk_disable<S: 'static>(s: &mut S, mod_ids: Vec<ModId>, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).busy || write(s).scanning || mod_ids.is_empty() {
+    if write(s).phase.is_scanning_or_busy() || mod_ids.is_empty() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    write(s).busy = true;
+    write(s).phase = RepairPhase::Busy;
     let on_changed = hooks.on_repair_changed;
 
     spawn_worker(
@@ -489,7 +489,7 @@ pub(crate) fn run_bulk_disable<S: 'static>(s: &mut S, mod_ids: Vec<ModId>, hooks
         move |res| {
             handle.update(move |app, _| {
                 let r = write(app);
-                r.busy = false;
+                r.phase = RepairPhase::Idle;
                 match res {
                     Ok(Ok(count)) => {
                         r.clear_selection();
@@ -519,7 +519,7 @@ pub(crate) fn run_bulk_disable<S: 'static>(s: &mut S, mod_ids: Vec<ModId>, hooks
 
 pub(crate) fn run_bulk_original_files<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).busy || write(s).scanning {
+    if write(s).phase.is_scanning_or_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
@@ -534,7 +534,7 @@ pub(crate) fn run_bulk_original_files<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     });
     let mut target_ids = write(s).safe_apply_targets(None);
     target_ids.retain(|id| !opt_out_ids.iter().any(|o| o == id));
-    write(s).busy = true;
+    write(s).phase = RepairPhase::Busy;
     let on_changed = hooks.on_repair_changed;
 
     spawn_worker(
@@ -558,7 +558,7 @@ pub(crate) fn run_bulk_original_files<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let r = write(app);
-                r.busy = false;
+                r.phase = RepairPhase::Idle;
                 match res {
                     Ok(Ok(Some(rep))) => {
                         r.clear_selection();
@@ -599,11 +599,11 @@ pub(crate) fn load_combined_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let st = write(s);
-    if st.analyzing_review || st.busy || st.scanning {
+    if st.phase.is_active() {
         return;
     }
     let selected = st.safe_apply_targets(None);
-    st.analyzing_review = true;
+    st.phase = RepairPhase::AnalyzingReview;
     st.progress = Some(ProgressState {
         label: i18n::repair_analyzing_conflicts().into(),
         fraction: None,
@@ -631,7 +631,7 @@ pub(crate) fn load_combined_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let r = write(app);
-                r.analyzing_review = false;
+                r.phase = RepairPhase::Idle;
                 r.progress = None;
                 match res {
                     Ok(Ok(rev)) => {
@@ -728,13 +728,13 @@ pub(crate) fn delete_quarantined<S: 'static>(s: &mut S, name: String, hooks: Hoo
 
 fn restore_backup<S: 'static>(s: &mut S, name: String, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).busy || write(s).scanning {
+    if write(s).phase.is_scanning_or_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    write(s).busy = true;
+    write(s).phase = RepairPhase::Busy;
     let on_changed = hooks.on_repair_changed;
 
     spawn_worker(
@@ -794,13 +794,13 @@ enum FolderOp {
 
 fn run_folder_task<S: 'static>(s: &mut S, hooks: Hooks<S>, op: FolderOp) {
     let write = hooks.write;
-    if write(s).busy || write(s).scanning {
+    if write(s).phase.is_scanning_or_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    write(s).busy = true;
+    write(s).phase = RepairPhase::Busy;
     let on_changed = hooks.on_repair_changed;
 
     spawn_worker(
@@ -849,7 +849,7 @@ fn run_folder_task<S: 'static>(s: &mut S, hooks: Hooks<S>, op: FolderOp) {
         move |res| {
             handle.update(move |app, _| {
                 let r = write(app);
-                r.busy = false;
+                r.phase = RepairPhase::Idle;
                 match res {
                     Ok(Ok(msg)) => {
                         r.result_banner = Some((Tone::Ok, msg.clone(), Vec::new()));

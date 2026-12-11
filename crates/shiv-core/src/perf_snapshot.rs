@@ -159,18 +159,14 @@ fn ensure_addons_mount_if_live(
     live_text: &str,
     next_text: String,
 ) -> Result<String, PerfError> {
-    let live_mounted =
-        crate::health::mounts_addons(live_text).map_err(|err| PerfError::Unparsable {
-            path: path.to_path_buf(),
-            reason: err.to_string(),
-        })?;
+    let live_mounted = crate::health::mounts_addons(live_text)
+        .map_err(|err| PerfError::unparsable(path, err.to_string()))?;
     if !live_mounted {
         return Ok(next_text);
     }
-    match crate::mount::with_addons_mount(&next_text).map_err(|err| PerfError::Unparsable {
-        path: path.to_path_buf(),
-        reason: err.to_string(),
-    })? {
+    match crate::mount::with_addons_mount(&next_text)
+        .map_err(|err| PerfError::unparsable(path, err.to_string()))?
+    {
         Some(mounted) => Ok(mounted),
         None => Ok(next_text),
     }

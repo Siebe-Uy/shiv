@@ -32,8 +32,11 @@ static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
 /// through [`GlobalAlloc::alloc`], so they are counted too.
 pub struct CountingAlloc;
 
+// SAFETY: delegates allocation and deallocation directly to `System` while
+// tracking handed-out bytes atomically without holding locks or allocating.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: caller upholds `GlobalAlloc::alloc` non-zero layout precondition.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
@@ -42,6 +45,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: caller passes a pointer and matching layout previously returned by `alloc`.
         unsafe { System.dealloc(ptr, layout) }
     }
 }

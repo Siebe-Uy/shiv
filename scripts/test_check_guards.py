@@ -82,6 +82,25 @@ class CheckGuardsTests(unittest.TestCase):
     def test_rune_rev_pin_and_file_sizes_pass_on_workspace(self) -> None:
         self.assertEqual(cg.check_rune_rev_pin(cg.ROOT), [])
         self.assertEqual(cg.check_file_sizes(cg.ROOT), [])
+        self.assertEqual(cg.check_ui_and_rust_hygiene(cg.ROOT), [])
+        self.assertEqual(cg.check_folder_shapes(cg.ROOT), [])
+
+    def test_catches_adhoc_dialog_size_backdrop_blur_and_lock_in_header(self) -> None:
+        bad_dlg = 'fn dlg() { el().role("dialog").w(520.0); }\n'
+        self.assertEqual(len(cg.dialog_size_in_text("crates/shiv-rune/src/x.rs", bad_dlg)), 1)
+        ok_dlg = 'fn dlg() { modal_backdrop("d", DialogSize::Normal, p, card, None); }\n'
+        self.assertEqual(cg.dialog_size_in_text("crates/shiv-rune/src/x.rs", ok_dlg), [])
+
+        bad_blur = "fn card() { el().backdrop_blur(12.0); }\n"
+        self.assertEqual(len(cg.backdrop_blur_in_text("crates/shiv-rune/src/shell.rs", bad_blur)), 1)
+        self.assertEqual(cg.backdrop_blur_in_text("crates/shiv-rune/src/ui_kit.rs", bad_blur), [])
+
+        bad_lock = "fn f() { if let Ok(g) = m.lock() { use_g(g); } }\n"
+        self.assertEqual(len(cg.lock_in_header_in_text("crates/shiv-core/src/x.rs", bad_lock)), 1)
+        bad_write = "fn f(s: &mut String) { let _ = write!(s, \"x\"); }\n"
+        self.assertEqual(len(cg.lock_in_header_in_text("crates/shiv-core/src/x.rs", bad_write)), 1)
+        ok_read = "fn f() { match reader.read(&mut buf) { Ok(n) => n, Err(e) => 0 }; }\n"
+        self.assertEqual(cg.lock_in_header_in_text("crates/shiv-core/src/x.rs", ok_read), [])
 
 
 if __name__ == "__main__":

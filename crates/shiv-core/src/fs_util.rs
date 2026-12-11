@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -52,6 +52,87 @@ pub(crate) fn resolve_file(path: &Path) -> io::Result<PathBuf> {
         Ok(_) => Ok(path.to_path_buf()),
         Err(error) => Err(error),
     }
+}
+
+/// Open `path` for reading only if it resolves directly to a regular file
+/// without following a final symlink or blocking on special files.
+///
+/// # Errors
+///
+/// Returns an [`io::Error`] when `path` does not exist, is a symlink/FIFO/directory,
+/// or cannot be opened.
+pub fn open_regular_untrusted(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?
+    };
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?
+    };
+    #[cfg(not(any(unix, windows)))]
+    let file = {
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "symlink refused",
+            ));
+        }
+        File::open(path)?
+    };
+
+    let meta = file.metadata()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+/// Read at most `max_bytes` from `path` after verifying via [`open_regular_untrusted`]
+/// that it is a regular non-symlink file.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::InvalidData`] if the file exceeds `max_bytes`, or
+/// any I/O error from opening or reading.
+pub fn read_regular_bytes_limited(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    let file = open_regular_untrusted(path)?;
+    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file exceeds byte limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Read at most `max_bytes` of UTF-8 text from `path` via [`read_regular_bytes_limited`].
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::InvalidData`] if the file exceeds `max_bytes` or is
+/// not valid UTF-8, or any I/O error from opening or reading.
+pub fn read_regular_string_limited(path: &Path, max_bytes: usize) -> io::Result<String> {
+    let bytes = read_regular_bytes_limited(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// Verify that a sibling temporary file can be created and removed in `path`'s
@@ -220,7 +301,7 @@ pub(crate) fn create_dir_junction(target: &Path, link: &Path) -> io::Result<()> 
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
-    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+    const INVALID_HANDLE_VALUE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
 
     unsafe extern "system" {
         fn CreateFileW(
@@ -377,5 +458,28 @@ mod tests {
         remove_dir_link(&link).unwrap();
         assert!(!link.exists());
         assert!(target.join("pak01_dir.vpk").is_file());
+    }
+
+    #[test]
+    fn read_regular_string_limited_enforces_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("ok.txt");
+        fs::write(&p, b"hello").unwrap();
+        assert_eq!(read_regular_string_limited(&p, 5).unwrap(), "hello");
+        assert!(read_regular_bytes_limited(&p, 4).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_regular_untrusted_rejects_symlink_and_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        let link = dir.path().join("link.txt");
+        fs::write(&target, b"secret").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(open_regular_untrusted(&target).is_ok());
+        assert!(open_regular_untrusted(&link).is_err());
+        assert!(open_regular_untrusted(dir.path()).is_err());
     }
 }
