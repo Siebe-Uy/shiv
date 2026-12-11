@@ -26,7 +26,7 @@ use crate::state_sources::{SourceMeta, fetch_sources_blocking};
 use crate::{
     BootPhase, DEFAULT_API_URL, PendingBuilderModal, Screen, State, browse, browse_hooks, i18n,
     installed, installed_hooks, launch, launch_hooks, perf_hooks, performance, profiles,
-    profiles_hooks, repair, repair_hooks, theme, ui_kit, updater,
+    profiles_hooks, repair, repair_hooks, ui_kit, updater,
 };
 
 struct CatalogLoadData {
@@ -360,10 +360,12 @@ impl State {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn refresh_omarchy_theme(&mut self) {
+        use crate::theme::{FontChoice, ThemeId};
+
         if self.boot.is_sample()
             || self.omarchy_refreshing
-            || (self.prefs.theme != theme::ThemeId::System
-                && self.prefs.font != theme::FontChoice::System
+            || (self.prefs.theme != ThemeId::System
+                && self.prefs.font != FontChoice::System
                 && self.screen != Screen::Settings)
         {
             return;
@@ -382,7 +384,7 @@ impl State {
                         && s.omarchy_theme != next
                     {
                         s.omarchy_theme = next;
-                        if s.prefs.font == theme::FontChoice::System {
+                        if s.prefs.font == FontChoice::System {
                             s.apply_fonts(tx);
                         }
                     }
