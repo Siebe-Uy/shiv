@@ -48,6 +48,7 @@ pub(crate) fn scene_table() -> &'static [SceneEntry] {
         ("browse-registries", load_browse_registries),
         ("sidebar-collapsed", load_sidebar_collapsed),
         ("topbar", load_topbar),
+        ("topbar-compact", load_topbar_compact),
         ("update-toast", load_update_toast_scene),
     ]
 }
@@ -275,6 +276,11 @@ pub(crate) fn load_sidebar_collapsed(s: &mut State) {
 pub(crate) fn load_topbar(s: &mut State) {
     load_browse_dark(s);
     s.app_settings.nav_layout = NavLayout::TopBar;
+}
+
+pub(crate) fn load_topbar_compact(s: &mut State) {
+    load_topbar(s);
+    s.prefs.sidebar_collapsed = true;
 }
 
 pub(crate) fn load_update_toast_scene(s: &mut State) {

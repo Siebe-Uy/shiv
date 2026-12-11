@@ -144,6 +144,14 @@ pub(crate) fn sidebar_expand() -> &'static str {
     tr(k!("sidebar.expand"))
 }
 
+pub(crate) fn topbar_collapse() -> &'static str {
+    tr(k!("topbar.collapse"))
+}
+
+pub(crate) fn topbar_expand() -> &'static str {
+    tr(k!("topbar.expand"))
+}
+
 pub(crate) fn sidebar_trackers() -> &'static str {
     tr(k!("sidebar.trackers"))
 }

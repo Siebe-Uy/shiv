@@ -325,6 +325,8 @@ pub(crate) fn modal_backdrop<S: 'static>(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
+        .px(20.0)
+        .py(20.0)
         .center()
         .fill(Color::BLACK.alpha(if p.is_dark { 0.62 } else { 0.36 }));
 
@@ -335,7 +337,8 @@ pub(crate) fn modal_backdrop<S: 'static>(
     let shadow_alpha = if p.is_dark { 0.55 } else { 0.16 };
     let card = el()
         .key(format!("{key}-card"))
-        .w(size.width())
+        .w_full()
+        .max_w(size.width())
         .padding(20.0)
         .radius(12.0)
         .continuous_corners()

@@ -372,7 +372,7 @@ pub(super) fn general_page<S: 'static>(
         "settings-compact-rail",
         prefs.sidebar_collapsed,
         i18n::compact_rail_label(),
-        app.nav_layout != NavLayout::Sidebar,
+        false,
         kit,
         move |s: &mut S| on_compact(s),
     );

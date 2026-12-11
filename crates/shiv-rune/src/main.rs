@@ -95,6 +95,8 @@ use crate::theme::{CachedTheme, DEFAULT_MONO_FAMILY, DEFAULT_SANS_FAMILY};
 use crate::updater::UpdaterState;
 
 const DEFAULT_API_URL: &str = "https://api.deadlockmods.app/api";
+const MIN_WINDOW_W: f32 = 820.0;
+const MIN_WINDOW_H: f32 = 620.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Screen {
@@ -1291,6 +1293,7 @@ fn main() {
     let spec = AppSpec {
         scenes: scenes::scene_table(),
         families: (DEFAULT_SANS_FAMILY, DEFAULT_MONO_FAMILY),
+        min_size: Some((MIN_WINDOW_W, MIN_WINDOW_H)),
         setup: Some(setup_state),
         poll: Some(poll_state),
         ..AppSpec::new(

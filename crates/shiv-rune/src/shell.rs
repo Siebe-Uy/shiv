@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rune::tok::{TextStyle, radius, type_};
-use rune::{Color, Cursor, Cx, El, Spring, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, Cx, El, ScrollSpec, Spring, col, el, icon, row, spacer, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, shell};
 use shiv_app::runtime::{open_system_link, spawn_open_link};
 use shiv_core::settings::{AppSettings, NavLayout};
@@ -183,7 +183,13 @@ const fn sources_hooks() -> settings::SourcesHooks<State> {
     }
 }
 
-fn active_overlay(s: &State, win_size: (f32, f32), p: &Palette, kit: &Kit) -> Option<El> {
+fn active_overlay(
+    s: &State,
+    win_size: (f32, f32),
+    sidebar_collapsed: bool,
+    p: &Palette,
+    kit: &Kit,
+) -> Option<El> {
     if let Some(modal) = &s.pending_builder_upload {
         return Some(complock::builder_confirm_dialog(
             modal,
@@ -208,7 +214,7 @@ fn active_overlay(s: &State, win_size: (f32, f32), p: &Palette, kit: &Kit) -> Op
         return Some(modal);
     }
     if s.profiles.show_quick_switcher()
-        && (s.app_settings.nav_layout == NavLayout::TopBar || s.prefs.sidebar_collapsed)
+        && (s.app_settings.nav_layout == NavLayout::TopBar || sidebar_collapsed)
     {
         let anchor_key = if s.app_settings.nav_layout == NavLayout::TopBar {
             "topbar-profile-switcher"
@@ -259,6 +265,68 @@ fn active_overlay(s: &State, win_size: (f32, f32), p: &Palette, kit: &Kit) -> Op
     browse::download_picker_modal(&s.browse, p, kit, browse_hooks())
 }
 
+fn nav_presentation(
+    s: &State,
+    win_w: f32,
+    items: &[NavSpec],
+    trackers_len: usize,
+) -> NavPresentation {
+    let auto_collapsed = match s.app_settings.nav_layout {
+        NavLayout::Sidebar => !s.prefs.sidebar_collapsed && win_w < SIDEBAR_AUTO_COLLAPSE_W,
+        NavLayout::TopBar => {
+            let show_profile_switcher = shiv_core::profiles::supported()
+                && !s.app_settings.hidden.profiles
+                && s.profiles.show_quick_switcher();
+            let needed = topbar_full_width_needed(
+                items,
+                show_profile_switcher.then(|| s.profiles.active_name().unwrap_or("-")),
+                trackers_len,
+                s.launch.problem_count() > 0,
+                s.launch.waiting,
+            );
+            !s.prefs.sidebar_collapsed && win_w < needed
+        }
+    };
+    NavPresentation {
+        icon_only: s.prefs.sidebar_collapsed || auto_collapsed,
+        auto_collapsed,
+    }
+}
+
+fn app_shell(
+    s: &State,
+    p: &Palette,
+    kit: &Kit,
+    items: Vec<NavSpec>,
+    trackers: Vec<(TrackerSite, String)>,
+    nav_pres: NavPresentation,
+    content: El,
+) -> El {
+    let stage = el()
+        .key("main-stage")
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .child(content);
+    if s.app_settings.nav_layout == NavLayout::TopBar {
+        col()
+            .key("app-shell")
+            .w_full()
+            .h_full()
+            .fill(p.bg)
+            .child(top_bar(s, p, kit, items, trackers, nav_pres))
+            .child(stage.w_full())
+    } else {
+        row()
+            .key("app-shell")
+            .w_full()
+            .h_full()
+            .fill(p.bg)
+            .child(sidebar(s, p, kit, items, trackers, nav_pres))
+            .child(stage.h_full())
+    }
+}
+
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let sys_theme = SystemThemeCtx {
         system_dark: cx.system_dark(),
@@ -273,9 +341,16 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (p, kit) = resolve_cached(&s.theme_cache, effective_theme, s.prefs.mode, &sys_theme);
 
     let (win_w, win_h) = cx.window_size();
+    let items = visible_nav_items(
+        &s.app_settings,
+        s.repair.fixable_count(),
+        s.activity.active_count(),
+    );
+    let trackers = resolved_tracker_links(s);
+    let nav_pres = nav_presentation(s, win_w, &items, trackers.len());
     let sidebar_w = if s.app_settings.nav_layout == NavLayout::TopBar {
         0.0
-    } else if s.prefs.sidebar_collapsed {
+    } else if nav_pres.icon_only {
         SIDEBAR_COLLAPSED_W
     } else {
         SIDEBAR_EXPANDED_W
@@ -292,37 +367,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         (win_w, win_h),
         &mut overlay_layer,
     );
-    let shell_el = if s.app_settings.nav_layout == NavLayout::TopBar {
-        col()
-            .key("app-shell")
-            .w_full()
-            .h_full()
-            .fill(p.bg)
-            .child(top_bar(s, &p))
-            .child(
-                el().key("main-stage")
-                    .grow(1.0)
-                    .w_full()
-                    .shrink()
-                    .min_h(0.0)
-                    .child(content),
-            )
-    } else {
-        row()
-            .key("app-shell")
-            .w_full()
-            .h_full()
-            .fill(p.bg)
-            .child(sidebar(s, &p, &kit))
-            .child(
-                el().key("main-stage")
-                    .grow(1.0)
-                    .h_full()
-                    .shrink()
-                    .min_h(0.0)
-                    .child(content),
-            )
-    };
+    let shell_el = app_shell(s, &p, &kit, items, trackers, nav_pres, content);
 
     let mut root = el()
         .key("window-root")
@@ -357,7 +402,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(layer_el);
     }
 
-    if let Some(overlay) = active_overlay(s, (win_w, win_h), &p, &kit) {
+    if let Some(overlay) = active_overlay(s, (win_w, win_h), nav_pres.icon_only, &p, &kit) {
         root = root.child(overlay);
     }
     root
@@ -365,8 +410,50 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 const SIDEBAR_EXPANDED_W: f32 = 224.0;
 const SIDEBAR_COLLAPSED_W: f32 = 64.0;
+const SIDEBAR_AUTO_COLLAPSE_W: f32 = 960.0;
 const NAV_ROW_H: f32 = 34.0;
 const NAV_PITCH: f32 = 37.0;
+
+#[derive(Clone, Copy)]
+struct NavPresentation {
+    icon_only: bool,
+    auto_collapsed: bool,
+}
+
+fn est_label_width(label: &str) -> f32 {
+    label.chars().fold(0.0_f32, |w, ch| {
+        w + if ch.is_ascii() {
+            7.4
+        } else if ch >= '\u{2E80}' {
+            13.0
+        } else {
+            8.0
+        }
+    })
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "tracker count fit exact precision in f32"
+)]
+fn topbar_full_width_needed(
+    items: &[NavSpec],
+    profile_name: Option<&str>,
+    tracker_count: usize,
+    has_launch_problems: bool,
+    launch_waiting: bool,
+) -> f32 {
+    let tabs_w: f32 = items.iter().fold(0.0, |acc, spec| {
+        let badge_w = if spec.badge > 0 { 24.0 } else { 0.0 };
+        acc + 37.0 + est_label_width(spec.label) + badge_w + 3.0
+    });
+    let profile_w = profile_name.map_or(0.0, |name| 59.0 + est_label_width(name).min(140.0));
+    let trackers_w = (tracker_count as f32) * 37.0;
+    let launch_w = 132.0
+        + if has_launch_problems { 116.0 } else { 0.0 }
+        + if launch_waiting { 68.0 } else { 0.0 };
+    24.0 + 174.0 + tabs_w + profile_w + trackers_w + launch_w + 20.0
+}
 
 #[derive(Clone, Copy)]
 struct NavSpec {
@@ -462,7 +549,8 @@ fn visible_nav_items(
     items
 }
 
-fn sidebar_brand(p: &Palette, kit: &Kit, collapsed: bool) -> El {
+fn sidebar_brand(p: &Palette, kit: &Kit, nav_pres: NavPresentation) -> El {
+    let collapsed = nav_pres.icon_only;
     let toggle_label = if collapsed {
         i18n::sidebar_expand()
     } else {
@@ -472,6 +560,7 @@ fn sidebar_brand(p: &Palette, kit: &Kit, collapsed: bool) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
         .expanded(!collapsed)
+        .disabled(nav_pres.auto_collapsed)
         .label(toggle_label)
         .help(toggle_label)
         .on_press(|st: &mut State| st.toggle_sidebar_collapsed())
@@ -508,21 +597,23 @@ fn sidebar_brand(p: &Palette, kit: &Kit, collapsed: bool) -> El {
     clippy::cast_precision_loss,
     reason = "sidebar nav item count and index (< 20) fit exactly in f32"
 )]
-fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
-    let collapsed = s.prefs.sidebar_collapsed;
+fn sidebar(
+    s: &State,
+    p: &Palette,
+    kit: &Kit,
+    items: Vec<NavSpec>,
+    trackers: Vec<(TrackerSite, String)>,
+    nav_pres: NavPresentation,
+) -> El {
+    let collapsed = nav_pres.icon_only;
     let bar_w = if collapsed {
         SIDEBAR_COLLAPSED_W
     } else {
         SIDEBAR_EXPANDED_W
     };
     let inner_w = bar_w - if collapsed { 20.0 } else { 28.0 };
-    let brand = sidebar_brand(p, kit, collapsed);
+    let brand = sidebar_brand(p, kit, nav_pres);
 
-    let items = visible_nav_items(
-        &s.app_settings,
-        s.repair.fixable_count(),
-        s.activity.active_count(),
-    );
     let active_idx = items.iter().position(|item| item.target == s.screen);
     let nav_h = (items.len() as f32) * NAV_PITCH - (NAV_PITCH - NAV_ROW_H);
 
@@ -584,9 +675,17 @@ fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
         }
     }
 
-    bar.child(nav)
-        .child(spacer())
-        .child(sidebar_footer(s, p, collapsed))
+    bar.child(
+        el().key("sidebar-nav-scroll")
+            .grow(1.0)
+            .w_full()
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(nav),
+    )
+    .child(sidebar_footer(s, p, collapsed, trackers))
 }
 
 fn tracker_icon_button(site: TrackerSite, url: String, icon_px: f32, p: &Palette) -> El {
@@ -660,8 +759,12 @@ fn update_notice_pill(updater: &UpdaterState, p: &Palette) -> Option<El> {
     )
 }
 
-fn sidebar_footer(s: &State, p: &Palette, collapsed: bool) -> El {
-    let trackers = resolved_tracker_links(s);
+fn sidebar_footer(
+    s: &State,
+    p: &Palette,
+    collapsed: bool,
+    trackers: Vec<(TrackerSite, String)>,
+) -> El {
     if collapsed {
         return sidebar_footer_collapsed(s, p, trackers);
     }
@@ -761,7 +864,8 @@ fn nav_item(spec: NavSpec, active: bool, collapsed: bool, width: f32, p: &Palett
     };
 
     let target = spec.target;
-    el().key(spec.key)
+    let mut item_el = el()
+        .key(spec.key)
         .label(spec.label)
         .size(width, NAV_ROW_H)
         .px(if collapsed { 0.0 } else { 8.0 })
@@ -775,52 +879,108 @@ fn nav_item(spec: NavSpec, active: bool, collapsed: bool, width: f32, p: &Palett
         })
         .press_scale(0.985)
         .child(inner)
-        .on_press(move |s: &mut State| s.set_screen(target))
+        .on_press(move |s: &mut State| s.set_screen(target));
+    if collapsed {
+        item_el = item_el.help(spec.label);
+    }
+    item_el
 }
 
-fn top_bar(s: &State, p: &Palette) -> El {
-    let items = visible_nav_items(
-        &s.app_settings,
-        s.repair.fixable_count(),
-        s.activity.active_count(),
+fn top_bar_tab(spec: NavSpec, active: bool, icon_only: bool, p: &Palette) -> El {
+    let mut base = el()
+        .key(spec.key)
+        .h(32.0)
+        .cursor(Cursor::Pointer)
+        .radius(radius::SM)
+        .fill(if active {
+            p.surface_raised
+        } else {
+            Color::TRANSPARENT
+        })
+        .border_sides(
+            [0.0, 0.0, if active { 2.0 } else { 0.0 }, 0.0],
+            if active { p.accent } else { Color::TRANSPARENT },
+        )
+        .hover_fill(if active { p.surface_raised } else { p.pill })
+        .label(spec.label)
+        .on_press(move |st: &mut State| st.set_screen(spec.target));
+    if icon_only {
+        base = base
+            .w(32.0)
+            .center()
+            .help(spec.label)
+            .child(icon(spec.glyph, 15.0).color(if active { p.accent } else { p.text_muted }));
+        if spec.badge > 0 {
+            base = base.child(
+                el().absolute(23.0, 4.0)
+                    .size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(p.accent),
+            );
+        }
+        return base;
+    }
+    let mut tab_row = row()
+        .h_full()
+        .gap(5.0)
+        .center_y()
+        .child(icon(spec.glyph, 14.0).color(if active { p.accent } else { p.text_muted }))
+        .child(text(spec.label).font(type_::LABEL).color(if active {
+            p.text
+        } else {
+            p.text_muted
+        }));
+    if spec.badge > 0 {
+        tab_row = tab_row.child(
+            el().px(5.0).py(1.0).radius(4.0).fill(p.accent_soft).child(
+                text(spec.badge.to_string())
+                    .font(BADGE_FONT)
+                    .color(p.accent),
+            ),
+        );
+    }
+    base.px(9.0).child(tab_row)
+}
+
+fn top_bar(
+    s: &State,
+    p: &Palette,
+    kit: &Kit,
+    items: Vec<NavSpec>,
+    trackers: Vec<(TrackerSite, String)>,
+    nav_pres: NavPresentation,
+) -> El {
+    let icon_only = nav_pres.icon_only;
+    let toggle_label = if icon_only {
+        i18n::topbar_expand()
+    } else {
+        i18n::topbar_collapse()
+    };
+    let toggle_btn = IconButton::new(&icons::TOPBAR_LAYOUT)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .expanded(!icon_only)
+        .disabled(nav_pres.auto_collapsed)
+        .label(toggle_label)
+        .help(toggle_label)
+        .on_press(|st: &mut State| st.toggle_sidebar_collapsed())
+        .build(kit)
+        .key("topbar-toggle");
+
+    let mut brand = row().gap(8.0).center_y().child(
+        el().key("brand-logo")
+            .size(28.0, 28.0)
+            .child(icons::shiv_logo(p, 28.0)),
     );
+    if !icon_only {
+        brand = brand.child(text("SHIV").font(BRAND_TITLE).color(p.text));
+    }
+    brand = brand.child(toggle_btn);
+
     let mut tabs = row().key("top-nav-tabs").gap(3.0).center_y();
     for spec in items {
         let active = spec.target == s.screen;
-        tabs = tabs.child(
-            el().key(spec.key)
-                .h(32.0)
-                .px(9.0)
-                .cursor(Cursor::Pointer)
-                .radius(radius::SM)
-                .fill(if active {
-                    p.surface_raised
-                } else {
-                    Color::TRANSPARENT
-                })
-                .border_sides(
-                    [0.0, 0.0, if active { 2.0 } else { 0.0 }, 0.0],
-                    if active { p.accent } else { Color::TRANSPARENT },
-                )
-                .hover_fill(if active { p.surface_raised } else { p.pill })
-                .child(
-                    row()
-                        .h_full()
-                        .gap(5.0)
-                        .center_y()
-                        .child(icon(spec.glyph, 14.0).color(if active {
-                            p.accent
-                        } else {
-                            p.text_muted
-                        }))
-                        .child(text(spec.label).font(type_::LABEL).color(if active {
-                            p.text
-                        } else {
-                            p.text_muted
-                        })),
-                )
-                .on_press(move |st: &mut State| st.set_screen(spec.target)),
-        );
+        tabs = tabs.child(top_bar_tab(spec, active, icon_only, p));
     }
 
     row()
@@ -832,33 +992,38 @@ fn top_bar(s: &State, p: &Palette) -> El {
         .center_y()
         .fill(p.sidebar)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    el().key("brand-logo")
-                        .size(28.0, 28.0)
-                        .child(icons::shiv_logo(p, 28.0)),
-                )
-                .child(text("SHIV").font(BRAND_TITLE).color(p.text)),
-        )
+        .child(brand)
         .child(el().w(1.0).h(20.0).fill(p.border))
         .child(tabs)
         .child(spacer())
-        .child(top_bar_controls(s, p))
+        .child(top_bar_controls(s, p, icon_only, trackers))
 }
 
-fn top_bar_controls(s: &State, p: &Palette) -> El {
+fn top_bar_controls(
+    s: &State,
+    p: &Palette,
+    compact: bool,
+    trackers: Vec<(TrackerSite, String)>,
+) -> El {
     let mut strip = row().gap(5.0).center_y();
     if shiv_core::profiles::supported()
         && !s.app_settings.hidden.profiles
         && s.profiles.show_quick_switcher()
     {
-        strip = strip.child(profiles::topbar_switcher(&s.profiles, p, profiles_hooks()));
+        strip = strip.child(profiles::topbar_switcher(
+            &s.profiles,
+            compact,
+            p,
+            profiles_hooks(),
+        ));
     }
-    for (site, url) in resolved_tracker_links(s) {
+    for (site, url) in trackers {
         strip = strip.child(tracker_icon_button(site, url, 18.0, p));
     }
-    strip.child(launch::topbar_controls(&s.launch, p, launch_hooks()))
+    strip.child(launch::topbar_controls(
+        &s.launch,
+        compact,
+        p,
+        launch_hooks(),
+    ))
 }

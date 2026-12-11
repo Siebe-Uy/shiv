@@ -950,29 +950,47 @@ pub(crate) fn quick_switcher<S: 'static>(
 /// Compact profile quick-switcher pill shown in `TopBar` layout.
 pub(crate) fn topbar_switcher<S: 'static>(
     state: &ProfilesState,
+    compact: bool,
     p: &Palette,
     hooks: Hooks<S>,
 ) -> El {
     let write = hooks.write;
     let active_name = state.active_name().unwrap_or("-");
+    let fill = if state.picker_open {
+        p.surface_raised
+    } else {
+        p.pill
+    };
+    let border = if state.picker_open {
+        p.accent
+    } else {
+        p.border
+    };
+    if compact {
+        return el()
+            .key("topbar-profile-switcher")
+            .size(32.0, 32.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .radius(radius::SM)
+            .fill(fill)
+            .border(1.0, border)
+            .hover_fill(p.pill_hover)
+            .label(active_name.to_owned())
+            .help(active_name.to_owned())
+            .child(icon(&icons::PROFILES, 15.0).color(p.accent))
+            .on_press(move |s: &mut S| {
+                let cur = write(s).picker_open;
+                write(s).picker_open = !cur;
+            });
+    }
     el().key("topbar-profile-switcher")
         .h(32.0)
         .px(10.0)
         .cursor(Cursor::Pointer)
         .radius(radius::SM)
-        .fill(if state.picker_open {
-            p.surface_raised
-        } else {
-            p.pill
-        })
-        .border(
-            1.0,
-            if state.picker_open {
-                p.accent
-            } else {
-                p.border
-            },
-        )
+        .fill(fill)
+        .border(1.0, border)
         .hover_fill(p.pill_hover)
         .child(
             row()
