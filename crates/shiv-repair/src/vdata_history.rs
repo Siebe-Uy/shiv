@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::{Mutex, PoisonError, Weak};
@@ -160,29 +161,214 @@ pub struct BaselineEvidence {
     pub changed_rows: usize,
 }
 
+/// File name of the packed VData history asset.
+pub const VDATA_HISTORY_ASSET_NAME: &str = "vdata-history.bin.lzma2";
+/// Detach signature file name paired with [`VDATA_HISTORY_ASSET_NAME`].
+pub const VDATA_HISTORY_SIG_NAME: &str = "vdata-history.bin.lzma2.minisig";
+/// Upper bound on the downloaded packed VData history asset size.
+pub const MAX_VDATA_HISTORY_PACKED_BYTES: u64 = 16 * 1024 * 1024;
+/// Upper bound on a `.minisig` file.
+pub const MAX_VDATA_HISTORY_SIG_BYTES: usize = 1024;
+const MAX_VDATA_HISTORY_RAW_BYTES: usize = 32 * 1024 * 1024;
+const MAX_VDATA_HISTORY_DICT_BYTES: u32 = 32 * 1024 * 1024;
+
 #[derive(Clone, Copy)]
 enum FingerprintMode {
     Discovery,
     Exact,
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "vdata-history.bin.lzma2 is a compile-time asset verified by tests"
-)]
-fn decode_embedded_vdata_history() -> VdataHistoryIndex {
-    let packed: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vdata-history.bin.lzma2"));
+/// Decode an 8-byte header + raw LZMA2 `vdata-history.bin.lzma2` payload.
+///
+/// # Errors
+///
+/// Returns a diagnostic message when the header is truncated/out of bounds or
+/// the LZMA2 stream or index body fails validation.
+pub fn decode_packed_lzma2(packed: &[u8]) -> Result<VdataHistoryIndex, String> {
     let (header, stream) = packed
         .split_at_checked(8)
-        .expect("embedded compressed VData history must carry an 8-byte header");
-    let raw_len = u32::from_le_bytes(header[..4].try_into().expect("4-byte len")) as usize;
-    let dict_size = u32::from_le_bytes(header[4..8].try_into().expect("4-byte dict"));
+        .ok_or_else(|| "VData history asset is shorter than its 8-byte header".to_string())?;
+    let raw_len = u32::from_le_bytes(
+        header[..4]
+            .try_into()
+            .map_err(|_| "invalid VData history length header".to_string())?,
+    ) as usize;
+    let dict_size = u32::from_le_bytes(
+        header[4..8]
+            .try_into()
+            .map_err(|_| "invalid VData history dictionary header".to_string())?,
+    );
+    if raw_len == 0 || raw_len > MAX_VDATA_HISTORY_RAW_BYTES {
+        return Err(format!(
+            "VData history unpacked size {raw_len} is outside 1..={MAX_VDATA_HISTORY_RAW_BYTES}"
+        ));
+    }
+    if dict_size == 0 || dict_size > MAX_VDATA_HISTORY_DICT_BYTES {
+        return Err(format!(
+            "VData history dictionary size {dict_size} is outside 1..={MAX_VDATA_HISTORY_DICT_BYTES}"
+        ));
+    }
     let decoder = BufReader::with_capacity(
         64 * 1024,
         lzma_rust2::Lzma2Reader::new(stream, dict_size, None),
     );
     VdataHistoryIndex::from_reader(decoder, raw_len)
-        .expect("embedded VData history index must be valid")
+}
+
+/// Default on-disk cache path for [`VDATA_HISTORY_ASSET_NAME`].
+#[must_use]
+pub fn default_vdata_history_cache_path() -> Option<PathBuf> {
+    shiv_core::cache_dir().map(|dir| dir.join(VDATA_HISTORY_ASSET_NAME))
+}
+
+/// Default on-disk cache path for [`VDATA_HISTORY_SIG_NAME`].
+#[must_use]
+pub fn default_vdata_history_sig_path() -> Option<PathBuf> {
+    shiv_core::cache_dir().map(|dir| dir.join(VDATA_HISTORY_SIG_NAME))
+}
+
+fn read_cached_sig(sig_path: &Path) -> Option<String> {
+    let bytes =
+        shiv_core::fs_util::read_regular_bytes_limited(sig_path, MAX_VDATA_HISTORY_SIG_BYTES)
+            .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn write_cache_file(path: &Path, bytes: &[u8], label: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create VData history {label} folder: {e}"))?;
+    }
+    crate::api::write_atomic(path, bytes, None)
+        .map_err(|e| format!("Could not write VData history {label}: {e}"))
+}
+
+fn remove_cached_file(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!(
+            "Could not remove stale VData history file {}: {error}",
+            path.display()
+        );
+    }
+}
+
+/// True when both `cache_path` and `sig_path` are regular files within bounds
+/// and `verify` accepts the cached payload under the cached signature.
+#[must_use]
+pub fn has_valid_signed_vdata_history(
+    cache_path: &Path,
+    sig_path: &Path,
+    verify: impl FnOnce(&[u8], &str) -> Result<(), String>,
+) -> bool {
+    let Some(sig) = read_cached_sig(sig_path) else {
+        return false;
+    };
+    let Ok(bytes) = shiv_core::fs_util::read_regular_bytes_limited(
+        cache_path,
+        MAX_VDATA_HISTORY_PACKED_BYTES as usize,
+    ) else {
+        return false;
+    };
+    verify(&bytes, &sig).is_ok()
+}
+
+/// Remove `cache_path` and `sig_path` if either exists without a valid signature.
+pub fn remove_unverified_vdata_history(
+    cache_path: &Path,
+    sig_path: &Path,
+    verify: impl FnOnce(&[u8], &str) -> Result<(), String>,
+) {
+    if (cache_path.exists() || sig_path.exists())
+        && !has_valid_signed_vdata_history(cache_path, sig_path, verify)
+    {
+        remove_cached_file(cache_path);
+        remove_cached_file(sig_path);
+    }
+}
+
+/// Synchronize `cache_path` and `sig_path` against a remote minisign signature.
+///
+/// Fetches the signature first, skips `fetch_packed` when the cached payload is
+/// already signed with the same signature, verifies `verify` + [`decode_packed_lzma2`]
+/// before touching disk, and preserves any existing cache on error. Returns
+/// `Ok(true)` when a new verified cache was written.
+///
+/// # Errors
+///
+/// Propagates `fetch_sig`, `fetch_packed`, signature verification, LZMA2 decode,
+/// and atomic write failures.
+pub fn sync_signed_vdata_history_at(
+    cache_path: &Path,
+    sig_path: &Path,
+    fetch_sig: impl FnOnce() -> Result<String, String>,
+    fetch_packed: impl FnOnce() -> Result<Vec<u8>, String>,
+    verify: impl Fn(&[u8], &str) -> Result<(), String>,
+) -> Result<bool, String> {
+    let raw_sig = fetch_sig()?;
+    let remote_sig = raw_sig.trim();
+    if remote_sig.is_empty() || remote_sig.len() > MAX_VDATA_HISTORY_SIG_BYTES {
+        return Err("VData history signature is empty or exceeds size limit".to_string());
+    }
+    if read_cached_sig(sig_path).as_deref() == Some(remote_sig)
+        && let Ok(cached) = shiv_core::fs_util::read_regular_bytes_limited(
+            cache_path,
+            MAX_VDATA_HISTORY_PACKED_BYTES as usize,
+        )
+        && verify(&cached, remote_sig).is_ok()
+    {
+        return Ok(false);
+    }
+
+    let packed = fetch_packed()?;
+    if packed.len() as u64 > MAX_VDATA_HISTORY_PACKED_BYTES {
+        return Err(format!(
+            "VData history download is {} bytes, above limit {MAX_VDATA_HISTORY_PACKED_BYTES}",
+            packed.len()
+        ));
+    }
+    verify(&packed, remote_sig)?;
+    let _ = decode_packed_lzma2(&packed)?;
+
+    write_cache_file(cache_path, &packed, "cache")?;
+    write_cache_file(sig_path, remote_sig.as_bytes(), "signature")?;
+    Ok(true)
+}
+
+#[cfg(not(test))]
+fn load_cached_vdata_history(path: &Path) -> Option<VdataHistoryIndex> {
+    let bytes = match shiv_core::fs_util::read_regular_bytes_limited(
+        path,
+        MAX_VDATA_HISTORY_PACKED_BYTES as usize,
+    ) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            log::debug!("No cached VData history at {}", path.display());
+            return None;
+        }
+        Err(error) => {
+            log::warn!(
+                "Could not read cached VData history {}: {error}",
+                path.display()
+            );
+            return None;
+        }
+    };
+    match decode_packed_lzma2(&bytes) {
+        Ok(index) => Some(index),
+        Err(error) => {
+            log::warn!(
+                "Ignoring unreadable cached VData history {}: {error}",
+                path.display()
+            );
+            None
+        }
+    }
 }
 
 impl VdataHistoryIndex {
@@ -205,30 +391,54 @@ impl VdataHistoryIndex {
             || self.fallback_strings.binary_search(pair).is_ok()
     }
 
-    /// The history shipped with Shiv. It is decoded on first use and freed
-    /// once the last holder drops it, so it costs no memory between checks;
-    /// hold one across a batch of checks to decode it once.
+    /// The baseline history index (loaded from the verified on-demand disk cache,
+    /// or empty until downloaded). Decoded on first use and freed once the last
+    /// holder drops it; hold one across a batch of checks to decode it once.
     #[cfg(test)]
     #[must_use]
     pub fn embedded() -> Arc<Self> {
         static INDEX: std::sync::OnceLock<Arc<VdataHistoryIndex>> = std::sync::OnceLock::new();
-        Arc::clone(INDEX.get_or_init(|| Arc::new(decode_embedded_vdata_history())))
+        Arc::clone(INDEX.get_or_init(|| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets")
+                .join(VDATA_HISTORY_ASSET_NAME);
+            let packed = shiv_core::fs_util::read_regular_bytes_limited(
+                &path,
+                MAX_VDATA_HISTORY_PACKED_BYTES as usize,
+            )
+            .expect("test asset vdata-history.bin.lzma2 must be readable");
+            Arc::new(
+                decode_packed_lzma2(&packed)
+                    .expect("test asset vdata-history.bin.lzma2 must decode cleanly"),
+            )
+        }))
     }
 
-    /// The history shipped with Shiv. It is decoded on first use and freed
-    /// once the last holder drops it, so it costs no memory between checks;
-    /// hold one across a batch of checks to decode it once.
+    /// The baseline history index (loaded from the verified on-demand disk cache,
+    /// or empty until downloaded). Decoded on first use and freed once the last
+    /// holder drops it; hold one across a batch of checks to decode it once.
     #[cfg(not(test))]
     #[must_use]
     pub fn embedded() -> Arc<Self> {
         static INDEX: Mutex<Weak<VdataHistoryIndex>> = Mutex::new(Weak::new());
-        let mut cached = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(index) = cached.upgrade() {
-            return index;
+        {
+            let guard = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(index) = guard.upgrade() {
+                return index;
+            }
         }
-        let index = Arc::new(decode_embedded_vdata_history());
-        *cached = Arc::downgrade(&index);
-        index
+        let Some(index) =
+            default_vdata_history_cache_path().and_then(|p| load_cached_vdata_history(&p))
+        else {
+            return Arc::new(VdataHistoryIndex::default());
+        };
+        let mut guard = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = guard.upgrade() {
+            return existing;
+        }
+        let arc = Arc::new(index);
+        *guard = Arc::downgrade(&arc);
+        arc
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
@@ -1736,5 +1946,157 @@ mod tests {
         assert_eq!(&written[written.len() - tail.len()..], tail.as_slice());
         let restored = VdataHistoryIndex::from_bytes(&written).unwrap();
         assert_eq!(*restored.observed_strings, flatten(&bytes_model));
+    }
+
+    #[test]
+    fn committed_packed_asset_decodes() {
+        let asset_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets")
+            .join(VDATA_HISTORY_ASSET_NAME);
+        let packed = std::fs::read(&asset_path).unwrap();
+        let decoded = decode_packed_lzma2(&packed).unwrap();
+        assert!(decoded.tables.len() >= 2);
+        assert!(Arc::ptr_eq(
+            &VdataHistoryIndex::embedded(),
+            &VdataHistoryIndex::embedded()
+        ));
+    }
+
+    #[test]
+    fn decode_packed_lzma2_rejects_malformed_headers_and_streams() {
+        assert!(decode_packed_lzma2(&[0u8; 7]).is_err());
+
+        let mut zero_len = Vec::new();
+        zero_len.extend_from_slice(&0u32.to_le_bytes());
+        zero_len.extend_from_slice(&8192u32.to_le_bytes());
+        assert!(decode_packed_lzma2(&zero_len).is_err());
+
+        let mut oversized_len = Vec::new();
+        oversized_len.extend_from_slice(&((MAX_VDATA_HISTORY_RAW_BYTES as u32) + 1).to_le_bytes());
+        oversized_len.extend_from_slice(&8192u32.to_le_bytes());
+        assert!(decode_packed_lzma2(&oversized_len).is_err());
+
+        let mut zero_dict = Vec::new();
+        zero_dict.extend_from_slice(&64u32.to_le_bytes());
+        zero_dict.extend_from_slice(&0u32.to_le_bytes());
+        assert!(decode_packed_lzma2(&zero_dict).is_err());
+
+        let mut oversized_dict = Vec::new();
+        oversized_dict.extend_from_slice(&64u32.to_le_bytes());
+        oversized_dict.extend_from_slice(&(MAX_VDATA_HISTORY_DICT_BYTES + 1).to_le_bytes());
+        assert!(decode_packed_lzma2(&oversized_dict).is_err());
+
+        let mut corrupt_stream = Vec::new();
+        corrupt_stream.extend_from_slice(&64u32.to_le_bytes());
+        corrupt_stream.extend_from_slice(&8192u32.to_le_bytes());
+        corrupt_stream.extend_from_slice(b"not-valid-lzma2");
+        assert!(decode_packed_lzma2(&corrupt_stream).is_err());
+    }
+
+    #[test]
+    fn sync_signed_vdata_history_verifies_updates_and_preserves_valid_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("nested").join(VDATA_HISTORY_ASSET_NAME);
+        let sig_path = dir.path().join("nested").join(VDATA_HISTORY_SIG_NAME);
+        let asset_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets")
+            .join(VDATA_HISTORY_ASSET_NAME);
+        let real_packed = std::fs::read(&asset_path).unwrap();
+
+        let sign = |bytes: &[u8], tag: &str| {
+            let hash = crate::hex_lower(&Sha256::digest(bytes));
+            format!("{tag}:{hash}")
+        };
+        let verify = |bytes: &[u8], sig: &str| -> Result<(), String> {
+            let Some((_, hex)) = sig.split_once(':') else {
+                return Err("malformed test signature".into());
+            };
+            if crate::hex_lower(&Sha256::digest(bytes)) == hex {
+                Ok(())
+            } else {
+                Err("signature mismatch".into())
+            }
+        };
+
+        // Missing cache: downloads & writes both `.lzma2` and `.minisig`.
+        let sig_v1 = sign(&real_packed, "v1");
+        let updated = sync_signed_vdata_history_at(
+            &cache_path,
+            &sig_path,
+            || Ok(sig_v1.clone()),
+            || Ok(real_packed.clone()),
+            verify,
+        )
+        .unwrap();
+        assert!(updated);
+        assert!(has_valid_signed_vdata_history(
+            &cache_path,
+            &sig_path,
+            verify
+        ));
+
+        // Same remote sig: skips `fetch_packed`.
+        let updated = sync_signed_vdata_history_at(
+            &cache_path,
+            &sig_path,
+            || Ok(sig_v1.clone()),
+            || Err("fetch_packed must not run when sig matches".into()),
+            verify,
+        )
+        .unwrap();
+        assert!(!updated);
+
+        // New remote sig with valid new payload updates cache.
+        let sig_v2 = sign(&real_packed, "v2");
+        let updated = sync_signed_vdata_history_at(
+            &cache_path,
+            &sig_path,
+            || Ok(sig_v2.clone()),
+            || Ok(real_packed.clone()),
+            verify,
+        )
+        .unwrap();
+        assert!(updated);
+        assert_eq!(std::fs::read_to_string(&sig_path).unwrap(), sig_v2);
+
+        // Invalid signature: returns Err and leaves existing valid cache untouched.
+        let err = sync_signed_vdata_history_at(
+            &cache_path,
+            &sig_path,
+            || Ok("v3:deadbeef".into()),
+            || Ok(real_packed.clone()),
+            verify,
+        )
+        .unwrap_err();
+        assert!(err.contains("mismatch"), "unexpected err: {err}");
+        assert_eq!(std::fs::read_to_string(&sig_path).unwrap(), sig_v2);
+        assert!(has_valid_signed_vdata_history(
+            &cache_path,
+            &sig_path,
+            verify
+        ));
+
+        // Valid signature over corrupt LZMA2 bytes: returns Err and leaves existing cache untouched.
+        let corrupt = b"corrupt-lzma2-payload".to_vec();
+        let corrupt_sig = sign(&corrupt, "v4");
+        assert!(
+            sync_signed_vdata_history_at(
+                &cache_path,
+                &sig_path,
+                || Ok(corrupt_sig),
+                || Ok(corrupt),
+                verify,
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&sig_path).unwrap(), sig_v2);
+        assert_eq!(std::fs::read(&cache_path).unwrap(), real_packed);
+
+        // Valid cache survives `remove_unverified_vdata_history`; tampered cache is removed.
+        remove_unverified_vdata_history(&cache_path, &sig_path, verify);
+        assert!(cache_path.exists() && sig_path.exists());
+        std::fs::write(&cache_path, b"tampered").unwrap();
+        remove_unverified_vdata_history(&cache_path, &sig_path, verify);
+        assert!(!cache_path.exists() && !sig_path.exists());
     }
 }

@@ -71,6 +71,7 @@ fn active_screen_content(
         Screen::Crosshair => crosshair::view(
             &s.crosshair,
             s.launch.is_running(),
+            stage_width,
             p,
             kit,
             crosshair_hooks(),
@@ -284,26 +285,65 @@ fn nav_presentation(
     trackers_len: usize,
 ) -> NavPresentation {
     let (win_w, win_h) = win_size;
-    let auto_collapsed = match s.app_settings.nav_layout {
-        NavLayout::Sidebar => !s.prefs.sidebar_collapsed && win_w < SIDEBAR_AUTO_COLLAPSE_W,
+    match s.app_settings.nav_layout {
+        NavLayout::Sidebar => {
+            let auto_collapsed = !s.prefs.sidebar_collapsed && win_w < SIDEBAR_AUTO_COLLAPSE_W;
+            NavPresentation {
+                icon_only: s.prefs.sidebar_collapsed || auto_collapsed,
+                auto_collapsed,
+                topbar_density: TopBarDensity::Full,
+                win_h,
+            }
+        }
         NavLayout::TopBar => {
+            if s.prefs.sidebar_collapsed {
+                return NavPresentation {
+                    icon_only: true,
+                    auto_collapsed: false,
+                    topbar_density: TopBarDensity::IconOnly,
+                    win_h,
+                };
+            }
             let show_profile_switcher = shiv_core::profiles::supported()
                 && !s.app_settings.hidden.profiles
                 && s.profiles.show_quick_switcher();
-            let needed = topbar_full_width_needed(
+            let profile_name =
+                show_profile_switcher.then(|| s.profiles.active_name().unwrap_or("-"));
+            let has_problems = s.launch.problem_count() > 0;
+            let waiting = s.launch.is_waiting();
+            let full_needed =
+                topbar_full_width_needed(items, profile_name, trackers_len, has_problems, waiting);
+            if win_w >= full_needed {
+                return NavPresentation {
+                    icon_only: false,
+                    auto_collapsed: false,
+                    topbar_density: TopBarDensity::Full,
+                    win_h,
+                };
+            }
+            let compact_chrome_needed = topbar_compact_chrome_width_needed(
                 items,
-                show_profile_switcher.then(|| s.profiles.active_name().unwrap_or("-")),
+                show_profile_switcher,
                 trackers_len,
-                s.launch.problem_count() > 0,
-                s.launch.is_waiting(),
+                has_problems,
+                waiting,
             );
-            !s.prefs.sidebar_collapsed && win_w < needed
+            if win_w >= compact_chrome_needed {
+                NavPresentation {
+                    icon_only: false,
+                    auto_collapsed: false,
+                    topbar_density: TopBarDensity::CompactChrome,
+                    win_h,
+                }
+            } else {
+                NavPresentation {
+                    icon_only: true,
+                    auto_collapsed: true,
+                    topbar_density: TopBarDensity::IconOnly,
+                    win_h,
+                }
+            }
         }
-    };
-    NavPresentation {
-        icon_only: s.prefs.sidebar_collapsed || auto_collapsed,
-        auto_collapsed,
-        win_h,
     }
 }
 
@@ -428,21 +468,36 @@ const SIDEBAR_AUTO_COLLAPSE_W: f32 = 1000.0;
 const NAV_ROW_H: f32 = 34.0;
 const NAV_PITCH: f32 = 37.0;
 
+const TOPBAR_PAD_X: f32 = if cfg!(target_os = "macos") {
+    92.0
+} else {
+    24.0
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TopBarDensity {
+    Full,
+    CompactChrome,
+    IconOnly,
+}
+
 #[derive(Clone, Copy)]
 struct NavPresentation {
     icon_only: bool,
     auto_collapsed: bool,
+    topbar_density: TopBarDensity,
     win_h: f32,
 }
 
 fn est_label_width(label: &str) -> f32 {
     label.chars().fold(0.0_f32, |w, ch| {
-        w + if ch.is_ascii() {
-            7.4
-        } else if ch >= '\u{2E80}' {
-            13.0
-        } else {
-            8.0
+        w + match ch {
+            'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '1' | '.' | ',' | ' ' => 4.2,
+            'm' | 'w' | 'M' | 'W' => 9.2,
+            _ if ch.is_ascii_uppercase() => 7.5,
+            _ if ch.is_ascii() => 6.5,
+            _ if ch >= '\u{2E80}' => 12.0,
+            _ => 7.0,
         }
     })
 }
@@ -467,7 +522,30 @@ fn topbar_full_width_needed(
     let launch_w = 132.0
         + if has_launch_problems { 116.0 } else { 0.0 }
         + if launch_waiting { 68.0 } else { 0.0 };
-    24.0 + 174.0 + tabs_w + profile_w + trackers_w + launch_w + 20.0
+    TOPBAR_PAD_X + 168.0 + tabs_w + profile_w + trackers_w + launch_w + 16.0
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "tracker count fit exact precision in f32"
+)]
+fn topbar_compact_chrome_width_needed(
+    items: &[NavSpec],
+    show_profile_switcher: bool,
+    tracker_count: usize,
+    has_launch_problems: bool,
+    launch_waiting: bool,
+) -> f32 {
+    let tabs_w: f32 = items.iter().fold(0.0, |acc, spec| {
+        let badge_w = if spec.badge > 0 { 24.0 } else { 0.0 };
+        acc + 32.0 + est_label_width(spec.label) + badge_w + 2.0
+    });
+    let profile_w = if show_profile_switcher { 37.0 } else { 0.0 };
+    let trackers_w = (tracker_count as f32) * 37.0;
+    let launch_w = 132.0
+        + if has_launch_problems { 40.0 } else { 0.0 }
+        + if launch_waiting { 40.0 } else { 0.0 };
+    TOPBAR_PAD_X + 97.0 + tabs_w + profile_w + trackers_w + launch_w + 16.0
 }
 
 #[derive(Clone, Copy)]
@@ -979,7 +1057,7 @@ fn nav_item(spec: NavSpec, active: bool, collapsed: bool, width: f32, p: &Palett
     item_el
 }
 
-fn top_bar_tab(spec: NavSpec, active: bool, icon_only: bool, p: &Palette) -> El {
+fn top_bar_tab(spec: NavSpec, active: bool, density: TopBarDensity, p: &Palette) -> El {
     let mut base = el()
         .key(spec.key)
         .h(32.0)
@@ -997,7 +1075,7 @@ fn top_bar_tab(spec: NavSpec, active: bool, icon_only: bool, p: &Palette) -> El 
         .hover_fill(if active { p.surface_raised } else { p.pill })
         .label(spec.label)
         .on_press(move |st: &mut State| st.set_screen(spec.target));
-    if icon_only {
+    if density == TopBarDensity::IconOnly {
         base = base
             .w(32.0)
             .center()
@@ -1013,9 +1091,13 @@ fn top_bar_tab(spec: NavSpec, active: bool, icon_only: bool, p: &Palette) -> El 
         }
         return base;
     }
+    let (tab_px, tab_gap) = match density {
+        TopBarDensity::Full => (9.0, 5.0),
+        TopBarDensity::CompactChrome | TopBarDensity::IconOnly => (7.0, 4.0),
+    };
     let mut tab_row = row()
         .h_full()
-        .gap(5.0)
+        .gap(tab_gap)
         .center_y()
         .child(icon(spec.glyph, 14.0).color(if active { p.accent } else { p.text_muted }))
         .child(text(spec.label).font(type_::LABEL).color(if active {
@@ -1032,7 +1114,7 @@ fn top_bar_tab(spec: NavSpec, active: bool, icon_only: bool, p: &Palette) -> El 
             ),
         );
     }
-    base.px(9.0).child(tab_row)
+    base.px(tab_px).child(tab_row)
 }
 
 fn top_bar(
@@ -1043,7 +1125,9 @@ fn top_bar(
     trackers: Vec<(TrackerSite, String)>,
     nav_pres: NavPresentation,
 ) -> El {
-    let icon_only = nav_pres.icon_only;
+    let density = nav_pres.topbar_density;
+    let icon_only = density == TopBarDensity::IconOnly;
+    let compact_controls = density != TopBarDensity::Full;
     let toggle_label = if icon_only {
         i18n::topbar_expand()
     } else {
@@ -1065,15 +1149,20 @@ fn top_bar(
             .size(28.0, 28.0)
             .child(icons::shiv_logo(p, 28.0)),
     );
-    if !icon_only {
+    if density == TopBarDensity::Full {
         brand = brand.child(text("SHIV").font(BRAND_TITLE).color(p.text));
     }
     brand = brand.child(toggle_btn);
 
-    let mut tabs = row().key("top-nav-tabs").gap(3.0).center_y();
+    let tabs_gap = if density == TopBarDensity::Full {
+        3.0
+    } else {
+        2.0
+    };
+    let mut tabs = row().key("top-nav-tabs").gap(tabs_gap).center_y();
     for spec in items {
         let active = spec.target == s.screen;
-        tabs = tabs.child(top_bar_tab(spec, active, icon_only, p));
+        tabs = tabs.child(top_bar_tab(spec, active, density, p));
     }
 
     row()
@@ -1086,7 +1175,11 @@ fn top_bar(
             12.0
         })
         .pr(12.0)
-        .gap(10.0)
+        .gap(if density == TopBarDensity::Full {
+            10.0
+        } else {
+            8.0
+        })
         .center_y()
         .fill(p.sidebar)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
@@ -1094,7 +1187,7 @@ fn top_bar(
         .child(el().w(1.0).h(20.0).fill(p.border))
         .child(tabs)
         .child(spacer())
-        .child(top_bar_controls(s, p, icon_only, trackers))
+        .child(top_bar_controls(s, p, compact_controls, trackers))
 }
 
 fn top_bar_controls(

@@ -30,7 +30,7 @@ available one. (See `docs/engineering-core.md` for the reusable core rules.)
 | Scroll | frame budget while flinging the list | `SHIV_FRAME_PROBE` + `SHIV_SCROLL_SECS` (recorded in `docs/perf-results.md`) | **no frame > 16 ms** on a mid-range laptop at 144 Hz |
 | Install | wall clock for a 100 MB archive | `shiv-core/tests/install_probe.rs` | extraction at **> 60 %** of cold disk-read speed (warm copy ceiling is ~50 %); download & extraction cancel **< 50 ms** (`install_with_cancel`) |
 | Search | keystroke -> list updated | `SHIV_SEARCH_PROBE` | **< 16 ms** per keystroke on 10k mods, no main-thread stall |
-| Binary | release size, link time | `ls`, CI log | the AppImage stays **< 25 MB**; every heavy dependency added needs a justification below |
+| Binary | release size, link time | `ls`, CI log | the AppImage stays **< 22 MB**; every heavy dependency added needs a justification below |
 | Battery | idle CPU over 10 min | `utime+stime` ticks | **0 ticks in 10 min** idle; a poll is a bug, timers are for user-scale waits |
 
 These numbers are not aspirations; they are gates. CI runs the container-safe
@@ -41,6 +41,7 @@ in `docs/perf-results.md` before a release tag.
 ### Justified dependencies
 
 - In-app CompLock builders (`rquickjs`, `symphonia` in `shiv-core`) were removed in #88 in favour of web-builder VPK detection and direct links to `deadlockconfig.com`, shrinking the release binary.
+- Repair's compressed `vdata-history.bin.lzma2` (~5.4 MiB) is published to the rolling `repair-data` release, downloaded on demand, verified against `UPDATE_PUBLIC_KEY` (minisign), and cached under the user's cache directory instead of being embedded in the binary — allowing live updates without an app release.
 
 ## The proof obligations, by area
 

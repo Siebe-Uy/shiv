@@ -1,28 +1,30 @@
 //! Crosshair settings, stored where the game's own crosshair menu keeps
-//! them: Steam's per-user `citadel_hero_settings.lst`.
-//!
-//! The file is KV3 text under `userdata/<account>/1422450/remote/cfg/`; the
-//! crosshair is a set of `crosshair_*` keys in its `base` object. The game
-//! reads it at launch and writes it when the player changes the crosshair in
-//! game, so a crosshair applied here is a starting point the player can still
-//! change in game (an `autoexec.cfg` crosshair would override that at every
-//! launch). Like the old app (`crosshair_settings.rs`), Shiv also writes the
-//! copy in `game/citadel/cfg/` and removes the crosshair blocks older
-//! versions put in `autoexec.cfg`.
-//!
-//! `to_commands` gives the same crosshair as console commands, byte for byte
-//! as `generateConfigString` in the old app's `config-generator.ts`.
+//! them: Steam's per-user `citadel_hero_settings.lst`, with import support
+//! from `machine_convars.vcfg`, exact Deadlock Panorama geometry & software
+//! rasterization, share codes, and saved preset persistence.
+
+mod geometry;
+mod presets;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 use crate::game::GamePaths;
 use crate::hero_settings::HeroSettings;
 
 pub use crate::hero_settings::EMPTY_SETTINGS;
+pub use geometry::{CrosshairLayout, CrosshairRect, compute_layout, crosshair_reach, render_rgba};
+pub use presets::{
+    CrosshairPreset, CrosshairPresetStore, load_presets_from, new_preset_id, presets_path,
+    save_presets_to,
+};
 
 /// Maximum settings or `autoexec.cfg` size Shiv reads into memory (1 MiB).
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
@@ -33,9 +35,8 @@ const DEADLOCK_APP_ID: &str = "1422450";
 pub const SETTINGS_FILE: &str = "citadel_hero_settings.lst";
 const BACKUP_SUFFIX: &str = ".bak";
 
-/// Crosshair blocks earlier versions (Shiv's first crosshair release and the
-/// old Deadlock Mod Manager) wrote to `autoexec.cfg`. `apply` removes them so
-/// they no longer override the hero settings at every launch.
+/// Crosshair blocks earlier versions wrote to `autoexec.cfg`. `apply` removes
+/// them so they no longer override the hero settings at every launch.
 const AUTOEXEC_BLOCKS: [(&str, &str); 2] = [
     (
         "// === Shiv - Crosshair Settings (DO NOT EDIT) ===",
@@ -47,70 +48,103 @@ const AUTOEXEC_BLOCKS: [(&str, &str); 2] = [
     ),
 ];
 
-/// Value ranges from the old app's `crosshairConfigSchema` (gap steps by 1,
-/// the others by 0.1).
+/// Valid convar ranges for the crosshair editor.
 pub const GAP_RANGE: (f32, f32) = (-20.0, 50.0);
 pub const SIZE_RANGE: (f32, f32) = (0.0, 100.0);
 pub const OPACITY_RANGE: (f32, f32) = (0.0, 1.0);
+pub const OUTLINE_BORDER_RANGE: (f32, f32) = (0.0, 10.0);
+pub const OUTLINE_GAP_RANGE: (f32, f32) = (0.0, 20.0);
+pub const DOT_SIZE_RANGE: (f32, f32) = (0.0, 50.0);
 
-/// Gap the game draws for the default hero (`calculator.ts`, hero "Default"):
-/// a base offset of 11, then 1 per step at or below 0 and 2 per step above.
-const BASE_GAP: f32 = 11.0;
-/// Base offset when the gap is static (`STATIC_GAP_BASE`).
-const STATIC_GAP_BASE: f32 = 4.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
     pub b: u8,
 }
 
-/// One crosshair, as the game's convars describe it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One crosshair, matching the full 20-convar `citadel_crosshair_*` surface.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CrosshairConfig {
     pub color: Rgb,
-    pub pip_border: bool,
+    pub outline_color: Rgb,
+    pub gap: f32,
     pub pip_gap_static: bool,
-    pub pip_opacity: f32,
     pub width: f32,
     pub height: f32,
-    pub gap: f32,
+    pub pip_opacity: f32,
+    pub pip_outline_border: f32,
+    pub pip_outline_gap: f32,
+    pub pip_outline_opacity: f32,
+    pub dot_size: f32,
     pub dot_opacity: f32,
+    pub dot_outline_border: f32,
+    pub dot_outline_gap: f32,
     pub dot_outline_opacity: f32,
+    pub disable_hero_specific_crosshairs: bool,
 }
 
 impl Default for CrosshairConfig {
-    /// `DEFAULT_CROSSHAIR_CONFIG` from the old app.
+    /// Grimoire's editor starting preset (`CROSSHAIR_DEFAULTS`).
     fn default() -> Self {
         Self {
-            color: Rgb {
-                r: 255,
-                g: 255,
-                b: 255,
-            },
-            pip_border: false,
-            pip_gap_static: false,
+            color: Rgb { r: 0, g: 255, b: 0 },
+            outline_color: Rgb { r: 0, g: 0, b: 0 },
+            gap: 5.0,
+            pip_gap_static: true,
+            width: 2.0,
+            height: 10.0,
             pip_opacity: 1.0,
-            width: 4.0,
-            height: 16.0,
-            gap: 0.0,
-            dot_opacity: 1.0,
-            dot_outline_opacity: 1.0,
+            pip_outline_border: 1.0,
+            pip_outline_gap: 0.0,
+            pip_outline_opacity: 1.0,
+            dot_size: 8.0,
+            dot_opacity: 0.0,
+            dot_outline_border: 2.0,
+            dot_outline_gap: 0.0,
+            dot_outline_opacity: 0.0,
+            disable_hero_specific_crosshairs: false,
         }
     }
 }
 
+/// Defaults `client.dll` registers in Deadlock (`CROSSHAIR_GAME_DEFAULTS`).
+pub const GAME_DEFAULTS: CrosshairConfig = CrosshairConfig {
+    color: Rgb {
+        r: 255,
+        g: 255,
+        b: 255,
+    },
+    outline_color: Rgb { r: 0, g: 0, b: 0 },
+    gap: 4.0,
+    pip_gap_static: false,
+    width: 2.0,
+    height: 16.0,
+    pip_opacity: 0.5,
+    pip_outline_border: 1.0,
+    pip_outline_gap: 1.0,
+    pip_outline_opacity: 0.7,
+    dot_size: 4.0,
+    dot_opacity: 0.7,
+    dot_outline_border: 2.0,
+    dot_outline_gap: 2.0,
+    dot_outline_opacity: 0.7,
+    disable_hero_specific_crosshairs: false,
+};
+
 impl CrosshairConfig {
-    /// Distance in game pixels from the centre to the middle of each pip
-    /// (`calculateGap` for the default hero).
+    /// Derived legacy flag: whether the pip outline has non-zero width and opacity.
+    #[must_use]
+    pub fn pip_border_enabled(&self) -> bool {
+        self.pip_outline_border > 0.0 && self.pip_outline_opacity > 0.0
+    }
+
+    /// Distance in 1080p layout px from screen centre to the middle of each pip (`4 + pip_gap`).
     #[must_use]
     pub fn gap_px(&self) -> f32 {
-        if self.pip_gap_static {
-            return STATIC_GAP_BASE + self.gap;
-        }
-        let increment = if self.gap <= 0.0 { 1.0 } else { 2.0 };
-        BASE_GAP + self.gap * increment
+        4.0 + self.gap.trunc()
     }
 }
 
@@ -176,8 +210,7 @@ fn io_err(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Crossh
     move |source| CrosshairError::io(action, &path, source)
 }
 
-/// Format a number the way JavaScript's template literals do for the values
-/// the editor produces: shortest round-trip form, no trailing `.0`, `-0` as `0`.
+/// Format a float cleanly without `-0` or trailing `.0`.
 fn js_number(v: f32) -> String {
     if v == 0.0 || !v.is_finite() {
         return "0".into();
@@ -185,57 +218,96 @@ fn js_number(v: f32) -> String {
     v.to_string()
 }
 
-/// The console commands for `c`, byte for byte as `generateConfigString`.
+fn rounded_2dp(v: f32) -> String {
+    js_number((v * 100.0).round() / 100.0)
+}
+
+fn convar_entries(c: &CrosshairConfig) -> [(&'static str, String); 20] {
+    [
+        ("citadel_crosshair_pip_gap", js_number(c.gap)),
+        (
+            "citadel_crosshair_pip_gap_static",
+            c.pip_gap_static.to_string(),
+        ),
+        ("citadel_crosshair_pip_height", js_number(c.height)),
+        ("citadel_crosshair_pip_width", js_number(c.width)),
+        ("citadel_crosshair_pip_opacity", rounded_2dp(c.pip_opacity)),
+        (
+            "citadel_crosshair_pip_outline_border",
+            js_number(c.pip_outline_border),
+        ),
+        (
+            "citadel_crosshair_pip_outline_gap",
+            js_number(c.pip_outline_gap),
+        ),
+        (
+            "citadel_crosshair_pip_outline_opacity",
+            rounded_2dp(c.pip_outline_opacity),
+        ),
+        ("citadel_crosshair_dot_size", js_number(c.dot_size)),
+        ("citadel_crosshair_dot_opacity", rounded_2dp(c.dot_opacity)),
+        (
+            "citadel_crosshair_dot_outline_border",
+            js_number(c.dot_outline_border),
+        ),
+        (
+            "citadel_crosshair_dot_outline_gap",
+            js_number(c.dot_outline_gap),
+        ),
+        (
+            "citadel_crosshair_dot_outline_opacity",
+            rounded_2dp(c.dot_outline_opacity),
+        ),
+        ("citadel_crosshair_color_r", c.color.r.to_string()),
+        ("citadel_crosshair_color_g", c.color.g.to_string()),
+        ("citadel_crosshair_color_b", c.color.b.to_string()),
+        (
+            "citadel_crosshair_outline_color_r",
+            c.outline_color.r.to_string(),
+        ),
+        (
+            "citadel_crosshair_outline_color_g",
+            c.outline_color.g.to_string(),
+        ),
+        (
+            "citadel_crosshair_outline_color_b",
+            c.outline_color.b.to_string(),
+        ),
+        (
+            "citadel_crosshair_disable_hero_specific_crosshairs",
+            c.disable_hero_specific_crosshairs.to_string(),
+        ),
+    ]
+}
+
+/// Full 20-convar console string on one line (`; `-separated) for Deadlock's F7 console.
 #[must_use]
 pub fn to_commands(c: &CrosshairConfig) -> String {
-    format!(
-        "citadel_crosshair_color_r {}; citadel_crosshair_color_g {}; citadel_crosshair_color_b {}; \
-         citadel_crosshair_pip_outline_border {}; citadel_crosshair_pip_gap_static {}; \
-         citadel_crosshair_pip_opacity {}; citadel_crosshair_pip_width {}; \
-         citadel_crosshair_pip_height {}; citadel_crosshair_pip_gap {}; \
-         citadel_crosshair_dot_opacity {}; citadel_crosshair_dot_outline_opacity {}",
-        c.color.r,
-        c.color.g,
-        c.color.b,
-        u8::from(c.pip_border),
-        c.pip_gap_static,
-        js_number(c.pip_opacity),
-        js_number(c.width),
-        js_number(c.height),
-        js_number(c.gap),
-        js_number(c.dot_opacity),
-        js_number(c.dot_outline_opacity),
-    )
+    let entries = convar_entries(c);
+    let mut out = String::new();
+    for (i, (k, v)) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push_str("; ");
+        }
+        out.push_str(k);
+        out.push(' ');
+        out.push_str(v);
+    }
+    out
 }
 
 /// Export `c` as a `citadel_crosshair_*` convar map for Interchange bundles.
 #[must_use]
 pub fn to_convar_map(c: &CrosshairConfig) -> BTreeMap<String, String> {
-    [
-        ("citadel_crosshair_color_r", c.color.r.to_string()),
-        ("citadel_crosshair_color_g", c.color.g.to_string()),
-        ("citadel_crosshair_color_b", c.color.b.to_string()),
-        (
-            "citadel_crosshair_pip_outline_border",
-            u8::from(c.pip_border).to_string(),
-        ),
-        (
-            "citadel_crosshair_pip_gap_static",
-            c.pip_gap_static.to_string(),
-        ),
-        ("citadel_crosshair_pip_opacity", js_number(c.pip_opacity)),
-        ("citadel_crosshair_pip_width", js_number(c.width)),
-        ("citadel_crosshair_pip_height", js_number(c.height)),
-        ("citadel_crosshair_pip_gap", js_number(c.gap)),
-        ("citadel_crosshair_dot_opacity", js_number(c.dot_opacity)),
-        (
-            "citadel_crosshair_dot_outline_opacity",
-            js_number(c.dot_outline_opacity),
-        ),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v))
-    .collect()
+    let mut map: BTreeMap<String, String> = convar_entries(c)
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+    map.insert(
+        "citadel_crosshair_pip_border".to_owned(),
+        c.pip_border_enabled().to_string(),
+    );
+    map
 }
 
 /// Parse an Interchange `crosshairs[].convars` map into a [`CrosshairConfig`].
@@ -245,11 +317,26 @@ pub fn to_convar_map(c: &CrosshairConfig) -> BTreeMap<String, String> {
 pub fn from_convar_map(map: &BTreeMap<String, String>) -> Option<CrosshairConfig> {
     let mut cfg = CrosshairConfig::default();
     let mut found = false;
+    let mut has_explicit_outline_border = false;
+    let mut legacy_pip_border: Option<bool> = None;
+
     for (k, v) in map {
         let value = v.trim().trim_matches('"');
+        let canonical = k.strip_prefix("citadel_").unwrap_or(k);
+        if canonical == "crosshair_pip_outline_border" {
+            has_explicit_outline_border = true;
+        }
+        if canonical == "crosshair_pip_border" {
+            legacy_pip_border = Some(truthy(value));
+            found = true;
+            continue;
+        }
         if apply_convar_kv(&mut cfg, k, value) {
             found = true;
         }
+    }
+    if !has_explicit_outline_border && let Some(border_on) = legacy_pip_border {
+        cfg.pip_outline_border = if border_on { 1.0 } else { 0.0 };
     }
     found.then_some(cfg)
 }
@@ -260,48 +347,63 @@ fn apply_convar_kv(c: &mut CrosshairConfig, key: &str, value: &str) -> bool {
         "crosshair_color_r" => set(&mut c.color.r, channel(value)),
         "crosshair_color_g" => set(&mut c.color.g, channel(value)),
         "crosshair_color_b" => set(&mut c.color.b, channel(value)),
-        "crosshair_pip_outline_border" | "crosshair_pip_border" => c.pip_border = truthy(value),
+        "crosshair_outline_color_r" => set(&mut c.outline_color.r, channel(value)),
+        "crosshair_outline_color_g" => set(&mut c.outline_color.g, channel(value)),
+        "crosshair_outline_color_b" => set(&mut c.outline_color.b, channel(value)),
+        "crosshair_pip_gap" => set_clamped(&mut c.gap, number(value), GAP_RANGE),
         "crosshair_pip_gap_static" => c.pip_gap_static = truthy(value),
-        "crosshair_pip_opacity" => set_clamped(&mut c.pip_opacity, number(value), OPACITY_RANGE),
         "crosshair_pip_width" => set_clamped(&mut c.width, number(value), SIZE_RANGE),
         "crosshair_pip_height" => set_clamped(&mut c.height, number(value), SIZE_RANGE),
-        "crosshair_pip_gap" => set_clamped(&mut c.gap, number(value), GAP_RANGE),
+        "crosshair_pip_opacity" => set_clamped(&mut c.pip_opacity, number(value), OPACITY_RANGE),
+        "crosshair_pip_outline_border" => {
+            set_clamped(
+                &mut c.pip_outline_border,
+                number(value),
+                OUTLINE_BORDER_RANGE,
+            );
+        }
+        "crosshair_pip_border" => {
+            c.pip_outline_border = if truthy(value) { 1.0 } else { 0.0 };
+        }
+        "crosshair_pip_outline_gap" => {
+            set_clamped(&mut c.pip_outline_gap, number(value), OUTLINE_GAP_RANGE);
+        }
+        "crosshair_pip_outline_opacity" => {
+            set_clamped(&mut c.pip_outline_opacity, number(value), OPACITY_RANGE);
+        }
+        "crosshair_dot_size" => set_clamped(&mut c.dot_size, number(value), DOT_SIZE_RANGE),
         "crosshair_dot_opacity" => set_clamped(&mut c.dot_opacity, number(value), OPACITY_RANGE),
+        "crosshair_dot_outline_border" => {
+            set_clamped(
+                &mut c.dot_outline_border,
+                number(value),
+                OUTLINE_BORDER_RANGE,
+            );
+        }
+        "crosshair_dot_outline_gap" => {
+            set_clamped(&mut c.dot_outline_gap, number(value), OUTLINE_GAP_RANGE);
+        }
         "crosshair_dot_outline_opacity" => {
             set_clamped(&mut c.dot_outline_opacity, number(value), OPACITY_RANGE);
+        }
+        "crosshair_disable_hero_specific_crosshairs" => {
+            c.disable_hero_specific_crosshairs = truthy(value);
         }
         _ => return false,
     }
     true
 }
 
-/// The hero-settings keys for `c` with their quoted values, as the old app's
-/// `CrosshairConfig::settings` writes them. `crosshair_themed = false` makes
-/// the game use these values instead of each hero's themed crosshair.
+/// The hero-settings keys for `c` with their quoted values (`crosshair_themed = "false"`
+/// makes the game use these values instead of each hero's themed crosshair).
 fn settings(c: &CrosshairConfig) -> BTreeMap<String, String> {
-    [
-        ("crosshair_themed", "false".to_string()),
-        ("crosshair_color_r", c.color.r.to_string()),
-        ("crosshair_color_g", c.color.g.to_string()),
-        ("crosshair_color_b", c.color.b.to_string()),
-        (
-            "crosshair_pip_outline_border",
-            u8::from(c.pip_border).to_string(),
-        ),
-        ("crosshair_pip_gap_static", c.pip_gap_static.to_string()),
-        ("crosshair_pip_opacity", js_number(c.pip_opacity)),
-        ("crosshair_pip_width", js_number(c.width)),
-        ("crosshair_pip_height", js_number(c.height)),
-        ("crosshair_pip_gap", js_number(c.gap)),
-        ("crosshair_dot_opacity", js_number(c.dot_opacity)),
-        (
-            "crosshair_dot_outline_opacity",
-            js_number(c.dot_outline_opacity),
-        ),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.to_string(), format!("\"{value}\"")))
-    .collect()
+    let mut out = BTreeMap::new();
+    out.insert("crosshair_themed".to_owned(), "\"false\"".to_owned());
+    for (convar, val) in convar_entries(c) {
+        let key = convar.strip_prefix("citadel_").unwrap_or(convar);
+        out.insert(key.to_owned(), format!("\"{val}\""));
+    }
+    out
 }
 
 fn number(value: &str) -> Option<f32> {
@@ -319,7 +421,7 @@ fn channel(value: &str) -> Option<u8> {
 }
 
 fn truthy(value: &str) -> bool {
-    value == "true" || number(value).is_some_and(|v| v > 0.0)
+    value.eq_ignore_ascii_case("true") || number(value).is_some_and(|v| v > 0.0)
 }
 
 fn set<T>(slot: &mut T, value: Option<T>) {
@@ -332,6 +434,157 @@ fn set_clamped(slot: &mut f32, value: Option<f32>, (min, max): (f32, f32)) {
     if let Some(v) = value {
         *slot = v.clamp(min, max);
     }
+}
+
+/// Parse `citadel_crosshair_*` convars from `machine_convars.vcfg` text.
+/// Returns `None` if no recognized crosshair convar appears in `content`.
+#[must_use]
+pub fn parse_machine_convars(content: &str) -> Option<CrosshairConfig> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let re = RE
+        .get_or_init(|| Regex::new(r#""(citadel_crosshair_[a-z_]+)"\s*"([^"]*)""#).ok())
+        .as_ref()?;
+    let mut cfg = CrosshairConfig::default();
+    let mut found = false;
+    for cap in re.captures_iter(content) {
+        let key = &cap[1];
+        let raw = cap[2].trim();
+        let before = cfg;
+        if apply_convar_kv(&mut cfg, key, raw) {
+            found = true;
+            if let Some(num) = number(raw) {
+                let rounded = (num * 100.0).round() / 100.0;
+                match key {
+                    "citadel_crosshair_pip_gap" => {
+                        cfg.gap = rounded.clamp(GAP_RANGE.0, GAP_RANGE.1);
+                    }
+                    "citadel_crosshair_pip_width" => {
+                        cfg.width = rounded.clamp(SIZE_RANGE.0, SIZE_RANGE.1);
+                    }
+                    "citadel_crosshair_pip_height" => {
+                        cfg.height = rounded.clamp(SIZE_RANGE.0, SIZE_RANGE.1);
+                    }
+                    "citadel_crosshair_pip_opacity" => {
+                        cfg.pip_opacity = rounded.clamp(OPACITY_RANGE.0, OPACITY_RANGE.1);
+                    }
+                    "citadel_crosshair_pip_outline_border" => {
+                        cfg.pip_outline_border =
+                            rounded.clamp(OUTLINE_BORDER_RANGE.0, OUTLINE_BORDER_RANGE.1);
+                    }
+                    "citadel_crosshair_pip_outline_gap" => {
+                        cfg.pip_outline_gap =
+                            rounded.clamp(OUTLINE_GAP_RANGE.0, OUTLINE_GAP_RANGE.1);
+                    }
+                    "citadel_crosshair_pip_outline_opacity" => {
+                        cfg.pip_outline_opacity = rounded.clamp(OPACITY_RANGE.0, OPACITY_RANGE.1);
+                    }
+                    "citadel_crosshair_dot_size" => {
+                        cfg.dot_size = rounded.clamp(DOT_SIZE_RANGE.0, DOT_SIZE_RANGE.1);
+                    }
+                    "citadel_crosshair_dot_opacity" => {
+                        cfg.dot_opacity = rounded.clamp(OPACITY_RANGE.0, OPACITY_RANGE.1);
+                    }
+                    "citadel_crosshair_dot_outline_border" => {
+                        cfg.dot_outline_border =
+                            rounded.clamp(OUTLINE_BORDER_RANGE.0, OUTLINE_BORDER_RANGE.1);
+                    }
+                    "citadel_crosshair_dot_outline_gap" => {
+                        cfg.dot_outline_gap =
+                            rounded.clamp(OUTLINE_GAP_RANGE.0, OUTLINE_GAP_RANGE.1);
+                    }
+                    "citadel_crosshair_dot_outline_opacity" => {
+                        cfg.dot_outline_opacity = rounded.clamp(OPACITY_RANGE.0, OPACITY_RANGE.1);
+                    }
+                    _ => {}
+                }
+            } else if cfg == before
+                && !matches!(
+                    key,
+                    "citadel_crosshair_pip_gap_static"
+                        | "citadel_crosshair_disable_hero_specific_crosshairs"
+                )
+            {
+                // Non-numeric invalid string still counted as recognized key in file
+            }
+        }
+    }
+    found.then_some(cfg)
+}
+
+/// Path to Deadlock's live `machine_convars.vcfg`.
+#[must_use]
+pub fn machine_convars_path(paths: &GamePaths) -> PathBuf {
+    paths
+        .root
+        .join("game")
+        .join("citadel")
+        .join("cfg")
+        .join("machine_convars.vcfg")
+}
+
+/// Import the player's live in-game crosshair from `game/citadel/cfg/machine_convars.vcfg`.
+///
+/// # Errors
+///
+/// Returns [`CrosshairError`] if `machine_convars.vcfg` cannot be read or is not valid UTF-8.
+pub fn import_from_machine_convars(
+    paths: &GamePaths,
+) -> Result<Option<CrosshairConfig>, CrosshairError> {
+    let path = resolve(&machine_convars_path(paths))?;
+    let Some(text) = read_text(&path)? else {
+        return Ok(None);
+    };
+    Ok(parse_machine_convars(&text))
+}
+
+/// Validate whether `text` matches a Deadlock `DL.` crosshair share code.
+#[must_use]
+pub fn is_share_code(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("DL.") else {
+        return false;
+    };
+    (8..=4096).contains(&rest.len())
+        && rest.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'.' | b'-')
+        })
+}
+
+/// Query parameters sent to `deadlock-api` `/v1/crosshair/settings/code` (`themed=false` + 19 shape/color fields).
+#[must_use]
+pub fn to_share_code_params(c: &CrosshairConfig) -> Vec<(&'static str, String)> {
+    let mut out = Vec::with_capacity(20);
+    out.push(("themed", "false".to_owned()));
+    for (convar, val) in convar_entries(c) {
+        let short = convar.strip_prefix("citadel_crosshair_").unwrap_or(convar);
+        if short == "disable_hero_specific_crosshairs" {
+            continue;
+        }
+        out.push((short, val));
+    }
+    out
+}
+
+/// Merge decoded share code parameters onto `current`, preserving `disable_hero_specific_crosshairs`.
+#[must_use]
+pub fn from_share_code_values(
+    decoded: &BTreeMap<String, serde_json::Value>,
+    current: &CrosshairConfig,
+) -> CrosshairConfig {
+    let mut next = *current;
+    for (k, val) in decoded {
+        if k == "themed" || k == "disable_hero_specific_crosshairs" {
+            continue;
+        }
+        let full_key = format!("crosshair_{k}");
+        let str_val = match val {
+            serde_json::Value::Bool(b) => b.to_string(),
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::String(s) => s.trim().to_owned(),
+            _ => continue,
+        };
+        let _ = apply_convar_kv(&mut next, &full_key, &str_val);
+    }
+    next
 }
 
 /// The crosshair and `crosshair_themed` flag in a parsed settings file,
@@ -396,10 +649,6 @@ fn mtime_secs(path: &Path) -> Option<u64> {
 
 /// `userdata/<account>/1422450` for the active or overridden account.
 ///
-/// When `account_id_override` is `Some(id)` (non-zero), that account folder is
-/// selected directly; otherwise accounts in `loginusers.vdf` (and `userdata/`
-/// as fallback) are ranked by recency and flags.
-///
 /// # Errors
 ///
 /// [`CrosshairError::NoSteamAccount`] when no account can be resolved.
@@ -453,8 +702,7 @@ pub fn user_dir_for(
         .ok_or(CrosshairError::NoSteamAccount)
 }
 
-/// `userdata/<account>/1422450` for the account signed in to Steam, chosen
-/// like the old app's `steam_user::rank_accounts`.
+/// `userdata/<account>/1422450` for the account signed in to Steam.
 ///
 /// # Errors
 ///
@@ -481,8 +729,6 @@ pub fn game_settings_path(paths: &GamePaths) -> PathBuf {
         .join(SETTINGS_FILE)
 }
 
-/// Where the Steam copy's backup goes: `local`, beside the cloud-synced
-/// `remote` folder, so Steam Cloud does not pick it up.
 fn user_backup_path(user_dir: &Path) -> PathBuf {
     user_dir
         .join("local")
@@ -495,7 +741,6 @@ fn sibling_backup(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// A symlinked file is read and written through to its target.
 fn resolve(path: &Path) -> Result<PathBuf, CrosshairError> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => {
@@ -505,8 +750,6 @@ fn resolve(path: &Path) -> Result<PathBuf, CrosshairError> {
     }
 }
 
-/// Read `path` (capped at 1 MiB); a missing file is `None`. Non-UTF-8 content
-/// is refused so a rewrite can never mangle it.
 fn read_text(path: &Path) -> Result<Option<String>, CrosshairError> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
@@ -525,9 +768,6 @@ fn read_text(path: &Path) -> Result<Option<String>, CrosshairError> {
         .map_err(|_| CrosshairError::NotText(path.to_path_buf()))
 }
 
-/// Write `contents` to `path` through a temp file in the same folder, so the
-/// game never reads a half-written file. An existing file's permissions are
-/// carried over.
 fn write_atomic(path: &Path, contents: &str) -> Result<(), CrosshairError> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir).map_err(io_err("create", dir))?;
@@ -536,8 +776,6 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), CrosshairError> {
         .map_err(io_err("write", path))
 }
 
-/// A settings file as read and the text to parse: a missing or blank file
-/// reads as `EMPTY_SETTINGS`.
 fn read_settings(path: &Path) -> Result<(Option<String>, String), CrosshairError> {
     let original = read_text(path)?;
     let text = match original.as_deref() {
@@ -567,7 +805,6 @@ pub fn load_state(paths: &GamePaths, user_dir: &Path) -> Result<LoadedCrosshair,
 
 /// The crosshair in the signed-in account's settings (`user_dir` is its
 /// `userdata/<account>/1422450`), or in the game's copy when Steam has none.
-/// `None` when the file has no crosshair keys.
 ///
 /// # Errors
 ///
@@ -578,7 +815,6 @@ pub fn load(paths: &GamePaths, user_dir: &Path) -> Result<Option<CrosshairConfig
     load_state(paths, user_dir).map(|state| state.config)
 }
 
-/// One file `apply` rewrites.
 struct Change {
     path: PathBuf,
     backup: PathBuf,
@@ -606,15 +842,10 @@ fn settings_change(
     )
 }
 
-/// `line` without its terminator, surrounding space, or a leading BOM.
 fn marker_text(line: &str) -> &str {
     line.trim_start_matches('\u{feff}').trim()
 }
 
-/// `text` without the complete crosshair blocks of `AUTOEXEC_BLOCKS`, or
-/// `None` when it has none. A block is a start marker followed by its own end
-/// marker with no other start marker in between; a lone start marker is left
-/// alone. Every other line keeps its bytes and line ending.
 fn strip_autoexec_blocks(text: &str) -> Option<String> {
     let segments: Vec<&str> = text.split_inclusive('\n').collect();
     let start_of = |line: &str| {
@@ -650,7 +881,6 @@ fn strip_autoexec_blocks(text: &str) -> Option<String> {
 
 fn autoexec_change(paths: &GamePaths) -> Result<Option<Change>, CrosshairError> {
     let path = resolve(&paths.autoexec)?;
-    // A file that is not text cannot hold a block Shiv wrote; leave it.
     let original = match read_text(&path) {
         Ok(Some(text)) => text,
         Ok(None) | Err(CrosshairError::NotText(_)) => return Ok(None),
@@ -664,7 +894,6 @@ fn autoexec_change(paths: &GamePaths) -> Result<Option<Change>, CrosshairError> 
     }))
 }
 
-/// Put `change.path` back as it was before `apply`.
 fn restore(change: &Change) -> Result<(), CrosshairError> {
     match &change.original {
         Some(text) => write_atomic(&change.path, text),
@@ -677,17 +906,6 @@ fn restore(change: &Change) -> Result<(), CrosshairError> {
 
 /// Write `c` to the signed-in account's settings (`user_dir`) and to the
 /// game's copy, and drop old crosshair blocks from `autoexec.cfg`.
-///
-/// Everything is read and checked before anything is written: a settings
-/// file Shiv cannot parse, or one that is not text, stops the apply with no
-/// file changed. Each changed file is first copied to a `.bak` (the Steam
-/// copy's goes to `local/`, outside Steam Cloud's `remote/`), then replaced
-/// atomically with its permissions kept. Only the crosshair values change;
-/// all other bytes stay. If a later write fails, the files already written
-/// are put back.
-///
-/// This does not check for a running game: the caller decides (the UI
-/// refuses while Deadlock runs, as the old app did).
 ///
 /// # Errors
 ///
@@ -732,15 +950,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gap_follows_the_default_hero_calculator() {
+    fn gap_follows_base_plus_pip_gap() {
         let mut c = CrosshairConfig::default();
-        assert_eq!(c.gap_px(), 11.0);
-        c.gap = 3.0;
-        assert_eq!(c.gap_px(), 17.0);
-        c.gap = -3.0;
-        assert_eq!(c.gap_px(), 8.0);
-        c.pip_gap_static = true;
-        assert_eq!(c.gap_px(), 1.0);
+        assert_eq!(c.gap_px(), 9.0);
+        c.gap = 3.7;
+        assert_eq!(c.gap_px(), 7.0);
+        c.gap = -2.9;
+        assert_eq!(c.gap_px(), 2.0);
     }
 
     #[test]
@@ -755,14 +971,25 @@ mod tests {
     fn settings_round_trip_through_the_file() {
         let c = CrosshairConfig {
             color: Rgb { r: 1, g: 2, b: 3 },
-            pip_border: true,
-            pip_gap_static: true,
-            pip_opacity: 0.3,
+            outline_color: Rgb {
+                r: 10,
+                g: 20,
+                b: 30,
+            },
+            gap: -7.0,
+            pip_gap_static: false,
             width: 2.5,
             height: 0.0,
-            gap: -7.0,
-            dot_opacity: 0.0,
+            pip_opacity: 0.3,
+            pip_outline_border: 3.0,
+            pip_outline_gap: 2.0,
+            pip_outline_opacity: 0.85,
+            dot_size: 6.0,
+            dot_opacity: 0.4,
+            dot_outline_border: 1.0,
+            dot_outline_gap: 3.0,
             dot_outline_opacity: 0.9,
+            disable_hero_specific_crosshairs: true,
         };
         let text = HeroSettings::parse(EMPTY_SETTINGS)
             .and_then(|s| s.update(&settings(&c)))
@@ -777,7 +1004,6 @@ mod tests {
         let (start, end) = AUTOEXEC_BLOCKS[0];
         let orphan = format!("{start}\nbind x jump\n");
         assert_eq!(strip_autoexec_blocks(&orphan), None);
-        // An orphan before a real block does not claim the lines between.
         let text = format!("{start}\nmine\n{start}\nx\n{end}\nafter");
         assert_eq!(
             strip_autoexec_blocks(&text).as_deref(),
@@ -824,26 +1050,126 @@ mod tests {
     }
 
     #[test]
-    fn convar_map_round_trips_and_clamps() {
+    fn convar_map_round_trips_and_migrates_legacy_pip_border() {
         let cfg = CrosshairConfig {
             color: Rgb {
                 r: 12,
                 g: 220,
                 b: 90,
             },
-            pip_border: true,
+            outline_color: Rgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            },
+            gap: -3.0,
             pip_gap_static: true,
-            pip_opacity: 0.75,
             width: 6.0,
             height: 14.0,
-            gap: -3.0,
+            pip_opacity: 0.75,
+            pip_outline_border: 2.0,
+            pip_outline_gap: 1.0,
+            pip_outline_opacity: 0.8,
+            dot_size: 6.0,
             dot_opacity: 0.5,
+            dot_outline_border: 1.0,
+            dot_outline_gap: 2.0,
             dot_outline_opacity: 0.25,
+            disable_hero_specific_crosshairs: true,
         };
         let map = to_convar_map(&cfg);
         assert_eq!(from_convar_map(&map), Some(cfg));
 
+        let legacy = BTreeMap::from([
+            (
+                "citadel_crosshair_pip_border".to_owned(),
+                "false".to_owned(),
+            ),
+            ("citadel_crosshair_pip_gap".to_owned(), "2".to_owned()),
+        ]);
+        let migrated = from_convar_map(&legacy).unwrap();
+        assert_eq!(migrated.pip_outline_border, 0.0);
+        assert_eq!(migrated.gap, 2.0);
+
         let empty = BTreeMap::new();
         assert_eq!(from_convar_map(&empty), None);
+    }
+
+    #[test]
+    fn parses_machine_convars_and_rounds_raw_floats() {
+        let vcfg = r#"
+"config"
+{
+    "convars"
+    {
+        "citadel_crosshair_dot_size"        "8.301266"
+        "citadel_crosshair_pip_gap"         "3"
+        "citadel_crosshair_pip_gap_static"  "false"
+        "citadel_crosshair_color_r"         "5"
+        "citadel_crosshair_color_g"         "254"
+        "citadel_crosshair_color_b"         "254"
+        "citadel_crosshair_outline_color_r" "12"
+        "citadel_crosshair_disable_hero_specific_crosshairs" "true"
+    }
+}
+"#;
+        let parsed = parse_machine_convars(vcfg).unwrap();
+        assert_eq!(parsed.dot_size, 8.3);
+        assert_eq!(parsed.gap, 3.0);
+        assert!(!parsed.pip_gap_static);
+        assert_eq!(
+            parsed.color,
+            Rgb {
+                r: 5,
+                g: 254,
+                b: 254
+            }
+        );
+        assert_eq!(parsed.outline_color.r, 12);
+        assert!(parsed.disable_hero_specific_crosshairs);
+
+        assert_eq!(parse_machine_convars("\"convars\" {}"), None);
+    }
+
+    #[test]
+    fn share_code_validation_params_and_decode() {
+        assert!(is_share_code("DL.AQC_x1mcAQK4NAKEAgIOAQWik5vGAgIF"));
+        assert!(is_share_code("DL.AQDq5nABAQK4NAKAA.gEC_x1mcAQ=="));
+        assert!(!is_share_code("DL.short"));
+        assert!(!is_share_code("citadel_crosshair_pip_gap 5"));
+        assert!(!is_share_code("DL.AQC_x1mc AQK4NAKEAgIOAQ"));
+
+        let cfg = CrosshairConfig {
+            width: 3.0,
+            color: Rgb { r: 0, g: 120, b: 0 },
+            ..CrosshairConfig::default()
+        };
+        let params = to_share_code_params(&cfg);
+        assert_eq!(params.len(), 20);
+        assert!(params.contains(&("themed", "false".to_owned())));
+        assert!(params.contains(&("pip_width", "3".to_owned())));
+        assert!(params.contains(&("color_g", "120".to_owned())));
+        assert!(
+            !params
+                .iter()
+                .any(|(k, _)| *k == "disable_hero_specific_crosshairs")
+        );
+
+        let current = CrosshairConfig {
+            disable_hero_specific_crosshairs: true,
+            ..CrosshairConfig::default()
+        };
+        let decoded = BTreeMap::from([
+            ("themed".to_owned(), serde_json::json!(true)),
+            ("pip_width".to_owned(), serde_json::json!(3)),
+            ("pip_gap_static".to_owned(), serde_json::json!(false)),
+            ("color_b".to_owned(), serde_json::json!(120)),
+        ]);
+        let merged = from_share_code_values(&decoded, &current);
+        assert_eq!(merged.width, 3.0);
+        assert!(!merged.pip_gap_static);
+        assert_eq!(merged.color.b, 120);
+        assert_eq!(merged.height, CrosshairConfig::default().height);
+        assert!(merged.disable_hero_specific_crosshairs);
     }
 }

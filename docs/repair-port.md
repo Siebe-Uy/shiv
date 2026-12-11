@@ -13,7 +13,8 @@ the engine uses to decode compiled Source 2 resources.
 | `mod_manager/vdata_history.rs` | `crates/shiv-repair/src/vdata_history.rs` |
 | `mod_manager/localization_overlay.rs` and `localization_overlay/` | `crates/shiv-repair/src/localization_overlay{.rs,/}` |
 | `mod_manager/repair_backup.rs` | `crates/shiv-repair/src/repair_backup.rs` (rewritten, see below) |
-| `src-tauri/assets/vdata-history.bin`, `localization-history.bin` (+ `.md`), `hero-model-bindings.json` | `crates/shiv-repair/assets/` (embedded with `include_bytes!`) |
+| `src-tauri/assets/vdata-history.bin` | `crates/shiv-repair/assets/vdata-history.bin.lzma2` (packed by `scripts/pack_vdata_history.py`, signed & published to `repair-data`, cached on demand) |
+| `src-tauri/assets/localization-history.bin` (+ `.md`), `hero-model-bindings.json` | `crates/shiv-repair/assets/` (embedded with `include_bytes!`) |
 | `packages/source2-model` | `crates/source2-model` |
 
 ## Adaptations
@@ -109,6 +110,11 @@ and app-data layout. Shiv's `analyze`/`apply` API (Task 9b) replaces it.
 `docs/upstream.json` records the upstream commit the copied code and assets
 were taken from and the upstream paths Shiv copied. The `Upstream watch`
 workflow compares them weekly and opens an issue when they change; after
-porting, set `commit` to the new upstream commit. The `API contract` workflow
+porting, set `commit` to the new upstream commit (and re-run
+`scripts/pack_vdata_history.py` if `vdata-history.bin` changed; pushing the
+updated `vdata-history.bin.lzma2` to `main` triggers
+`.github/workflows/vdata-history.yml` to minisign and publish it to the
+rolling `repair-data` release so existing Shiv installs pick it up without an
+app bump). The `API contract` workflow
 runs `crates/shiv-api/tests/live_api.rs` against the live Deadlock Mods API
 daily and opens an issue when the API stops matching Shiv's types.

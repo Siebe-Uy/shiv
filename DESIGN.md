@@ -101,7 +101,7 @@ Every screen reads from the resolved linear-sRGB `Palette` struct in `crates/shi
 ### Motion & Performance Budgets
 
 - Scroll-settled preview streaming (`MAX_COMPLETED = 24` decoded thumbnails per frame) and `GpuMemoryPolicy::Manual { block_size: 4..8 MiB }`.
-- Hardware ceilings enforced on `lea`: `<= 16 ms` frame budget (`0` frames over budget across 60 s full-catalog scroll), `< 1 ms` `CatalogIndex` query rebuilds, and `< 25 MB` AppImage release target.
+- Hardware ceilings enforced on `lea`: `<= 16 ms` frame budget (`0` frames over budget across 60 s full-catalog scroll), `< 1 ms` `CatalogIndex` query rebuilds, and `< 22 MB` AppImage release target.
 
 ---
 

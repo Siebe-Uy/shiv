@@ -165,7 +165,7 @@ unneeded `image` features enter `shiv-rune`'s runtime dependency graph.
 
 Process-lifetime `OnceLock` caches must either stay within an explicit budget
 in `docs/proof-plan.md` or release back to the OS when a batch finishes (`Weak`
-or scope-bound). `VdataHistoryIndex::embedded()` uses `Weak`, and
+or scope-bound). `VdataHistoryIndex::embedded()` loads the minisign-verified on-demand disk cache into a `Weak`, and
 `shiv-repair`'s `compiled_resource`, `observed_data`, and
 `animation_contract::cache` caches are released by `CacheScope` when the last
 active `analyze` or `apply` call finishes.

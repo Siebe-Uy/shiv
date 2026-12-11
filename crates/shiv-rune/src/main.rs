@@ -49,7 +49,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rune::{App, AppHandle, AppSpec, GpuMemoryPolicy, Tx, Waker};
+use rune::{App, AppHandle, AppSpec, GpuMemoryPolicy, Tx, Waker, WindowHandle};
 use shiv_app::builder_bridge::{BuilderBridge, BuilderKind, PendingBuilderUpload};
 use shiv_app::ipc::InstanceServer;
 use shiv_app::pack_store::PackStore;
@@ -175,6 +175,7 @@ pub(crate) struct State {
     pub(crate) builder_bridge: Arc<Mutex<Option<Arc<BuilderBridge>>>>,
     pub(crate) pending_builder_upload: Option<PendingBuilderModal>,
     pub(crate) handle: Option<AppHandle<State>>,
+    pub(crate) window_handle: Option<WindowHandle>,
     pub(crate) probe: ActiveProbe,
 }
 
@@ -219,6 +220,7 @@ impl State {
             builder_bridge: Arc::new(Mutex::new(None)),
             pending_builder_upload: None,
             handle: None,
+            window_handle: None,
             probe,
         }
     }
@@ -261,6 +263,9 @@ impl State {
         }
         if !self.boot.is_sample() && self.screen == Screen::Performance {
             self.perf.drop_heavy_caches();
+        }
+        if !self.boot.is_sample() && self.screen == Screen::Crosshair {
+            self.crosshair.drop_backdrop_cache();
         }
         self.screen = next;
         if !self.boot.is_sample() && next == Screen::CompLock {
@@ -469,6 +474,7 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.complock.drain_completed();
+    changed |= s.crosshair.poll_flash(std::time::Instant::now(), tx);
     if s.boot.is_live() && matches!(s.probe, ActiveProbe::None) {
         let now = std::time::Instant::now();
         changed |= if s.window_visible && s.window_focused {
@@ -546,6 +552,9 @@ fn on_app_rest(s: &mut State, _tx: &mut Tx) -> bool {
     }
     if s.screen != Screen::Performance {
         s.perf.drop_heavy_caches();
+    }
+    if s.screen != Screen::Crosshair {
+        s.crosshair.drop_backdrop_cache();
     }
     s.theme_cache.borrow_mut().take();
     shrink_index_scratch(&mut s.browse.filtered);
@@ -637,9 +646,11 @@ fn main() {
     }
 
     let handle = app.handle();
-    app = app.on_ready(move |_| {
+    app = app.on_ready(move |win| {
         let ready_handle = handle.clone();
+        let win_handle = win.clone();
         handle.update(move |s, _| {
+            s.window_handle = Some(win_handle);
             s.boot_from_ready(ready_handle);
         });
     });

@@ -415,6 +415,7 @@ pub(crate) fn repair_and_launch<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         "shiv-rune-repair-launch",
         || -> Result<(), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
+            crate::repair::worker::ensure_vdata_history_ready();
             let build = game_build(&paths).unwrap_or(0);
             let rep = scan(&paths, build).map_err(|e| e.to_string())?;
             let ids: Vec<String> = rep

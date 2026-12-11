@@ -7,12 +7,9 @@ use tempfile::tempdir;
 
 const HEADER: &str = "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:generic:version{7412167c-06e9-4698-aff2-e63eb59037e7} -->";
 
-/// Produced by `generateConfigString` in the old repo's
-/// `packages/crosshair/src/config-generator.ts` (run with bun) for `custom()`.
-const REFERENCE: &str = "citadel_crosshair_color_r 0; citadel_crosshair_color_g 255; citadel_crosshair_color_b 128; citadel_crosshair_pip_outline_border 1; citadel_crosshair_pip_gap_static true; citadel_crosshair_pip_opacity 0.8; citadel_crosshair_pip_width 2.5; citadel_crosshair_pip_height 12; citadel_crosshair_pip_gap -3; citadel_crosshair_dot_opacity 0; citadel_crosshair_dot_outline_opacity 0.5";
+const REFERENCE: &str = "citadel_crosshair_pip_gap -3; citadel_crosshair_pip_gap_static true; citadel_crosshair_pip_height 12; citadel_crosshair_pip_width 2.5; citadel_crosshair_pip_opacity 0.8; citadel_crosshair_pip_outline_border 1; citadel_crosshair_pip_outline_gap 0; citadel_crosshair_pip_outline_opacity 1; citadel_crosshair_dot_size 8; citadel_crosshair_dot_opacity 0; citadel_crosshair_dot_outline_border 2; citadel_crosshair_dot_outline_gap 0; citadel_crosshair_dot_outline_opacity 0.5; citadel_crosshair_color_r 0; citadel_crosshair_color_g 255; citadel_crosshair_color_b 128; citadel_crosshair_outline_color_r 0; citadel_crosshair_outline_color_g 0; citadel_crosshair_outline_color_b 0; citadel_crosshair_disable_hero_specific_crosshairs false";
 
-/// The same, for `DEFAULT_CROSSHAIR_CONFIG`.
-const REFERENCE_DEFAULT: &str = "citadel_crosshair_color_r 255; citadel_crosshair_color_g 255; citadel_crosshair_color_b 255; citadel_crosshair_pip_outline_border 0; citadel_crosshair_pip_gap_static false; citadel_crosshair_pip_opacity 1; citadel_crosshair_pip_width 4; citadel_crosshair_pip_height 16; citadel_crosshair_pip_gap 0; citadel_crosshair_dot_opacity 1; citadel_crosshair_dot_outline_opacity 1";
+const REFERENCE_DEFAULT: &str = "citadel_crosshair_pip_gap 5; citadel_crosshair_pip_gap_static true; citadel_crosshair_pip_height 10; citadel_crosshair_pip_width 2; citadel_crosshair_pip_opacity 1; citadel_crosshair_pip_outline_border 1; citadel_crosshair_pip_outline_gap 0; citadel_crosshair_pip_outline_opacity 1; citadel_crosshair_dot_size 8; citadel_crosshair_dot_opacity 0; citadel_crosshair_dot_outline_border 2; citadel_crosshair_dot_outline_gap 0; citadel_crosshair_dot_outline_opacity 0; citadel_crosshair_color_r 0; citadel_crosshair_color_g 255; citadel_crosshair_color_b 0; citadel_crosshair_outline_color_r 0; citadel_crosshair_outline_color_g 0; citadel_crosshair_outline_color_b 0; citadel_crosshair_disable_hero_specific_crosshairs false";
 
 fn custom() -> CrosshairConfig {
     CrosshairConfig {
@@ -21,7 +18,7 @@ fn custom() -> CrosshairConfig {
             g: 255,
             b: 128,
         },
-        pip_border: true,
+        pip_outline_border: 1.0,
         pip_gap_static: true,
         pip_opacity: 0.8,
         width: 2.5,
@@ -29,6 +26,7 @@ fn custom() -> CrosshairConfig {
         gap: -3.0,
         dot_opacity: 0.0,
         dot_outline_opacity: 0.5,
+        ..CrosshairConfig::default()
     }
 }
 
@@ -70,13 +68,22 @@ fn custom_lines(nl: &str, skip: &[&str]) -> String {
         ("crosshair_color_b", "128"),
         ("crosshair_color_g", "255"),
         ("crosshair_color_r", "0"),
+        ("crosshair_disable_hero_specific_crosshairs", "false"),
         ("crosshair_dot_opacity", "0"),
+        ("crosshair_dot_outline_border", "2"),
+        ("crosshair_dot_outline_gap", "0"),
         ("crosshair_dot_outline_opacity", "0.5"),
+        ("crosshair_dot_size", "8"),
+        ("crosshair_outline_color_b", "0"),
+        ("crosshair_outline_color_g", "0"),
+        ("crosshair_outline_color_r", "0"),
         ("crosshair_pip_gap", "-3"),
         ("crosshair_pip_gap_static", "true"),
         ("crosshair_pip_height", "12"),
         ("crosshair_pip_opacity", "0.8"),
         ("crosshair_pip_outline_border", "1"),
+        ("crosshair_pip_outline_gap", "0"),
+        ("crosshair_pip_outline_opacity", "1"),
         ("crosshair_pip_width", "2.5"),
         ("crosshair_themed", "false"),
     ]
@@ -107,8 +114,6 @@ fn apply_creates_both_settings_files_when_missing() {
     );
     assert_eq!(fs::read_to_string(&game_file).unwrap(), expected);
     assert_eq!(crosshair::load(&paths, &user).unwrap(), Some(custom()));
-    // Nothing existed before, so there is nothing to back up, and no
-    // autoexec.cfg is created.
     assert!(!user.join("local/citadel_hero_settings.lst.bak").exists());
     assert!(!paths.autoexec.exists());
 }
@@ -128,7 +133,6 @@ fn apply_changes_only_crosshair_values_and_keeps_everything_else() {
         custom_lines(nl, &["crosshair_pip_gap", "crosshair_themed"])
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), expected);
-    // A second apply of the same crosshair changes nothing.
     crosshair::apply(&paths, &user, &custom()).unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), expected);
 }
@@ -141,8 +145,6 @@ fn apply_backs_up_the_previous_files() {
     write(&crosshair::user_settings_path(&user), &old);
     write(&crosshair::game_settings_path(&paths), &old);
     crosshair::apply(&paths, &user, &custom()).unwrap();
-    // The Steam copy's backup sits in `local`, outside the cloud-synced
-    // `remote` folder.
     let user_bak = user.join("local/citadel_hero_settings.lst.bak");
     assert_eq!(fs::read_to_string(&user_bak).unwrap(), old);
     assert!(
@@ -154,7 +156,6 @@ fn apply_backs_up_the_previous_files() {
         .root
         .join("game/citadel/cfg/citadel_hero_settings.lst.bak");
     assert_eq!(fs::read_to_string(&game_bak).unwrap(), old);
-    // The backup is the file as it was just before each apply.
     let applied = fs::read_to_string(crosshair::user_settings_path(&user)).unwrap();
     crosshair::apply(&paths, &user, &CrosshairConfig::default()).unwrap();
     assert_eq!(fs::read_to_string(&user_bak).unwrap(), applied);
@@ -179,14 +180,15 @@ fn load_reads_quoted_and_bare_values() {
     write(
         &crosshair::user_settings_path(&user),
         format!(
-            "{HEADER}\n{{\n\tbase =\n\t{{\n\t\tcrosshair_color_r = 10\n\t\tcrosshair_pip_gap = \"4\"\n\t\tcrosshair_pip_outline_border = \"1\"\n\t\tcrosshair_pip_gap_static = true\n\t\tcrosshair_pip_width = \"wide\"\n\t}}\n}}\n"
+            "{HEADER}\n{{\n\tbase =\n\t{{\n\t\tcrosshair_color_r = 10\n\t\tcrosshair_pip_gap = \"4\"\n\t\tcrosshair_pip_outline_border = \"2\"\n\t\tcrosshair_pip_gap_static = true\n\t\tcrosshair_pip_width = \"wide\"\n\t}}\n}}\n"
         ),
     );
     let c = crosshair::load(&paths, &user).unwrap().unwrap();
     assert_eq!(c.color.r, 10);
     assert_eq!(c.color.g, 255, "missing keys keep the default");
     assert_eq!(c.gap, 4.0);
-    assert!(c.pip_border && c.pip_gap_static);
+    assert_eq!(c.pip_outline_border, 2.0);
+    assert!(c.pip_gap_static);
     assert_eq!(c.width, CrosshairConfig::default().width, "unparsable kept");
 }
 
@@ -221,7 +223,6 @@ fn unreadable_settings_are_left_alone() {
     );
     assert!(crosshair::load(&paths, &user).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), "not a kv3 file\n");
-    // Nothing else was written either.
     assert!(!crosshair::game_settings_path(&paths).exists());
     write(&file, b"\xff\xfe\x00");
     assert!(matches!(
@@ -238,7 +239,6 @@ fn a_failed_write_restores_the_files_already_written() {
     let old = format!("{HEADER}\n{{\n\tbase = {{}}\n}}\n");
     write(&game_file, &old);
     write(&crosshair::user_settings_path(&user), &old);
-    // The Steam copy's backup cannot be written: `local` is a file.
     write(&user.join("local"), "in the way");
     assert!(crosshair::apply(&paths, &user, &custom()).is_err());
     assert_eq!(fs::read_to_string(&game_file).unwrap(), old);
@@ -263,13 +263,30 @@ fn apply_removes_old_autoexec_crosshair_blocks_and_keeps_user_lines() {
     let bak = paths.autoexec.with_file_name("autoexec.cfg.bak");
     assert_eq!(fs::read_to_string(&bak).unwrap(), before);
 
-    // An autoexec.cfg without a crosshair block is not touched.
     let mine = "// === Shiv - Crosshair Settings (DO NOT EDIT) ===\nbind y jump\n";
     write(&paths.autoexec, mine);
     fs::remove_file(&bak).unwrap();
     crosshair::apply(&paths, &user, &custom()).unwrap();
     assert_eq!(fs::read_to_string(&paths.autoexec).unwrap(), mine);
     assert!(!bak.exists());
+}
+
+#[test]
+fn import_from_machine_convars_reads_live_game_cfg() {
+    let (_d, paths, _user) = fixture();
+    assert_eq!(
+        crosshair::import_from_machine_convars(&paths).unwrap(),
+        None
+    );
+    write(
+        &crosshair::machine_convars_path(&paths),
+        "\"config\"\n{\n\t\"convars\"\n\t{\n\t\t\"citadel_crosshair_dot_size\"\t\t\"8.301266\"\n\t\t\"citadel_crosshair_pip_width\"\t\t\"3\"\n\t}\n}\n",
+    );
+    let cfg = crosshair::import_from_machine_convars(&paths)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cfg.dot_size, 8.3);
+    assert_eq!(cfg.width, 3.0);
 }
 
 // --- Steam account choice -------------------------------------------------
@@ -310,7 +327,6 @@ fn touch(path: &Path, secs_ago: u64) {
 fn user_dir_is_the_account_steam_used_last() {
     let d = tempdir().unwrap();
     let steam = d.path();
-    // Account 1 is flagged MostRecent, but account 2's session file is newer.
     login_users(steam, &[(1, "\t\t\"MostRecent\"\t\t\"1\"\n"), (2, "")]);
     touch(&steam.join("userdata/1/config/localconfig.vdf"), 3600);
     touch(&steam.join("userdata/2/config/localconfig.vdf"), 10);
@@ -318,7 +334,6 @@ fn user_dir_is_the_account_steam_used_last() {
         crosshair::user_dir(steam).unwrap(),
         steam.join("userdata/2/1422450")
     );
-    // Without session files, the MostRecent flag decides.
     fs::remove_dir_all(steam.join("userdata")).unwrap();
     assert_eq!(
         crosshair::user_dir(steam).unwrap(),
