@@ -76,7 +76,7 @@ export const MAIN_FEATURES: MainFeature[] = [
   {
     title: 'Much faster and lighter than the competition',
     detail:
-      'Built as a native Rust GPU app instead of Electron or a WebView, Shiv beats both Deadlock Mod Manager and Grimoire by a wide margin on startup speed, memory, and background CPU. It opens in 44 ms, scrolls smoothly across the full catalog, and sits at ~0.008% CPU if you leave it open in the background. Runs on Linux and Windows, with Linux best tested today.',
+      'Built as a native Rust GPU app instead of Electron or a WebView, Shiv beats both Deadlock Mod Manager and Grimoire by a wide margin on startup speed, memory, and background CPU. It opens in 45 ms, scrolls smoothly across the full catalog, trims idle heap and VRAM down to 156 MB PSS / 63 MiB, and sits at ~0.008% CPU if you leave it open in the background. Runs on Linux and Windows, with Linux best tested today.',
     href: '#benchmarks',
     linkLabel: 'See the 3-way benchmarks',
   },
@@ -101,18 +101,18 @@ export const EXTRA_TOOLS: ExtraTool[] = [
   {
     name: 'Crosshair editor and profiles',
     detail:
-      'Live-preview crosshair builder, plus early profile support (note: profiles are not heavily tested yet).',
+      'Live-preview crosshair builder with 1x–6x zoom and backdrop toggles, plus symlink/junction profiles with cross-manager imports.',
   },
 ];
 
 export const BENCHMARK_META = {
-  shivVersion: '0.21.0',
+  shivVersion: '0.28.0',
   dmmVersion: '2.4.0',
   grimoireVersion: '1.35.1',
   environment:
-    'Measured on 2026-12-10 on NixOS Linux (Wayland/Hyprland, Ryzen 7 9800X3D, RTX 4090, 60 GiB RAM), median of 3 runs per app.',
+    'Measured on NixOS Linux (Wayland/Hyprland, Ryzen 7 9800X3D, RTX 4090, 60 GiB RAM), median of 3 runs per app (DMM & Grimoire on 2026-12-10; Shiv v0.28.0 re-measured on 2026-12-11).',
   methodology:
-    'Each app ran with an isolated copy of its warm catalog cache (Shiv on Browse with 13,811 mods, DMM on Dashboard, Grimoire on Installed). Full process trees including Electron and WebKit subprocesses were measured via systemd cgroups while left open in the background for 60 seconds.',
+    'Each app ran with an isolated copy of its warm catalog cache (Shiv on Browse, DMM on Dashboard, Grimoire on Installed). Full process trees including Electron and WebKit subprocesses were measured via systemd cgroups while left open in the background for 60 seconds.',
 };
 
 export const BENCHMARK_ROWS: BenchmarkRow[] = [
@@ -121,21 +121,21 @@ export const BENCHMARK_ROWS: BenchmarkRow[] = [
     note: 'Warm cache, exec to visible Wayland window',
     dmm: '203 ms',
     grimoire: '529 ms',
-    shiv: '44 ms',
+    shiv: '45 ms',
   },
   {
     metric: 'Foreground RAM (PSS / RSS)',
     note: 'Full process tree after 20 s',
     dmm: '836 MB / 1,133 MB',
     grimoire: '715 MB / 1,218 MB',
-    shiv: '175 MB / 259 MB',
+    shiv: '190 MB / 285 MB',
   },
   {
     metric: 'Background RAM (PSS / RSS)',
-    note: 'Left open on another workspace for 60 s',
+    note: 'Left open on another workspace for 60 s (trims C heap + GPU scratch)',
     dmm: '752 MB / 1,049 MB',
     grimoire: '594 MB / 1,099 MB',
-    shiv: '175 MB / 258 MB',
+    shiv: '156 MB / 251 MB',
   },
   {
     metric: 'Background CPU (60 s idle)',
@@ -149,7 +149,7 @@ export const BENCHMARK_ROWS: BenchmarkRow[] = [
     note: 'NVIDIA RTX 4090; DMM WebKitGTK mostly CPU-rasterizes',
     dmm: '6 MiB / 6 MiB',
     grimoire: '103 MiB / 103 MiB',
-    shiv: '65 MiB / 49 MiB',
+    shiv: '85 MiB / 63 MiB',
   },
   {
     metric: 'Processes / threads (BG)',
@@ -179,9 +179,9 @@ export const HONEST_GAPS: HonestGap[] = [
       'There is no 3D model or particle viewer, no Hero Locker, and no skin shuffle or VFX recoloring. Use Grimoire if skins and cosmetics are your main focus.',
   },
   {
-    title: 'Profiles are not well tested',
+    title: 'Profiles have less field mileage',
     detail:
-      'Profile switching and manager imports exist, but have not seen the real-world testing that DMM and Grimoire have.',
+      'Profile switching and cross-manager imports are covered by automated integration tests, but have not seen the years of real-world mileage that DMM and Grimoire have.',
   },
   {
     title: 'No community suite extras',
@@ -222,7 +222,7 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
     dimension: 'Profiles',
     dmm: 'Mature profiles, share codes, Interchange bundles',
     grimoire: 'Mature profiles, mp1: codes, .modprofile',
-    shiv: 'Supported (symlinks/junctions + imports), but early and not heavily tested yet',
+    shiv: 'Symlinks/junctions + imports (integration-tested, less field mileage)',
   },
   {
     category: 'Performance & config',
@@ -243,7 +243,7 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
     dimension: 'UI stack and speed',
     dmm: 'Tauri + React (WebKitGTK / WebView2); heavier CPU/RAM on Linux',
     grimoire: 'Electron + Chromium; 8 processes, higher RAM and VRAM',
-    shiv: 'Native Rust GPU UI (Rune); 44 ms startup, 175 MB PSS, 0.008% background CPU',
+    shiv: 'Native Rust GPU UI (Rune); 45 ms startup, 156 MB idle PSS (63 MiB VRAM), 0.008% background CPU',
   },
   {
     category: 'Maturity & extras',
@@ -500,7 +500,7 @@ export const FAQ_ITEMS: FaqEntry[] = [
     question: 'Do I need to launch Deadlock through Shiv every time?',
     answer: [
       'No. Once Shiv has installed your mods or applied CompLock and gameinfo.gi settings, you can launch Deadlock straight from Steam as usual.',
-      'If you do leave Shiv open in the background, it uses about 175 MB PSS and ~0.01% CPU on Linux.',
+      'If you do leave Shiv open in the background, it trims idle heap and VRAM down to about 156 MB PSS and ~0.008% CPU on Linux.',
     ],
   },
   {
@@ -515,7 +515,7 @@ export const FAQ_ITEMS: FaqEntry[] = [
     value: 'migration',
     question: 'Can I switch from Deadlock Mod Manager or Grimoire?',
     answer: [
-      'Yes. Shiv scans your existing Deadlock addons directory and adopts VPK files already on disk, and supports importing DMM, Grimoire, and Interchange formats. Note that profile switching is still early and less tested than in DMM or Grimoire.',
+      'Yes. Shiv scans your existing Deadlock addons directory and adopts VPK files already on disk, and supports importing DMM, Grimoire, and Interchange formats. Profile switching is backed by integration tests, though it has less long-term field mileage than DMM or Grimoire.',
     ],
   },
   {

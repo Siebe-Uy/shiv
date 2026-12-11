@@ -1,6 +1,6 @@
 # Screenshots
 
-Real captures of Shiv (`v0.21.0`) running natively on Linux (Wayland) in the Brass Noir theme.
+Real captures of Shiv (`v0.28.0`) running natively on Linux (Wayland) in the Brass Noir theme.
 
 ## CompLock Pack Studio
 
@@ -17,3 +17,11 @@ Real captures of Shiv (`v0.21.0`) running natively on Linux (Wayland) in the Bra
 ## Gameinfo.gi Editor
 
 ![Shiv Gameinfo.gi Editor](./assets/shiv-performance.webp)
+
+## Crosshair Studio
+
+![Shiv Crosshair Studio](./assets/shiv-crosshair.webp)
+
+## Settings & Theme Picker
+
+![Shiv Settings and Theme Picker](./assets/shiv-settings.webp)

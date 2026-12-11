@@ -35,6 +35,20 @@ const SAMPLE_SCREENS: ShowcaseScreen[] = [
     alt: 'Gameinfo.gi ConVar inspector in Shiv',
     caption: 'Search and edit gameinfo.gi ConVars or apply built-in FPS presets.',
   },
+  {
+    id: 'crosshair',
+    label: 'Crosshair Studio',
+    src: '/shiv/assets/shiv-crosshair.webp',
+    alt: 'Crosshair Studio in Shiv',
+    caption: 'Fine-tune reticles with 1x–6x preview zoom and backdrop toggles.',
+  },
+  {
+    id: 'settings',
+    label: 'Settings & Themes',
+    src: '/shiv/assets/shiv-settings.webp',
+    alt: 'Settings and Theme Picker in Shiv',
+    caption: 'Switch palettes and typography with the searchable Theme Picker.',
+  },
 ];
 
 const SLIDE_W = 1000;
@@ -150,6 +164,7 @@ test('agent discovers named Carousel controls and indicators', () => {
   expect(screen.getByRole('tablist', { name: 'Choose screenshot' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Previous screenshot' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Next screenshot' })).toBeTruthy();
+  expect(screen.getAllByRole('tab')).toHaveLength(6);
   expect(screen.getByRole('tab', { name: 'CompLock' }).getAttribute('aria-selected')).toBe('true');
 });
 
@@ -166,6 +181,14 @@ test('clicking indicators, next button, and play toggle updates carousel state c
   const gameinfoTab = screen.getByRole('tab', { name: 'Gameinfo.gi' });
   await user.click(gameinfoTab);
   expect(gameinfoTab.getAttribute('aria-selected')).toBe('true');
+
+  const crosshairTab = screen.getByRole('tab', { name: 'Crosshair Studio' });
+  await user.click(crosshairTab);
+  expect(crosshairTab.getAttribute('aria-selected')).toBe('true');
+
+  const settingsTab = screen.getByRole('tab', { name: 'Settings & Themes' });
+  await user.click(settingsTab);
+  expect(settingsTab.getAttribute('aria-selected')).toBe('true');
 
   const playToggle = screen.getByRole('button', { name: /^(Play|Pause)$/ });
   const before = playToggle.textContent?.trim();

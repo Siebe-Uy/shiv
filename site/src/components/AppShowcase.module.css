@@ -17,7 +17,7 @@
   display: inline-flex;
   flex-wrap: wrap;
   align-items: stretch;
-  gap: 0.35rem 0.5rem;
+  gap: 0.35rem;
 }
 
 .indicator {
@@ -33,7 +33,7 @@
   font-family: var(--font-body);
   font-size: var(--text-sm);
   font-weight: 500;
-  padding: 0.35rem 0.75rem 0;
+  padding: 0.35rem 0.55rem 0;
   white-space: nowrap;
   cursor: pointer;
   transition-property: color;
@@ -57,7 +57,7 @@
 .track {
   position: relative;
   width: 100%;
-  min-width: 68px;
+  min-width: 56px;
   height: 2px;
   background-color: var(--border);
   overflow: hidden;

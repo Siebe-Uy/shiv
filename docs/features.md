@@ -1,6 +1,6 @@
 # Features
 
-Shiv is a native Rust mod manager for Deadlock (`v0.21.0`) for Linux and Windows (best tested on Linux).
+Shiv is a native Rust mod manager for Deadlock (`v0.28.0`) for Linux and Windows (best tested on Linux).
 
 ## Installing and managing mods
 
@@ -19,7 +19,7 @@ Shiv is a native Rust mod manager for Deadlock (`v0.21.0`) for Linux and Windows
 
 ## Fast and lightweight
 
-- **Much faster than the competition:** Built as a native Rust GPU application (`rune` / `wgpu`) instead of Electron or a WebView, Shiv beats both Deadlock Mod Manager and Grimoire by a wide margin on startup speed (`44 ms` vs `203 ms` / `529 ms`), memory (`175 MB` PSS vs `752 MB` / `594 MB`), and background CPU (`0.008%` vs `6.04%` / `1.96%`). See [Benchmarks](perf-results.md) for the full 3-way results.
+- **Much faster than the competition:** Built as a native Rust GPU application (`rune` / `wgpu`) instead of Electron or a WebView, Shiv beats both Deadlock Mod Manager and Grimoire by a wide margin on startup speed (`45 ms` vs `203 ms` / `529 ms`), idle memory (`156 MB` PSS vs `752 MB` / `594 MB`), and background CPU (`0.008%` vs `6.04%` / `1.96%`). See [Benchmarks](perf-results.md) for the full results.
 - **Low background footprint:** Leaving Shiv open in the background uses near-zero CPU and minimal RAM. Once your mods are installed, you can also just launch Deadlock directly from Steam.
 
 ## Extra tools
@@ -28,5 +28,5 @@ Shiv is a native Rust mod manager for Deadlock (`v0.21.0`) for Linux and Windows
 - **Gameinfo.gi editor and FPS presets:** Don't want CompLock? Search and edit `gameinfo.gi` ConVars directly, or apply built-in presets (`Pretty`, `Balanced`, `Sweaty`, `Potato`).
 - **Themes and languages:** Switch between Brass Noir, CompLock, Cursed Jade, Statlocker, Deadchaps, or live System/Omarchy colors in dark or light mode across 8 languages (`en`, `de`, `nl`, `fr`, `es`, `ru`, `zh-hans`, `ja`).
 - **Post-patch repair and Vanilla launch:** Scan installed mods after game updates, preview and apply fixes (with undo), or launch Deadlock without mods in one click.
-- **Crosshair editor:** Live-preview crosshair builder written to your game config.
-- **Profiles (early):** Separate mod sets and cross-manager imports exist, though profile switching is not yet heavily tested.
+- **Crosshair editor:** Live-preview crosshair builder with selectable zoom levels (`1×`–`6×`), backdrop modes, and direct config writeback.
+- **Profiles:** Separate mod sets and cross-manager imports backed by integration tests, though real-world mileage is still newer than DMM or Grimoire.
