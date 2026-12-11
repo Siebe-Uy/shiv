@@ -6,12 +6,14 @@
 //! (`KeyValues` sites under `GameInfo/FileSystem/SearchPaths`, conditions resolved
 //! for the Windows game client) without its editing logic.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use kv_parser::{ParseOptions, SourceDocument, SourceKind};
+use kv_parser::{LineComment, ParseOptions, SourceDocument, SourceKind, SourceSite};
 use vpk_parser::{VpkError, VpkParser};
 
 use crate::addons::{self, PakKind, parse_pak};
@@ -385,8 +387,21 @@ fn check_gameinfo(paths: &GamePaths, findings: &mut Vec<Finding>) {
         ));
     }
     let text = String::from_utf8_lossy(&bytes);
-    match parse_gameinfo_doc(&text).and_then(|doc| mounted_shards_in(&doc)) {
-        Ok(mounted) => {
+    match parse_gameinfo_doc(&text).and_then(|doc| {
+        let mounted = mounted_shards_in(&doc)?;
+        let missing_boot = if mounted.contains(&1) {
+            missing_boot_mounts(&doc)?
+        } else {
+            Vec::new()
+        };
+        let missing_companion = if mounted.contains(&1) {
+            missing_companion_mounts(&doc, paths.gameinfo.parent())?
+        } else {
+            Vec::new()
+        };
+        Ok((mounted, missing_boot, missing_companion))
+    }) {
+        Ok((mounted, missing_boot, missing_companion)) => {
             if !mounted.contains(&1) {
                 findings.push(Finding::new(
                     FindingKind::MissingSearchPath,
@@ -405,6 +420,23 @@ fn check_gameinfo(paths: &GamePaths, findings: &mut Vec<Finding>) {
                         format!("SearchPaths has no active `Game {search_path}` entry"),
                     ));
                 }
+            }
+            if !missing_boot.is_empty() {
+                findings.push(Finding::new(
+                    FindingKind::MissingSearchPath,
+                    gameinfo,
+                    format!(
+                        "SearchPaths is missing required boot mounts ({})",
+                        missing_boot.join(", ")
+                    ),
+                ));
+            }
+            for search_path in missing_companion {
+                findings.push(Finding::new(
+                    FindingKind::MissingSearchPath,
+                    gameinfo,
+                    format!("SearchPaths has no active `Game {search_path}` entry"),
+                ));
             }
         }
         Err(e) => findings.push(Finding::new(
@@ -455,8 +487,179 @@ fn parse_gameinfo_doc(text: &str) -> Result<SourceDocument, kv_parser::KvError> 
     )
 }
 
+pub(crate) fn normalize_search_path(value: &str) -> Cow<'_, str> {
+    if !value.contains('\\') {
+        return Cow::Borrowed(value.trim_end_matches('/'));
+    }
+    let replaced = value.replace('\\', "/");
+    let trimmed = replaced.trim_end_matches('/');
+    if trimmed.len() == replaced.len() {
+        Cow::Owned(replaced)
+    } else {
+        Cow::Owned(trimmed.to_owned())
+    }
+}
+
+fn site_has_search_role<'a>(site: &'a SourceSite, want_role: &str) -> Option<&'a str> {
+    let [root, fs_key, sp, role] = site.path.as_slice() else {
+        return None;
+    };
+    let SourceKind::Scalar { value, .. } = &site.kind else {
+        return None;
+    };
+    if root.eq_ignore_ascii_case("GameInfo")
+        && fs_key.eq_ignore_ascii_case("FileSystem")
+        && sp.eq_ignore_ascii_case("SearchPaths")
+        && role.split('+').any(|r| r.eq_ignore_ascii_case(want_role))
+    {
+        Some(value.as_str())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn search_paths_object(
+    doc: &SourceDocument,
+) -> Result<Option<(usize, usize, usize)>, kv_parser::KvError> {
+    for site in &doc.sites {
+        let [root, fs_key, sp] = site.path.as_slice() else {
+            continue;
+        };
+        if root.eq_ignore_ascii_case("GameInfo")
+            && fs_key.eq_ignore_ascii_case("FileSystem")
+            && sp.eq_ignore_ascii_case("SearchPaths")
+            && let SourceKind::Object { open, close } = site.kind
+            && site.applies(client_symbol)?
+        {
+            return Ok(Some((site.key_start, open, close)));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn has_active_search_path(
+    doc: &SourceDocument,
+    want_role: &str,
+    want_path: &str,
+) -> Result<bool, kv_parser::KvError> {
+    for site in &doc.sites {
+        let Some(value) = site_has_search_role(site, want_role) else {
+            continue;
+        };
+        if normalize_search_path(value).eq_ignore_ascii_case(want_path)
+            && site.applies(client_symbol)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn mounts_any_addons_in(doc: &SourceDocument) -> Result<bool, kv_parser::KvError> {
+    for site in &doc.sites {
+        let Some(value) = site_has_search_role(site, "Game") else {
+            continue;
+        };
+        let norm = normalize_search_path(value);
+        let is_addons = norm.eq_ignore_ascii_case(ADDONS_SEARCH_PATH)
+            || (norm.len() > ADDONS_SEARCH_PATH.len()
+                && norm[..ADDONS_SEARCH_PATH.len()].eq_ignore_ascii_case(ADDONS_SEARCH_PATH)
+                && norm.as_bytes()[ADDONS_SEARCH_PATH.len()] == b'/');
+        if is_addons && site.applies(client_symbol)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn search_paths_fences(
+    comments: &[LineComment],
+    body: &Range<usize>,
+) -> Vec<Range<usize>> {
+    const DMM_V2_START: &str = "// Deadlock Mod Manager - Start (SearchPaths v2)";
+    const DMM_V2_INLINE_START: &str = "// Deadlock Mod Manager - Start (SearchPaths v2, inline)";
+    const DMM_V2_END: &str = "// Deadlock Mod Manager (SearchPaths v2) - End";
+    const DMM_V2_TAG: &str = "// Deadlock Mod Manager (SearchPaths v2)";
+
+    let mut stack: Vec<(&str, usize)> = Vec::new();
+    let mut fences = Vec::new();
+    for comment in comments.iter().filter(|c| body.contains(&c.start)) {
+        if comment.text == DMM_V2_START || comment.text == DMM_V2_INLINE_START {
+            stack.push((DMM_V2_TAG, comment.start));
+        } else if comment.text == DMM_V2_END {
+            if stack.last().is_some_and(|(open, _)| *open == DMM_V2_TAG)
+                && let Some((_, start)) = stack.pop()
+                && stack.is_empty()
+            {
+                fences.push(start..comment.start);
+            }
+        } else if let Some(name) = [" BEGIN", " START", " - Start"]
+            .iter()
+            .find_map(|suffix| comment.text.strip_suffix(suffix))
+        {
+            stack.push((name, comment.start));
+        } else if let Some(name) = [" END", " - End"]
+            .iter()
+            .find_map(|suffix| comment.text.strip_suffix(suffix))
+            && stack.last().is_some_and(|(open, _)| *open == name)
+            && let Some((_, start)) = stack.pop()
+            && stack.is_empty()
+        {
+            fences.push(start..comment.start);
+        }
+    }
+    if let Some((_, start)) = stack.first() {
+        fences.push(*start..body.end);
+    }
+    fences
+}
+
+pub(crate) fn step_outside_fence(fences: &[Range<usize>], at: usize) -> usize {
+    fences
+        .iter()
+        .find(|fence| fence.start < at && at <= fence.end)
+        .map_or(at, |fence| fence.start)
+}
+
+fn missing_boot_mounts(doc: &SourceDocument) -> Result<Vec<String>, kv_parser::KvError> {
+    const REQUIRED: [(&str, &str); 4] = [
+        ("Mod", "citadel"),
+        ("Write", "citadel"),
+        ("Mod", "core"),
+        ("Write", "core"),
+    ];
+    let mut missing = Vec::new();
+    for (role, path) in REQUIRED {
+        if !has_active_search_path(doc, role, path)? {
+            missing.push(format!("{role} {path}"));
+        }
+    }
+    Ok(missing)
+}
+
+fn missing_companion_mounts(
+    doc: &SourceDocument,
+    citadel_dir: Option<&Path>,
+) -> Result<Vec<&'static str>, kv_parser::KvError> {
+    const COMPANIONS: [(&str, &str); 3] = [
+        ("grimoire", "citadel/grimoire"),
+        ("addons1", "citadel/addons1"),
+        ("deadworks_addons/vpks", "citadel/deadworks_addons/vpks"),
+    ];
+    let Some(citadel) = citadel_dir else {
+        return Ok(Vec::new());
+    };
+    let mut missing = Vec::new();
+    for (rel_dir, search_path) in COMPANIONS {
+        if citadel.join(rel_dir).is_dir() && !has_active_search_path(doc, "Game", search_path)? {
+            missing.push(search_path);
+        }
+    }
+    Ok(missing)
+}
+
 fn shard_of_search_path(value: &str) -> Option<u32> {
-    let trimmed = value.trim_end_matches('/');
+    let trimmed = normalize_search_path(value);
     if trimmed.eq_ignore_ascii_case(ADDONS_SEARCH_PATH) {
         return Some(1);
     }
@@ -475,18 +678,10 @@ fn shard_of_search_path(value: &str) -> Option<u32> {
 pub(crate) fn mounted_shards_in(doc: &SourceDocument) -> Result<BTreeSet<u32>, kv_parser::KvError> {
     let mut shards = BTreeSet::new();
     for site in &doc.sites {
-        let [root, fs_key, sp, role] = site.path.as_slice() else {
+        let Some(value) = site_has_search_role(site, "Game") else {
             continue;
         };
-        let SourceKind::Scalar { value, .. } = &site.kind else {
-            continue;
-        };
-        let is_game = role.split('+').any(|r| r.eq_ignore_ascii_case("Game"));
-        if root.eq_ignore_ascii_case("GameInfo")
-            && fs_key.eq_ignore_ascii_case("FileSystem")
-            && sp.eq_ignore_ascii_case("SearchPaths")
-            && is_game
-            && let Some(shard) = shard_of_search_path(value)
+        if let Some(shard) = shard_of_search_path(value)
             && site.applies(client_symbol)?
         {
             shards.insert(shard);
@@ -503,6 +698,7 @@ pub(crate) fn mounts_addons_in(doc: &SourceDocument) -> Result<bool, kv_parser::
 
 /// True when `GameInfo/FileSystem/SearchPaths` holds a `Game` (or `Game+...`)
 /// entry for `citadel/addons` that applies to the Windows client.
+#[cfg(test)]
 pub(crate) fn mounts_addons(text: &str) -> Result<bool, kv_parser::KvError> {
     let doc = parse_gameinfo_doc(text)?;
     mounts_addons_in(&doc)

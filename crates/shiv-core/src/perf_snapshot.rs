@@ -4,15 +4,14 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::Path;
 
 use kv_parser::{SourceDocument, SourceKind};
 
 use crate::game::GamePaths;
 use crate::perf::{
     BACKUP_SUFFIX, ConfigEntry, OFF_TAG, ORIGINAL_SUFFIX, PerfError, edit, edit_error, io_err,
-    lock_gameinfo, parse_doc, parse_entry_line, path_key, read_text, rel, resolve, sibling,
-    split_lines, store_gameinfo_record, values_equal, write_atomic,
+    lock_gameinfo, parse_doc, parse_entry_line, path_key, preserve_live_search_paths, read_text,
+    rel, resolve, sibling, split_lines, store_gameinfo_record, values_equal, write_atomic,
 };
 
 struct ScalarMap {
@@ -154,24 +153,6 @@ pub fn diff_from_original(paths: &GamePaths) -> Result<Vec<ConfigEntry>, PerfErr
     Ok(diff)
 }
 
-fn ensure_addons_mount_if_live(
-    path: &Path,
-    live_text: &str,
-    next_text: String,
-) -> Result<String, PerfError> {
-    let live_mounted = crate::health::mounts_addons(live_text)
-        .map_err(|err| PerfError::unparsable(path, err.to_string()))?;
-    if !live_mounted {
-        return Ok(next_text);
-    }
-    match crate::mount::with_addons_mount(&next_text)
-        .map_err(|err| PerfError::unparsable(path, err.to_string()))?
-    {
-        Some(mounted) => Ok(mounted),
-        None => Ok(next_text),
-    }
-}
-
 /// Apply `entries` on top of `gameinfo.gi.shiv-orig` (or the live file when
 /// `.shiv-orig` does not yet exist), preserving the `citadel/addons` mount.
 /// Passing an empty `entries` slice restores stock settings cleanly.
@@ -196,7 +177,7 @@ pub fn apply_from_original(paths: &GamePaths, entries: &[ConfigEntry]) -> Result
     };
 
     let edited = edit(&path, &base_text, entries)?;
-    let next = ensure_addons_mount_if_live(&path, &live_text, edited)?;
+    let next = preserve_live_search_paths(&path, &live_text, &path, edited)?;
     if next == live_text {
         return Ok(());
     }

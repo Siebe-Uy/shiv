@@ -1,5 +1,6 @@
 //! `gameinfo.gi` resolution, backups, classification, and read/apply entrypoints.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::game::GamePaths;
 
 use super::catalog::path_key;
-use super::edit::{edit, has_addons_path, search_block, search_entries, write_atomic};
+use super::edit::{edit, write_atomic};
 use super::{BACKUP_SUFFIX, ConfigEntry, GAMEINFO_RECORD, ORIGINAL_SUFFIX, PerfError, io_err};
 
 static GAMEINFO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -160,18 +161,9 @@ pub fn restore_original(paths: &GamePaths) -> Result<bool, PerfError> {
         return Ok(false);
     };
     let text = read_text(&path)?;
-    let mut restored = read_text(backup)?;
+    let restored = read_text(backup)?;
     let _ = parse_doc(backup, &restored)?;
-    let current_mounted = crate::health::mounts_addons(&text)
-        .map_err(|err| PerfError::unparsable(&path, err.to_string()))?;
-    if current_mounted {
-        if let Some(mounted) = crate::mount::with_addons_mount(&restored)
-            .map_err(|err| PerfError::unparsable(backup, err.to_string()))?
-        {
-            restored = mounted;
-        }
-        let _ = parse_doc(backup, &restored)?;
-    }
+    let restored = preserve_live_search_paths(&path, &text, backup, restored)?;
     if let Some(error) = edit_error(&path) {
         return Err(if error.kind() == io::ErrorKind::PermissionDenied {
             PerfError::ReadOnly(path)
@@ -332,6 +324,62 @@ pub fn gameinfo_stamp(text: &str) -> GameinfoStamp {
     }
 }
 
+fn normalize_eol(text: &str, crlf: bool) -> Cow<'_, str> {
+    if crlf {
+        if !text.contains('\n')
+            || text
+                .match_indices('\n')
+                .all(|(i, _)| i > 0 && text.as_bytes()[i - 1] == b'\r')
+        {
+            Cow::Borrowed(text)
+        } else {
+            Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
+        }
+    } else if text.contains("\r\n") {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Splice the live `FileSystem/SearchPaths` `{ ... }` block into `target_text`
+/// so perf restores and profile switches keep Grimoire, DMM, Deadworks, and
+/// user search paths intact.
+pub(crate) fn preserve_live_search_paths(
+    live_path: &Path,
+    live_text: &str,
+    target_path: &Path,
+    target_text: String,
+) -> Result<String, PerfError> {
+    let live_doc = parse_doc(live_path, live_text)?;
+    let target_doc = parse_doc(target_path, &target_text)?;
+    let unparsable_live = |e: kv_parser::KvError| PerfError::unparsable(live_path, e.to_string());
+    let unparsable_target =
+        |e: kv_parser::KvError| PerfError::unparsable(target_path, e.to_string());
+    let live_sp = crate::health::search_paths_object(&live_doc).map_err(unparsable_live)?;
+    let target_sp = crate::health::search_paths_object(&target_doc).map_err(unparsable_target)?;
+    let live_mounted = crate::health::mounts_addons_in(&live_doc).map_err(unparsable_live)?;
+    if let (Some((_, l_open, l_close)), Some((_, t_open, t_close))) = (live_sp, target_sp) {
+        let live_block = &live_text[l_open..=l_close];
+        let normalized_block = normalize_eol(live_block, target_text.contains("\r\n"));
+        let mut out = String::with_capacity(
+            target_text.len() - (t_close + 1 - t_open) + normalized_block.len(),
+        );
+        out.push_str(&target_text[..t_open]);
+        out.push_str(&normalized_block);
+        out.push_str(&target_text[t_close + 1..]);
+        let _ = parse_doc(target_path, &out)?;
+        return Ok(out);
+    }
+    if live_mounted && target_sp.is_none() {
+        return Err(PerfError::unparsable(
+            target_path,
+            "gameinfo.gi has no FileSystem/SearchPaths section".to_owned(),
+        ));
+    }
+    Ok(target_text)
+}
+
 /// CompLock's `Gi` choice (Core.cs): [`paths_same`] is `Ok`; otherwise a
 /// recorded write whose size and CRC match `current` is `Outdated`; otherwise
 /// an addons mount is `Edited` and its absence is `Reset`.
@@ -348,7 +396,11 @@ pub fn classify_gameinfo(
     if written.is_some_and(|w| w == stamp) {
         return GameinfoState::Outdated;
     }
-    if has_addons_path(current) {
+    let has_addons = SourceDocument::parse(current, parse_options())
+        .ok()
+        .and_then(|doc| crate::health::mounts_any_addons_in(&doc).ok())
+        .unwrap_or(false);
+    if has_addons {
         GameinfoState::Edited
     } else {
         GameinfoState::Reset
@@ -362,18 +414,24 @@ pub fn paths_same(current: &str, expected: &str) -> bool {
     if current == expected {
         return true;
     }
-    let Some((cs, ce)) = search_block(current) else {
+    let Ok(current_doc) = SourceDocument::parse(current, parse_options()) else {
         return false;
     };
-    let Some((es, ee)) = search_block(expected) else {
+    let Ok(expected_doc) = SourceDocument::parse(expected, parse_options()) else {
         return false;
     };
-    if current[..cs] != expected[..es] || current[ce..] != expected[ee..] {
+    let Ok(Some((c_start, _, c_close))) = crate::health::search_paths_object(&current_doc) else {
+        return false;
+    };
+    let Ok(Some((e_start, _, e_close))) = crate::health::search_paths_object(&expected_doc) else {
+        return false;
+    };
+    if current[..c_start] != expected[..e_start]
+        || current[c_close + 1..] != expected[e_close + 1..]
+    {
         return false;
     }
-    search_entries(&current[cs..ce])
-        .iter()
-        .any(|e| e.key == "game" && e.path == "citadel/addons")
+    crate::health::mounts_addons_in(&current_doc).unwrap_or(false)
 }
 
 /// The record from the last [`store_gameinfo_record`], if it is readable.

@@ -8,6 +8,7 @@
 //! call at any time, so Shiv also calls it at startup in case a session ended
 //! without it (a crash, a power cut).
 
+use std::borrow::Cow;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,29 +16,56 @@ use std::path::{Path, PathBuf};
 use crate::game::GamePaths;
 
 /// Whether one `gameinfo.gi` line mounts mods: the `Game` keyword, blanks,
-/// then `citadel/addons`, `citadel/addons2`..=`citadel/addons10`, or
-/// `citadel/shiv_repair`, optionally with a trailing slash or `//` comment.
+/// then `citadel/addons`, `citadel/addons1`..=`citadel/addons10`,
+/// `citadel/grimoire`, or `citadel/shiv_repair`, optionally quoted, with
+/// forward/backslashes, trailing slash, or `//` comment.
 fn is_mod_mount(line: &str) -> bool {
     let Some(rest) = mount_path_of(line) else {
         return false;
     };
-    if matches!(rest, "addons" | "shiv_repair") {
+    if rest.eq_ignore_ascii_case("addons")
+        || rest.eq_ignore_ascii_case("shiv_repair")
+        || rest.eq_ignore_ascii_case("grimoire")
+    {
         return true;
     }
     rest.strip_prefix("addons")
+        .or_else(|| rest.strip_prefix("ADDONS"))
         .and_then(|n| n.parse::<u32>().ok())
-        .is_some_and(|n| (2..=crate::addons::MAX_SHARDS).contains(&n))
+        .is_some_and(|n| (1..=crate::addons::MAX_SHARDS).contains(&n))
 }
 
 /// The search path a `gameinfo.gi` line mounts: the segment after the
-/// `Game` keyword, without a trailing slash or `//` comment. `None` for
-/// lines with no path to mount.
-fn mount_path_of(line: &str) -> Option<&str> {
-    let path = after_keyword(line.trim_start(), "Game")?.trim_start();
-    let path = before_comment(path).trim_end();
-    let path = path.strip_suffix('/').unwrap_or(path);
-    let (root, rest) = path.split_once('/')?;
-    root.eq_ignore_ascii_case("citadel").then_some(rest)
+/// `Game` keyword, without quotes, trailing slash, or `//` comment. `None`
+/// for lines with no path to mount.
+fn mount_path_of(line: &str) -> Option<Cow<'_, str>> {
+    let trimmed = line.trim_start();
+    let rest = if let Some(quoted) = trimmed.strip_prefix('"') {
+        let head = quoted.get(..4)?;
+        if !head.eq_ignore_ascii_case("Game") || !quoted.get(4..)?.starts_with('"') {
+            return None;
+        }
+        quoted[5..].trim_start()
+    } else {
+        after_keyword(trimmed, "Game")?.trim_start()
+    };
+    let path = before_comment(rest).trim_end();
+    let path = if let Some(inner) = path.strip_prefix('"') {
+        let end = inner.find('"')?;
+        &inner[..end]
+    } else {
+        path.split_whitespace().next()?
+    };
+    let norm = crate::health::normalize_search_path(path);
+    let (root, _) = norm.split_once('/')?;
+    if !root.eq_ignore_ascii_case("citadel") {
+        return None;
+    }
+    let tail_start = root.len() + 1;
+    match norm {
+        Cow::Borrowed(s) => Some(Cow::Borrowed(&s[tail_start..])),
+        Cow::Owned(s) => Some(Cow::Owned(s[tail_start..].to_owned())),
+    }
 }
 
 /// The part of `text` before its `//` comment, or all of it.
@@ -216,6 +244,21 @@ mod tests {
         let (_dir, paths) = setup("Game citadel\n");
         enable(&paths).unwrap();
         assert!(!is_active(&paths));
+    }
+
+    #[test]
+    fn strips_quoted_grimoire_and_addons1_mounts_and_restores_verbatim() {
+        let text = "GameInfo\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tGame\t\t\t\tcitadel/grimoire\r\n\t\t\t\"GAME\"\t\t\t\t\"citadel\\addons\"\r\n\t\t\tGame\t\t\t\tcitadel/addons1\r\n\t\t\tGame\t\t\t\tcitadel/dmm_localization_default\r\n\t\t\tGame\t\t\t\tcitadel\r\n\t\t}\r\n\t}\r\n}\r\n";
+        let (_dir, paths) = setup(text);
+        enable(&paths).unwrap();
+        let vanilla_text = fs::read_to_string(&paths.gameinfo).unwrap();
+        assert!(!vanilla_text.contains("citadel/grimoire"));
+        assert!(!vanilla_text.contains("citadel\\addons"));
+        assert!(!vanilla_text.contains("citadel/addons1"));
+        assert!(vanilla_text.contains("citadel/dmm_localization_default"));
+        assert!(vanilla_text.contains("Game\t\t\t\tcitadel\r\n"));
+        restore(&paths).unwrap();
+        assert_eq!(fs::read_to_string(&paths.gameinfo).unwrap(), text);
     }
 
     fn setup(text: &str) -> (tempfile::TempDir, GamePaths) {

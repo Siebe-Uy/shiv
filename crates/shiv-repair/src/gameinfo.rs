@@ -10,8 +10,13 @@
 //! `shiv_core::health`, and the edit is a single inserted line; nothing else
 //! in the file changes.
 
+use std::borrow::Cow;
+use std::ops::Range;
+
 use crate::error::RepairError;
-use kv_parser::{ParseOptions, SourceDocument, SourceKind, SourceSite, line_end, line_start};
+use kv_parser::{
+    LineComment, ParseOptions, SourceDocument, SourceKind, SourceSite, line_end, line_start,
+};
 use shiv_core::health::{ADDONS_SEARCH_PATH, client_symbol};
 
 /// Folder under `game/citadel` that holds the repair package.
@@ -33,7 +38,7 @@ fn parse(text: &str) -> Result<SourceDocument, RepairError> {
 
 /// The value of an active `Game` (or `Game+...`) search path entry, if `site`
 /// is one.
-fn active_game_path(site: &SourceSite) -> Result<Option<&str>, RepairError> {
+fn active_game_path(site: &SourceSite) -> Result<Option<Cow<'_, str>>, RepairError> {
     let [root, fs_key, sp, role] = site.path.as_slice() else {
         return Ok(None);
     };
@@ -51,7 +56,81 @@ fn active_game_path(site: &SourceSite) -> Result<Option<&str>, RepairError> {
     let applies = site
         .applies(client_symbol)
         .map_err(|error| RepairError::Gameinfo(format!("gameinfo.gi condition: {error}")))?;
-    Ok(applies.then(|| value.trim_end_matches('/')))
+    if !applies {
+        return Ok(None);
+    }
+    if value.contains('\\') {
+        Ok(Some(Cow::Owned(
+            value.replace('\\', "/").trim_end_matches('/').to_owned(),
+        )))
+    } else {
+        Ok(Some(Cow::Borrowed(value.trim_end_matches('/'))))
+    }
+}
+
+fn search_paths_body(doc: &SourceDocument) -> Result<Option<Range<usize>>, RepairError> {
+    for site in &doc.sites {
+        let [root, fs_key, sp] = site.path.as_slice() else {
+            continue;
+        };
+        if root.eq_ignore_ascii_case("GameInfo")
+            && fs_key.eq_ignore_ascii_case("FileSystem")
+            && sp.eq_ignore_ascii_case("SearchPaths")
+            && let SourceKind::Object { open, close } = site.kind
+            && site
+                .applies(client_symbol)
+                .map_err(|error| RepairError::Gameinfo(format!("gameinfo.gi condition: {error}")))?
+        {
+            return Ok(Some(open + 1..close));
+        }
+    }
+    Ok(None)
+}
+
+fn search_paths_fences(comments: &[LineComment], body: &Range<usize>) -> Vec<Range<usize>> {
+    const DMM_V2_START: &str = "// Deadlock Mod Manager - Start (SearchPaths v2)";
+    const DMM_V2_INLINE_START: &str = "// Deadlock Mod Manager - Start (SearchPaths v2, inline)";
+    const DMM_V2_END: &str = "// Deadlock Mod Manager (SearchPaths v2) - End";
+    const DMM_V2_TAG: &str = "// Deadlock Mod Manager (SearchPaths v2)";
+
+    let mut stack: Vec<(&str, usize)> = Vec::new();
+    let mut fences = Vec::new();
+    for comment in comments.iter().filter(|c| body.contains(&c.start)) {
+        if comment.text == DMM_V2_START || comment.text == DMM_V2_INLINE_START {
+            stack.push((DMM_V2_TAG, comment.start));
+        } else if comment.text == DMM_V2_END {
+            if stack.last().is_some_and(|(open, _)| *open == DMM_V2_TAG)
+                && let Some((_, start)) = stack.pop()
+                && stack.is_empty()
+            {
+                fences.push(start..comment.start);
+            }
+        } else if let Some(name) = [" BEGIN", " START", " - Start"]
+            .iter()
+            .find_map(|suffix| comment.text.strip_suffix(suffix))
+        {
+            stack.push((name, comment.start));
+        } else if let Some(name) = [" END", " - End"]
+            .iter()
+            .find_map(|suffix| comment.text.strip_suffix(suffix))
+            && stack.last().is_some_and(|(open, _)| *open == name)
+            && let Some((_, start)) = stack.pop()
+            && stack.is_empty()
+        {
+            fences.push(start..comment.start);
+        }
+    }
+    if let Some((_, start)) = stack.first() {
+        fences.push(*start..body.end);
+    }
+    fences
+}
+
+fn step_outside_fence(fences: &[Range<usize>], at: usize) -> usize {
+    fences
+        .iter()
+        .find(|fence| fence.start < at && at <= fence.end)
+        .map_or(at, |fence| fence.start)
 }
 
 /// True when `text` mounts the repair package.
@@ -92,11 +171,14 @@ pub fn with_overlay(text: &str) -> Result<Option<String>, RepairError> {
             addons = Some(site.key_start);
         }
     }
-    let Some(key_start) = addons else {
+    let Some(raw_key_start) = addons else {
         return Err(RepairError::Gameinfo(format!(
             "gameinfo.gi has no active `Game {ADDONS_SEARCH_PATH}` search path, so mods do not load"
         )));
     };
+    let fences = search_paths_body(&doc)?
+        .map_or_else(Vec::new, |body| search_paths_fences(&doc.comments, &body));
+    let key_start = step_outside_fence(&fences, raw_key_start);
     let start = line_start(text, key_start);
     let indent = &text[start..key_start];
     let mut out = String::with_capacity(text.len() + 64);
@@ -290,5 +372,20 @@ mod tests {
             )
         );
         assert!(!mounts_overlay(&removed).unwrap());
+    }
+
+    #[test]
+    fn steps_outside_dmm_v2_fence_and_normalizes_backslashes() {
+        let dmm = "\"GameInfo\"\n{\n\tFileSystem\n\t{\n\t\tSearchPaths\n\t\t{\n\t\t\tGame_UILanguage\tcitadel_*LANGUAGE*\n\t\t\t// Deadlock Mod Manager - Start (SearchPaths v2)\n\t\t\tGame\t\tcitadel\\addons // dmm-search-path\n\t\t\tMod\t\t\"citadel\" // dmm-search-path\n\t\t\tWrite\t\t\"citadel\" // dmm-search-path\n\t\t\t// Deadlock Mod Manager (SearchPaths v2) - End\n\t\t\tGame\t\tcitadel\n\t\t}\n\t}\n}\n";
+        let edited = with_overlay(dmm).unwrap().unwrap();
+        assert!(
+            edited
+                .find("Game                citadel/shiv_repair")
+                .unwrap()
+                < edited
+                    .find("// Deadlock Mod Manager - Start (SearchPaths v2)")
+                    .unwrap()
+        );
+        assert_eq!(without_overlay(&edited).unwrap().as_deref(), Some(dmm));
     }
 }
