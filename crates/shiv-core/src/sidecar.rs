@@ -34,7 +34,7 @@ pub enum SidecarError {
         source: serde_json::Error,
     },
     #[error(transparent)]
-    Addons(#[from] AddonsError),
+    Addons(Box<AddonsError>),
     #[error("no such mod, or it is already managed by Shiv")]
     NotAdoptable,
     #[error("pak number {0} is outside 01..=99")]
@@ -52,6 +52,18 @@ pub enum SidecarError {
     #[error("reorder list does not match the movable mods on disk")]
     InvalidReorder,
 }
+
+impl From<AddonsError> for SidecarError {
+    fn from(err: AddonsError) -> Self {
+        Self::Addons(Box::new(err))
+    }
+}
+
+// Windows `PathBuf` (`Wtf8Buf`) is 32 B, so two `{ path, source }` variants take 48 B.
+#[cfg(all(target_pointer_width = "64", not(windows)))]
+const _: () = assert!(std::mem::size_of::<SidecarError>() <= 40);
+#[cfg(all(target_pointer_width = "64", windows))]
+const _: () = assert!(std::mem::size_of::<SidecarError>() <= 48);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidecar {

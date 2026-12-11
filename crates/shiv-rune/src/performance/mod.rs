@@ -69,7 +69,10 @@ pub(crate) struct PackTransfer {
 }
 
 /// Complete state shared between `CompLock` and `Gameinfo.gi` (`Performance`) screens.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent builder, backup, confirmation, and apply state flags"
+)]
 pub(crate) struct PerfState {
     pub(crate) installed_packs: BTreeMap<String, InstalledPackInfo>,
     pub(crate) builder_hpbars: Option<BuilderPak>,
@@ -271,7 +274,10 @@ impl PerfState {
         }
     }
 
-    #[allow(clippy::option_option)]
+    #[allow(
+        clippy::option_option,
+        reason = "outer Option = staged edit present, inner Option = Some(value) vs None (unset convar)"
+    )]
     pub(super) fn convar_state(&self, name: &str) -> (Option<&str>, Option<Option<&str>>) {
         let current = self.current_map.get(name).and_then(Option::as_deref);
         let pending = self.pending_map.get(name).map(Option::as_deref);

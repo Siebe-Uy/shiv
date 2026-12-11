@@ -3,12 +3,13 @@
 mod cards;
 mod damage_anim;
 mod fov_receipt;
+mod preview;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-pub(crate) use cards::builder_confirm_dialog;
 use damage_anim::DamageAnimPlayer;
+pub(crate) use preview::builder_confirm_dialog;
 use rune::tok::TextStyle;
 use rune::{El, ScrollSpec, col, row};
 use rune_kit::{Kit, ScrollBar};
@@ -103,7 +104,10 @@ pub(crate) struct ManifestEntry {
 }
 
 /// Interactive state for the CompLock Pack Studio screen.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent HUD toggles and window/process liveness flags"
+)]
 pub(crate) struct CompLockState {
     pub(crate) pack_store: Arc<PackStore>,
     pub(crate) pack: Arc<PackLoad>,
@@ -507,7 +511,6 @@ pub(crate) fn resolve_manifest(
     (list, resolved.total_bytes)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_feed_banners<S: 'static>(
     state: &CompLockState,
     perf: &PerfState,
@@ -623,7 +626,7 @@ fn build_feed<S: 'static>(
             ));
         }
     }
-    feed.child(cards::web_configurators_card::<S>(
+    feed.child(preview::web_configurators_card::<S>(
         perf,
         game_running,
         p,
@@ -633,7 +636,6 @@ fn build_feed<S: 'static>(
 }
 
 /// Renders the CompLock Pack Studio screen with real pack deployment and pending `gameinfo.gi` staging.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn view<S: 'static>(
     state: &CompLockState,
     perf: &PerfState,

@@ -320,9 +320,11 @@ impl NativeSourceClient {
                         if res.is_err() {
                             abort.store(true, Ordering::Relaxed);
                         }
-                        if let Ok(mut slot) = slots[idx].lock() {
-                            *slot = Some(res);
-                        }
+                        let mut slot = slots[idx]
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        *slot = Some(res);
+                        drop(slot);
                     }
                 });
             }

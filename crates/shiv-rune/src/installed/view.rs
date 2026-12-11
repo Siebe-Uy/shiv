@@ -1,8 +1,6 @@
 //! Installed Mods header, filter toolbar, bulk-action bar, virtualized Grid/List body,
 //! and overlay dialogs (Reorder, Link to GameBanana, Delete confirm, Edit, Restore, Conflicts).
 
-use std::sync::atomic::Ordering;
-
 use rune::tok::{radius, type_};
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{
@@ -19,8 +17,8 @@ use super::worker::{
     submit_link_gamebanana, submit_local_install, toggle_mod,
 };
 use super::{
-    DeleteConfirmModal, Hooks, InstalledState, LinkGameBananaModal, LocalInstallModal,
-    ModEditModal, RestoreModal, StatusFilter, UpdateFileModal,
+    DeleteConfirmModal, Hooks, InstalledModal, InstalledState, LinkGameBananaModal,
+    LocalInstallModal, ModEditModal, RestoreModal, StatusFilter, UpdateFileModal,
 };
 use crate::browse::BrowseViewMode;
 use crate::i18n;
@@ -79,7 +77,7 @@ fn installed_header_actions<S: 'static>(
                 .on_press(move |s: &mut S| {
                     let st = write(s);
                     if st.conflicts.is_some() {
-                        st.conflicts_modal_open = true;
+                        st.open_conflicts_modal();
                     } else {
                         reload(s, false, hooks);
                     }
@@ -263,6 +261,7 @@ fn bulk_action_bar<S: 'static>(
         .gap(8.0)
         .center_y()
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.accent_soft)
         .border(1.0, p.accent.alpha(0.5))
         .child(ui_kit::pill(
@@ -508,31 +507,18 @@ pub(crate) fn overlay_view<S: 'static>(
     if state.drag_hovering {
         return Some(drop_overlay(p));
     }
-    if let Some(m) = &state.reorder_modal {
-        return Some(reorder_dialog(state, m, game_running, p, kit, hooks));
+    match state.modal.as_deref()? {
+        InstalledModal::Reorder(m) => Some(reorder_dialog(state, m, game_running, p, kit, hooks)),
+        InstalledModal::LinkGameBanana(m) => Some(link_gb_dialog(m, p, kit, hooks)),
+        InstalledModal::DeleteConfirm(m) => {
+            Some(delete_confirm_dialog(m, game_running, p, kit, hooks))
+        }
+        InstalledModal::Local(m) => Some(local_install_dialog(m, p, kit, hooks)),
+        InstalledModal::UpdateFile(m) => Some(update_file_dialog(m, p, kit, hooks)),
+        InstalledModal::Edit(m) => Some(edit_mod_dialog(m, p, kit, hooks)),
+        InstalledModal::Restore(m) => Some(restore_dialog(m, p, kit, hooks)),
+        InstalledModal::Conflicts => Some(conflicts_dialog(state, game_running, p, kit, hooks)),
     }
-    if let Some(m) = &state.link_gb_modal {
-        return Some(link_gb_dialog(state, m, p, kit, hooks));
-    }
-    if let Some(m) = &state.delete_confirm_modal {
-        return Some(delete_confirm_dialog(m, game_running, p, kit, hooks));
-    }
-    if let Some(m) = &state.local_modal {
-        return Some(local_install_dialog(state, m, p, kit, hooks));
-    }
-    if let Some(m) = &state.update_file_modal {
-        return Some(update_file_dialog(m, p, kit, hooks));
-    }
-    if let Some(m) = &state.edit_modal {
-        return Some(edit_mod_dialog(state, m, p, kit, hooks));
-    }
-    if let Some(m) = &state.restore_modal {
-        return Some(restore_dialog(m, p, kit, hooks));
-    }
-    if state.conflicts_modal_open {
-        return Some(conflicts_dialog(state, game_running, p, kit, hooks));
-    }
-    None
 }
 
 fn drop_overlay(p: &Palette) -> El {
@@ -547,7 +533,8 @@ fn drop_overlay(p: &Palette) -> El {
                 .padding(32.0)
                 .gap(10.0)
                 .center_y()
-                .radius(radius::MD)
+                .radius(12.0)
+                .continuous_corners()
                 .fill(p.surface_raised)
                 .border(2.0, p.accent)
                 .child(icon(&icons::FOLDER, 32.0).color(p.accent))
@@ -560,7 +547,6 @@ fn drop_overlay(p: &Palette) -> El {
 }
 
 fn link_gb_dialog<S: 'static>(
-    state: &InstalledState,
     modal: &LinkGameBananaModal,
     p: &Palette,
     kit: &Kit,
@@ -600,15 +586,19 @@ fn link_gb_dialog<S: 'static>(
                 .wrap(),
         )
         .child(
-            ui_kit::InputSpec::new(
+            ui_kit::InputSpec::new_opt(
                 "link-gb-url",
-                &state.link_gb_input,
+                &modal.url_input,
                 i18n::installed_link_gb_placeholder(),
-                move |s: &mut S| &mut write(s).link_gb_input,
+                move |s: &mut S| write(s).link_gb_modal_mut().map(|m| &mut m.url_input),
             )
             .leading(&icons::LINK)
             .clear_button(true)
-            .on_clear(move |s: &mut S, _| write(s).link_gb_input.text.clear())
+            .on_clear(move |s: &mut S, _| {
+                if let Some(m) = write(s).link_gb_modal_mut() {
+                    m.url_input.text.clear();
+                }
+            })
             .on_submit(move |s: &mut S, _| submit_link_gamebanana(s, hooks))
             .build(p, kit),
         );
@@ -639,20 +629,20 @@ fn link_gb_dialog<S: 'static>(
         Button::new(i18n::cancel())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| write(s).link_gb_modal = None)
+            .on_press(move |s: &mut S| write(s).close_modal())
             .build(kit),
         submit_btn.build(kit),
     ]));
 
     ui_kit::modal_backdrop(
         "link-gb-dlg",
-        500.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
         Some(Box::new(move |s: &mut S| {
             let st = write(s);
-            if st.link_gb_modal.as_ref().is_none_or(|m| !m.busy) {
-                st.link_gb_modal = None;
+            if st.link_gb_modal().is_none_or(|m| !m.busy) {
+                st.close_modal();
             }
         })),
     )
@@ -719,27 +709,26 @@ fn delete_confirm_dialog<S: 'static>(
             Button::new(i18n::keep_label())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| write(s).delete_confirm_modal = None)
+                .on_press(move |s: &mut S| write(s).close_modal())
                 .build(kit),
             del_btn.build(kit),
         ]));
 
     ui_kit::modal_backdrop(
         "delete-confirm-dlg",
-        460.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
         Some(Box::new(move |s: &mut S| {
             let st = write(s);
-            if st.delete_confirm_modal.as_ref().is_none_or(|m| !m.busy) {
-                st.delete_confirm_modal = None;
+            if st.delete_confirm_modal().is_none_or(|m| !m.busy) {
+                st.close_modal();
             }
         })),
     )
 }
 
 fn local_install_dialog<S: 'static>(
-    state: &InstalledState,
     modal: &LocalInstallModal,
     p: &Palette,
     kit: &Kit,
@@ -761,11 +750,13 @@ fn local_install_dialog<S: 'static>(
                 .center_y()
                 .child(
                     el().grow(1.0).min_w(0.0).child(
-                        ui_kit::InputSpec::new(
+                        ui_kit::InputSpec::new_opt(
                             "local-src-in",
-                            &state.local_source_input,
+                            &modal.source_input,
                             i18n::installed_modal_path_placeholder(),
-                            move |s: &mut S| &mut write(s).local_source_input,
+                            move |s: &mut S| {
+                                write(s).local_modal_mut().map(|m| &mut m.source_input)
+                            },
                         )
                         .on_submit(move |s: &mut S, _| submit_local_install(s, hooks))
                         .build(p, kit),
@@ -780,11 +771,11 @@ fn local_install_dialog<S: 'static>(
                 ),
         )
         .child(
-            ui_kit::InputSpec::new(
+            ui_kit::InputSpec::new_opt(
                 "local-name-in",
-                &state.local_name_input,
+                &modal.name_input,
                 i18n::installed_modal_display_name_placeholder(),
-                move |s: &mut S| &mut write(s).local_name_input,
+                move |s: &mut S| write(s).local_modal_mut().map(|m| &mut m.name_input),
             )
             .build(p, kit),
         );
@@ -805,13 +796,7 @@ fn local_install_dialog<S: 'static>(
         Button::new(i18n::cancel())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| {
-                if let Some(m) = write(s).local_modal.take()
-                    && let Some(c) = m.link_cancel
-                {
-                    c.store(true, Ordering::Relaxed);
-                }
-            })
+            .on_press(move |s: &mut S| write(s).close_modal())
             .build(kit),
         {
             let mut b = Button::new(if modal.busy {
@@ -831,11 +816,11 @@ fn local_install_dialog<S: 'static>(
 
     ui_kit::modal_backdrop(
         "local-install-dlg",
-        520.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
         Some(Box::new(move |s: &mut S| {
-            write(s).local_modal = None;
+            write(s).close_modal();
         })),
     )
 }
@@ -853,7 +838,7 @@ fn update_file_dialog<S: 'static>(
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| {
-                write(s).update_file_modal = None;
+                write(s).close_modal();
                 process_next_drop(s, hooks);
             })
             .build(kit),
@@ -864,9 +849,7 @@ fn update_file_dialog<S: 'static>(
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| {
-                    let st = write(s);
-                    st.update_file_modal = None;
-                    st.open_local_modal(&file_as_new.display().to_string(), "");
+                    write(s).open_local_modal(&file_as_new.display().to_string(), "");
                 })
                 .build(kit),
         );
@@ -917,11 +900,10 @@ fn update_file_dialog<S: 'static>(
     }
     card = card.child(ui_kit::modal_footer(actions));
 
-    ui_kit::modal_backdrop::<S>("update-file-dlg", 500.0, p, card, None)
+    ui_kit::modal_backdrop::<S>("update-file-dlg", ui_kit::DialogSize::Normal, p, card, None)
 }
 
 fn edit_mod_dialog<S: 'static>(
-    state: &InstalledState,
     modal: &ModEditModal,
     p: &Palette,
     kit: &Kit,
@@ -942,29 +924,29 @@ fn edit_mod_dialog<S: 'static>(
             .color(p.text_subtle),
         )
         .child(
-            ui_kit::InputSpec::new(
+            ui_kit::InputSpec::new_opt(
                 "edit-mod-name",
-                &state.edit_name_input,
+                &modal.name_input,
                 i18n::installed_modal_mod_name_placeholder(),
-                move |s: &mut S| &mut write(s).edit_name_input,
+                move |s: &mut S| write(s).edit_modal_mut().map(|m| &mut m.name_input),
             )
             .build(p, kit),
         )
         .child(
-            ui_kit::InputSpec::new(
+            ui_kit::InputSpec::new_opt(
                 "edit-mod-pak",
-                &state.edit_pak_input,
+                &modal.pak_input,
                 i18n::installed_modal_pak_placeholder(),
-                move |s: &mut S| &mut write(s).edit_pak_input,
+                move |s: &mut S| write(s).edit_modal_mut().map(|m| &mut m.pak_input),
             )
             .build(p, kit),
         )
         .child(
-            ui_kit::InputSpec::new(
+            ui_kit::InputSpec::new_opt(
                 "edit-mod-notes",
-                &state.edit_notes_input,
+                &modal.notes_input,
                 i18n::installed_modal_notes_placeholder(),
-                move |s: &mut S| &mut write(s).edit_notes_input,
+                move |s: &mut S| write(s).edit_modal_mut().map(|m| &mut m.notes_input),
             )
             .build(p, kit),
         )
@@ -973,7 +955,7 @@ fn edit_mod_dialog<S: 'static>(
                 Switch::new(locked)
                     .label(i18n::installed_edit_lock_position())
                     .on_toggle(move |s: &mut S| {
-                        if let Some(m) = &mut write(s).edit_modal {
+                        if let Some(m) = write(s).edit_modal_mut() {
                             m.position_locked = !m.position_locked;
                         }
                     })
@@ -1001,7 +983,7 @@ fn edit_mod_dialog<S: 'static>(
         Button::new(i18n::cancel())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| write(s).edit_modal = None)
+            .on_press(move |s: &mut S| write(s).close_modal())
             .build(kit),
     );
     footer_actions.push(
@@ -1019,10 +1001,10 @@ fn edit_mod_dialog<S: 'static>(
 
     ui_kit::modal_backdrop(
         "edit-mod-dlg",
-        480.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
-        Some(Box::new(move |s: &mut S| write(s).edit_modal = None)),
+        Some(Box::new(move |s: &mut S| write(s).close_modal())),
     )
 }
 
@@ -1064,7 +1046,7 @@ fn restore_dialog<S: 'static>(modal: &RestoreModal, p: &Palette, kit: &Kit, hook
             Button::new(i18n::cancel())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| write(s).restore_modal = None)
+                .on_press(move |s: &mut S| write(s).close_modal())
                 .build(kit),
             Button::new(i18n::restore_backup_label())
                 .variant(ButtonVariant::Submit)
@@ -1075,10 +1057,10 @@ fn restore_dialog<S: 'static>(modal: &RestoreModal, p: &Palette, kit: &Kit, hook
 
     ui_kit::modal_backdrop(
         "restore-dlg",
-        460.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
-        Some(Box::new(move |s: &mut S| write(s).restore_modal = None)),
+        Some(Box::new(move |s: &mut S| write(s).close_modal())),
     )
 }
 
@@ -1211,17 +1193,17 @@ fn conflicts_dialog<S: 'static>(
             Button::new(i18n::close_label())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| write(s).conflicts_modal_open = false)
+                .on_press(move |s: &mut S| write(s).close_modal())
                 .build(kit),
         ]));
 
     ui_kit::modal_backdrop(
         "installed-conflicts-dlg",
-        600.0,
+        ui_kit::DialogSize::Large,
         p,
         card,
         Some(Box::new(move |s: &mut S| {
-            write(s).conflicts_modal_open = false;
+            write(s).close_modal();
         })),
     )
 }

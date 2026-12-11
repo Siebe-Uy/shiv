@@ -59,6 +59,9 @@ pub struct ModDto {
     pub metadata: Option<Box<ModMetadata>>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ModDto>() <= 368);
+
 /// Extra per-mod data. Every part is optional and lenient: a bad entry here
 /// must never invalidate the mod row.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

@@ -273,7 +273,7 @@ fn reorder_lock_button<S: 'static>(
             let st = write(s);
             let addons = st.addons_dir.clone();
             let raw_mods = st.raw_mods.clone();
-            if let Some(m) = &mut st.reorder_modal {
+            if let Some(m) = st.reorder_modal_mut() {
                 m.toggle_lock(&lock_id, &addons, &raw_mods);
             }
         });
@@ -447,6 +447,7 @@ fn preview_pane(modal: &ReorderModal, p: &Palette, kit: &Kit) -> El {
         .padding(12.0)
         .gap(10.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.sunken)
         .border(1.0, p.border)
         .child(header)
@@ -498,6 +499,7 @@ fn reorder_list_pane<S: 'static>(
             .h(410.0)
             .center()
             .radius(radius::MD)
+            .continuous_corners()
             .fill(p.sunken)
             .border(1.0, p.border)
             .child(
@@ -513,6 +515,7 @@ fn reorder_list_pane<S: 'static>(
         .h(410.0)
         .padding(8.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.sunken)
         .border(1.0, p.border)
         .child(
@@ -535,7 +538,7 @@ fn reorder_list_pane<S: 'static>(
                     let st = write(s);
                     let addons = st.addons_dir.clone();
                     let raw_mods = st.raw_mods.clone();
-                    if let Some(m) = &mut st.reorder_modal {
+                    if let Some(m) = st.reorder_modal_mut() {
                         m.apply_drag_move(&mv, &addons, &raw_mods);
                     }
                 })
@@ -561,7 +564,7 @@ fn reorder_footer_actions<S: 'static>(
                     let st = write(s);
                     let addons = st.addons_dir.clone();
                     let raw_mods = st.raw_mods.clone();
-                    if let Some(m) = &mut st.reorder_modal {
+                    if let Some(m) = st.reorder_modal_mut() {
                         m.reset(&addons, &raw_mods);
                     }
                 })
@@ -572,7 +575,7 @@ fn reorder_footer_actions<S: 'static>(
         Button::new(i18n::cancel())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| write(s).close_reorder_modal())
+            .on_press(move |s: &mut S| write(s).close_modal())
             .build(kit),
     );
     let mut apply_btn = Button::new(if modal.busy {
@@ -645,13 +648,13 @@ pub(super) fn reorder_dialog<S: 'static>(
 
     ui_kit::modal_backdrop(
         "installed-reorder-dlg",
-        860.0,
+        ui_kit::DialogSize::XLarge,
         p,
         card,
         Some(Box::new(move |s: &mut S| {
             let st = write(s);
-            if st.reorder_modal.as_ref().is_none_or(|m| !m.busy) {
-                st.close_reorder_modal();
+            if st.reorder_modal().is_none_or(|m| !m.busy) {
+                st.close_modal();
             }
         })),
     )

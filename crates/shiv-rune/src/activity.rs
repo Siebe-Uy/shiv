@@ -123,7 +123,7 @@ impl ActivityState {
                 source: Some("CompLock".into()),
                 target: Some("complock-hud".into()),
                 folder: Some(
-                    "/home/luxus/.local/share/Steam/steamapps/common/Deadlock/game/citadel/addons"
+                    "/home/player/.local/share/Steam/steamapps/common/Deadlock/game/citadel/addons"
                         .into(),
                 ),
             },
@@ -214,7 +214,11 @@ impl ActivityState {
         let elapsed = item.last_sample_at.elapsed();
         if elapsed.as_millis() >= 750 {
             let delta = done.saturating_sub(item.last_sample_bytes);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "non-negative throughput rate rounded to bytes/sec"
+            )]
             let bps = (f64::from(u32::try_from(delta.min(u64::from(u32::MAX))).unwrap_or(u32::MAX))
                 / elapsed.as_secs_f64())
             .round() as u64;
@@ -238,7 +242,10 @@ impl ActivityState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "matches record_entry fields for completed activity metadata"
+    )]
     pub(crate) fn finish_transfer_ok(
         &mut self,
         key: &str,
@@ -297,7 +304,10 @@ impl ActivityState {
         self.active.retain(|t| t.key != key);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "activity entry builder taking optional transfer provenance fields"
+    )]
     pub(crate) fn record_entry(
         &mut self,
         kind: ActivityKind,
@@ -445,7 +455,6 @@ fn active_section<S: 'static>(
     sec
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn active_row_action<S: 'static>(item: &ActiveTransfer, kit: &Kit, hooks: Hooks<S>) -> El {
     let key = item.key.clone();
     let cancel_cb = hooks.cancel_transfer;
@@ -491,7 +500,10 @@ fn active_row_action<S: 'static>(item: &ActiveTransfer, kit: &Kit, hooks: Hooks<
 }
 
 fn active_row<S: 'static>(item: &ActiveTransfer, p: &Palette, kit: &Kit, hooks: Hooks<S>) -> El {
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "progress bar ratio only needs approximate f32 fraction"
+    )]
     let pct = item.total.filter(|&t| t > 0).map_or(0.0, |total| {
         (item.done as f32 / total as f32).clamp(0.0, 1.0)
     });
@@ -521,6 +533,7 @@ fn active_row<S: 'static>(item: &ActiveTransfer, p: &Palette, kit: &Kit, hooks: 
         .padding(14.0)
         .gap(8.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border_strong)
         .child(
@@ -572,6 +585,7 @@ fn history_section<S: 'static>(
                 .padding(24.0)
                 .center()
                 .radius(radius::MD)
+                .continuous_corners()
                 .fill(p.surface)
                 .border(1.0, p.border)
                 .child(
@@ -647,6 +661,7 @@ fn history_row<S: 'static>(
         .padding(14.0)
         .gap(6.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(if superseded { p.sunken } else { p.surface })
         .border(
             1.0,

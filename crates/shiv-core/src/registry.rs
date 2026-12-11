@@ -84,10 +84,25 @@ pub enum RegistryError {
     #[error("could not read the source list: {0}")]
     Parse(#[source] serde_json::Error),
     #[error(transparent)]
-    Install(#[from] InstallError),
+    Install(Box<InstallError>),
     #[error(transparent)]
-    Sidecar(#[from] sidecar::SidecarError),
+    Sidecar(Box<sidecar::SidecarError>),
 }
+
+impl From<InstallError> for RegistryError {
+    fn from(err: InstallError) -> Self {
+        Self::Install(Box::new(err))
+    }
+}
+
+impl From<sidecar::SidecarError> for RegistryError {
+    fn from(err: sidecar::SidecarError) -> Self {
+        Self::Sidecar(Box::new(err))
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RegistryError>() <= 40);
 
 const fn default_enabled() -> bool {
     true

@@ -191,7 +191,7 @@ fn start_install_with_mode<S: 'static>(
                             .cloned()
                             .unwrap_or_default();
                         let already_installed = st.installed_ids.contains(&mod_dto.id);
-                        st.download_picker = Some(DownloadPickerModal::new(
+                        st.open_download_picker(DownloadPickerModal::new(
                             mod_dto.id,
                             mod_dto.name,
                             entries,
@@ -261,7 +261,7 @@ fn start_registry_install<S: 'static>(
         .cloned()
         .unwrap_or_default();
     let already_installed = read(s).installed_ids.contains(&mod_dto.id);
-    write(s).download_picker = Some(DownloadPickerModal::new(
+    write(s).open_download_picker(DownloadPickerModal::new(
         mod_dto.id,
         mod_dto.name,
         entries,
@@ -329,7 +329,8 @@ struct BatchStepCtx<'a, S: 'static> {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
-    clippy::cast_sign_loss
+    clippy::cast_sign_loss,
+    reason = "download progress percentage clamped to 0..=100 for u8 display"
 )]
 fn compute_batch_progress(
     idx: usize,
@@ -442,7 +443,10 @@ fn download_one_entry_blocking<S: 'static>(
 }
 
 /// Worker body: downloads and checksum-verifies every selected archive into `tempdir`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "worker batch downloader carries transfer config, cancel flag, and UI hooks"
+)]
 fn download_batch_blocking<S: 'static>(
     client: &Client,
     tempdir: &std::path::Path,
@@ -502,7 +506,10 @@ fn download_batch_blocking<S: 'static>(
 }
 
 /// Worker body: downloads and installs one or more selected mod archives on a background thread.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "worker install entrypoint carries request context, cancel flag, and UI hooks"
+)]
 fn run_download_install_blocking<S: 'static>(
     api_base: &str,
     mod_dto: &ModDto,
@@ -690,7 +697,7 @@ pub(super) fn download_and_install_files<S: 'static>(
             cancel: Arc::clone(&cancel),
         },
     );
-    write(s).download_picker = None;
+    write(s).close_modal();
     write_act(s).start_transfer(
         mod_id.clone(),
         mod_dto.name.clone(),

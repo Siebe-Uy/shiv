@@ -28,7 +28,10 @@ const RUNNING_POLL: Duration = Duration::from_secs(2);
 const WATCH_TIMEOUT_SECS: u64 = 180;
 
 /// UI state backing Launch buttons, health status badge, and `LaunchDialog`.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "tracks game running/busy/waiting, health, dialog, and watcher flags"
+)]
 pub(crate) struct LaunchState {
     pub(crate) running: bool,
     pub(crate) busy: bool,
@@ -945,7 +948,7 @@ pub(crate) fn dialog_view<S: 'static>(
 
     Some(ui_kit::modal_backdrop(
         "launch-dialog",
-        520.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
         Some(Box::new(move |s: &mut S| {

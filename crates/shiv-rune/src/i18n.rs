@@ -12,7 +12,11 @@ use shiv_repair::{ModHealthSymptom, RepairPlanStage, RepairStatus};
 
 use crate::theme::{ColorMode, FontChoice, ThemeId};
 
-#[allow(clippy::all, clippy::pedantic)]
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    reason = "build-time generated rune-i18n catalog module"
+)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/i18n.rs"));
 }
@@ -160,10 +164,6 @@ pub(crate) fn theme_desc(theme: ThemeId) -> &'static str {
 
 pub(crate) fn theme_search_placeholder() -> &'static str {
     tr(k!("theme.search_placeholder"))
-}
-
-pub(crate) fn section_font() -> &'static str {
-    tr(k!("section.font"))
 }
 
 pub(crate) fn font_name(choice: FontChoice) -> &'static str {
@@ -476,32 +476,8 @@ pub(crate) fn group_desc<'a>(id: &str, fallback: &'a str) -> std::borrow::Cow<'a
 
 // ---- Settings ----
 
-pub(crate) fn settings_title() -> &'static str {
-    tr(k!("settings.title"))
-}
-
-pub(crate) fn settings_subtitle() -> &'static str {
-    tr(k!("settings.subtitle"))
-}
-
-pub(crate) fn section_mode() -> &'static str {
-    tr(k!("settings.section.mode"))
-}
-
-pub(crate) fn section_theme() -> &'static str {
-    tr(k!("settings.section.theme"))
-}
-
-pub(crate) fn section_language() -> &'static str {
-    tr(k!("settings.section.language"))
-}
-
 pub(crate) fn lang_auto_label() -> &'static str {
     tr(k!("settings.lang.auto"))
-}
-
-pub(crate) fn section_nav() -> &'static str {
-    tr(k!("settings.section.nav"))
 }
 
 pub(crate) fn nav_layout_name(layout: NavLayout) -> &'static str {
@@ -515,20 +491,12 @@ pub(crate) fn compact_rail_label() -> &'static str {
     tr(k!("settings.nav.compact_rail"))
 }
 
-pub(crate) fn section_visibility() -> &'static str {
-    tr(k!("settings.section.visibility"))
-}
-
 pub(crate) fn visibility_hint() -> &'static str {
     tr(k!("settings.visibility.hint"))
 }
 
 pub(crate) fn visibility_complock() -> &'static str {
     tr(k!("settings.visibility.complock"))
-}
-
-pub(crate) fn section_updates() -> &'static str {
-    tr(k!("settings.section.updates"))
 }
 
 pub(crate) fn updates_current(ver: &str) -> String {
@@ -559,10 +527,6 @@ pub(crate) fn updates_auto_check() -> &'static str {
     tr(k!("settings.updates.auto_check"))
 }
 
-pub(crate) fn section_game() -> &'static str {
-    tr(k!("settings.section.game"))
-}
-
 pub(crate) fn game_detected(path: &str) -> String {
     fmt(k!("settings.game.detected"), &[("path", &path)])
 }
@@ -581,10 +545,6 @@ pub(crate) fn game_apply() -> &'static str {
 
 pub(crate) fn game_reset() -> &'static str {
     tr(k!("settings.game.reset"))
-}
-
-pub(crate) fn section_trackers() -> &'static str {
-    tr(k!("settings.section.trackers"))
 }
 
 pub(crate) fn trackers_detected(account: &str) -> String {
@@ -639,10 +599,6 @@ pub(crate) fn sources_empty() -> &'static str {
     tr(k!("settings.sources.empty"))
 }
 
-pub(crate) fn section_runtime() -> &'static str {
-    tr(k!("settings.section.runtime"))
-}
-
 pub(crate) fn runtime_summary(browse_px: usize, preview_px: usize) -> String {
     let browse = I18N.integer(i64::try_from(browse_px).unwrap_or(0));
     let previews = I18N.integer(i64::try_from(preview_px).unwrap_or(0));
@@ -650,6 +606,150 @@ pub(crate) fn runtime_summary(browse_px: usize, preview_px: usize) -> String {
         k!("settings.runtime_summary"),
         &[("browse", &browse), ("previews", &previews)],
     )
+}
+
+pub(crate) fn settings_nav_appearance() -> &'static str {
+    tr(k!("settings.nav.appearance"))
+}
+
+pub(crate) fn settings_nav_navigation() -> &'static str {
+    tr(k!("settings.nav.navigation"))
+}
+
+pub(crate) fn settings_nav_game() -> &'static str {
+    tr(k!("settings.nav.game"))
+}
+
+pub(crate) fn settings_nav_integrations() -> &'static str {
+    tr(k!("settings.nav.integrations"))
+}
+
+pub(crate) fn settings_nav_updates() -> &'static str {
+    tr(k!("settings.nav.updates"))
+}
+
+pub(crate) fn settings_search_placeholder() -> &'static str {
+    tr(k!("settings.search.placeholder"))
+}
+
+pub(crate) fn settings_search_no_hits() -> &'static str {
+    tr(k!("settings.search.no_hits"))
+}
+
+pub(crate) fn settings_label_color_mode() -> &'static str {
+    tr(k!("settings.label.color_mode"))
+}
+
+pub(crate) fn settings_label_color_mode_desc() -> &'static str {
+    tr(k!("settings.label.color_mode_desc"))
+}
+
+pub(crate) fn settings_label_theme() -> &'static str {
+    tr(k!("settings.label.theme"))
+}
+
+pub(crate) fn settings_label_typography() -> &'static str {
+    tr(k!("settings.label.typography"))
+}
+
+pub(crate) fn settings_label_font() -> &'static str {
+    tr(k!("settings.label.font"))
+}
+
+pub(crate) fn settings_label_font_desc() -> &'static str {
+    tr(k!("settings.label.font_desc"))
+}
+
+pub(crate) fn settings_label_language() -> &'static str {
+    tr(k!("settings.label.language"))
+}
+
+pub(crate) fn settings_label_language_desc() -> &'static str {
+    tr(k!("settings.label.language_desc"))
+}
+
+pub(crate) fn settings_label_nav_layout() -> &'static str {
+    tr(k!("settings.label.nav_layout"))
+}
+
+pub(crate) fn settings_label_nav_layout_desc() -> &'static str {
+    tr(k!("settings.label.nav_layout_desc"))
+}
+
+pub(crate) fn settings_label_compact_rail_desc() -> &'static str {
+    tr(k!("settings.label.compact_rail_desc"))
+}
+
+pub(crate) fn settings_label_startup() -> &'static str {
+    tr(k!("settings.label.startup"))
+}
+
+pub(crate) fn settings_label_visible_sections() -> &'static str {
+    tr(k!("settings.label.visible_sections"))
+}
+
+pub(crate) fn settings_label_tracker_links() -> &'static str {
+    tr(k!("settings.label.tracker_links"))
+}
+
+pub(crate) fn settings_label_game_folder() -> &'static str {
+    tr(k!("settings.label.game_folder"))
+}
+
+pub(crate) fn settings_label_launch_behavior() -> &'static str {
+    tr(k!("settings.label.launch_behavior"))
+}
+
+pub(crate) fn settings_label_browser_links() -> &'static str {
+    tr(k!("settings.label.browser_links"))
+}
+
+pub(crate) fn settings_label_mod_sources() -> &'static str {
+    tr(k!("settings.label.mod_sources"))
+}
+
+pub(crate) fn settings_label_steam_account() -> &'static str {
+    tr(k!("settings.label.steam_account"))
+}
+
+pub(crate) fn settings_label_discord_rpc() -> &'static str {
+    tr(k!("settings.label.discord_rpc"))
+}
+
+pub(crate) fn settings_label_updates() -> &'static str {
+    tr(k!("settings.label.updates"))
+}
+
+pub(crate) fn settings_label_runtime() -> &'static str {
+    tr(k!("settings.label.runtime"))
+}
+
+pub(crate) fn theme_group_curated() -> &'static str {
+    tr(k!("theme.group.curated"))
+}
+
+pub(crate) fn theme_group_community() -> &'static str {
+    tr(k!("theme.group.community"))
+}
+
+pub(crate) fn theme_no_matches() -> &'static str {
+    tr(k!("theme.no_matches"))
+}
+
+pub(crate) fn settings_state_registered() -> &'static str {
+    tr(k!("settings.state.registered"))
+}
+
+pub(crate) fn settings_state_unregistered() -> &'static str {
+    tr(k!("settings.state.unregistered"))
+}
+
+pub(crate) fn settings_state_detected() -> &'static str {
+    tr(k!("settings.state.detected"))
+}
+
+pub(crate) fn settings_state_not_found() -> &'static str {
+    tr(k!("settings.state.not_found"))
 }
 
 pub(crate) fn launch_button() -> &'static str {
@@ -3147,22 +3247,6 @@ pub(crate) fn launch_finding_title(kind: FindingKind) -> &'static str {
 
 // ---- Settings / Shell / Updater (extra) ----
 
-pub(crate) fn settings_section_appearance_language() -> &'static str {
-    tr(k!("settings.section.appearance_language"))
-}
-
-pub(crate) fn settings_section_nav_visibility() -> &'static str {
-    tr(k!("settings.section.nav_visibility"))
-}
-
-pub(crate) fn settings_section_system() -> &'static str {
-    tr(k!("settings.section.system"))
-}
-
-pub(crate) fn settings_section_steam_account() -> &'static str {
-    tr(k!("settings.section.steam_account"))
-}
-
 pub(crate) fn settings_omarchy_active(name: &str) -> String {
     fmt(k!("settings.omarchy_active"), &[("name", &name)])
 }
@@ -3431,10 +3515,6 @@ pub(crate) fn installed_conflicts_row_badge(count: usize) -> String {
     I18N.plural_format(p_k!("installed.conflicts.row_badge"), count as u64, &[])
 }
 
-pub(crate) fn settings_uri_kicker() -> &'static str {
-    tr(k!("settings.uri.kicker"))
-}
-
 pub(crate) fn settings_uri_registered() -> &'static str {
     tr(k!("settings.uri.registered"))
 }
@@ -3547,10 +3627,6 @@ pub(crate) fn complock_builder_kind_hitsound() -> &'static str {
 
 pub(crate) fn complock_builder_kind_hpbars() -> &'static str {
     tr(k!("complock.builder_kind_hpbars"))
-}
-
-pub(crate) fn settings_rpc_kicker() -> &'static str {
-    tr(k!("settings.rpc.kicker"))
 }
 
 pub(crate) fn settings_rpc_enable() -> &'static str {

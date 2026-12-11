@@ -65,7 +65,10 @@ impl PackSource {
 }
 
 /// Renders the pack install/update/installed status control for `CompLock` cards.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "renders pack CTA button from perf state, pak metadata, theme, kit, and hooks"
+)]
 pub(crate) fn pack_action_button<S: 'static>(
     perf: &PerfState,
     mod_id: &str,
@@ -593,6 +596,7 @@ fn editor_header(name: &str, meta: Option<&ConvarMeta>, current: Option<&str>, p
         .padding(18.0)
         .gap(12.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(
@@ -642,6 +646,7 @@ fn editor_panel<S: 'static>(
             .padding(18.0)
             .center()
             .radius(radius::MD)
+            .continuous_corners()
             .fill(p.surface)
             .border(1.0, p.border)
             .child(
@@ -731,7 +736,10 @@ fn editor_numeric_controls<S: 'static>(
             .unwrap_or(if m.kind == ConvarKind::Int { 1.0 } else { 0.05 });
         let is_int = m.kind == ConvarKind::Int;
         let path_s = path.clone();
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "convar slider min/max/value/step only need f32 UI precision"
+        )]
         let slider = Slider::new(format!("perf-sl-{name}"), cur_f as f32)
             .range((min as f32)..=(max as f32))
             .step(step as f32)

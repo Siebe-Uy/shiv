@@ -194,6 +194,7 @@ fn loc_conflict_card<S: 'static>(
         .padding(12.0)
         .gap(8.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(
@@ -322,6 +323,7 @@ fn data_conflict_card<S: 'static>(
         .padding(12.0)
         .gap(8.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(
@@ -839,6 +841,7 @@ pub(super) fn conflicts_tab_view<S: 'static>(
                 .padding(24.0)
                 .gap(8.0)
                 .radius(radius::MD)
+                .continuous_corners()
                 .fill(p.surface)
                 .border(1.0, p.border)
                 .child(

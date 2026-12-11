@@ -45,6 +45,7 @@ fn active_screen_content(
     kit: &Kit,
     sys_theme: SystemThemeCtx<'_>,
     stage_width: f32,
+    window_size: (f32, f32),
     overlay_layer: &mut Vec<El>,
 ) -> El {
     match s.screen {
@@ -52,6 +53,7 @@ fn active_screen_content(
             &s.browse,
             s.launch.running,
             stage_width,
+            window_size,
             p,
             kit,
             browse_hooks(),
@@ -99,6 +101,7 @@ fn active_screen_content(
                 updater: &s.updater,
                 sys_theme,
                 stage_width,
+                window_size,
                 registries_count: s.settings_ui.saved_sources.len(),
                 cache_counts: (s.browse.thumb_pixels.len(), s.complock.preview_pixels.len()),
             },
@@ -110,19 +113,22 @@ fn active_screen_content(
 
 const fn settings_hooks() -> settings::Hooks<State> {
     settings::Hooks {
+        select_section: State::select_settings_section,
+        search_edit: |st| &mut st.settings_ui.search,
+        clear_search: |st| st.settings_ui.search = rune::TextEdit::new(""),
+        toggle_popover: State::toggle_settings_popover,
+        close_popover: State::close_settings_popover,
         mode: State::set_mode,
         font: State::set_font,
-        toggle_font_dropdown: State::toggle_font_dropdown,
-        close_font_dropdown: State::close_font_dropdown,
-        theme: State::set_theme,
-        theme_filter_edit: |st| &mut st.settings_ui.theme_filter,
-        clear_theme_filter: |st| st.settings_ui.theme_filter = rune::TextEdit::new(""),
+        toggle_theme_picker: State::toggle_theme_picker,
+        theme_query_edit: State::theme_picker_query_edit,
+        theme_query_changed: State::theme_picker_query_changed,
+        theme_clear_query: State::theme_picker_clear_query,
+        theme_hover: State::theme_picker_hover,
+        theme_commit: State::theme_picker_commit,
+        close_theme_picker: State::close_theme_picker,
         lang: State::set_lang,
-        toggle_lang_dropdown: State::toggle_lang_dropdown,
-        close_lang_dropdown: State::close_lang_dropdown,
         startup_screen: State::set_startup_screen,
-        toggle_startup_dropdown: State::toggle_startup_dropdown,
-        close_startup_dropdown: State::close_startup_dropdown,
         show_nsfw_default: State::set_show_nsfw_default,
         nav_layout: State::set_nav_layout,
         toggle_compact: State::toggle_sidebar_collapsed,
@@ -149,11 +155,7 @@ const fn settings_hooks() -> settings::Hooks<State> {
         rpc_show_hero_image: State::set_rpc_show_hero_image,
         rpc_show_match_timer: State::set_rpc_show_match_timer,
         rpc_portrait_style: State::set_rpc_portrait_style,
-        toggle_rpc_portrait_dropdown: State::toggle_rpc_portrait_dropdown,
-        close_rpc_portrait_dropdown: State::close_rpc_portrait_dropdown,
         rpc_profile_site: State::set_rpc_profile_site,
-        toggle_rpc_profile_dropdown: State::toggle_rpc_profile_dropdown,
-        close_rpc_profile_dropdown: State::close_rpc_profile_dropdown,
         copy_rpc_steam_cmd: State::copy_rpc_steam_cmd,
     }
 }
@@ -231,9 +233,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         os_accent: cx.accent(),
         omarchy: s.omarchy_theme.as_ref(),
     };
-    let (p, kit) = resolve_cached(&s.theme_cache, s.prefs.theme, s.prefs.mode, &sys_theme);
+    let effective_theme = s
+        .settings_ui
+        .theme_picker
+        .preview_theme()
+        .unwrap_or(s.prefs.theme);
+    let (p, kit) = resolve_cached(&s.theme_cache, effective_theme, s.prefs.mode, &sys_theme);
 
-    let (win_w, _) = cx.window_size();
+    let (win_w, win_h) = cx.window_size();
     let sidebar_w = if s.app_settings.nav_layout == NavLayout::TopBar {
         0.0
     } else if s.prefs.sidebar_collapsed {
@@ -244,7 +251,15 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let stage_width = (win_w - sidebar_w).max(320.0);
 
     let mut overlay_layer = Vec::new();
-    let content = active_screen_content(s, &p, &kit, sys_theme, stage_width, &mut overlay_layer);
+    let content = active_screen_content(
+        s,
+        &p,
+        &kit,
+        sys_theme,
+        stage_width,
+        (win_w, win_h),
+        &mut overlay_layer,
+    );
     let shell_el = if s.app_settings.nav_layout == NavLayout::TopBar {
         col()
             .key("app-shell")
@@ -408,7 +423,10 @@ fn visible_nav_items(
     items
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "sidebar nav item count and index (< 20) fit exactly in f32"
+)]
 fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
     let collapsed = s.prefs.sidebar_collapsed;
     let bar_w = if collapsed {
@@ -582,7 +600,7 @@ fn update_notice_pill(updater: &UpdaterState, p: &Palette) -> Option<El> {
                 if ready {
                     s.restart_update();
                 } else {
-                    s.set_screen(Screen::Settings);
+                    s.open_updates_settings();
                 }
             }),
     )

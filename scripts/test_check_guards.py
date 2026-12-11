@@ -63,6 +63,26 @@ class CheckGuardsTests(unittest.TestCase):
         ok = 'fn view(deg: u32) { Button::new(i18n::cancel()); text("SHIV"); text(format!("{deg}\\u{00b0} FOV")); }\n'
         self.assertEqual(cg.hardcoded_ui_strings("src/view.rs", ok), [])
 
+    def test_catches_private_strings_and_allows_generic_placeholders(self) -> None:
+        bad = (
+            'let p = "/home/alex/Deadlock";\n'
+            'let host = "box.my-tailnet.ts.net";\n'
+            'let ip = "100.80.12.34";\n'
+        )
+        hits = cg.private_strings_in_text("src/demo.rs", bad)
+        self.assertEqual(len(hits), 3)
+
+        ok = (
+            'let p = "/home/player/Deadlock";\n'
+            'let host = "host.example.ts.net";\n'
+            'let cidr = "100.64.0.0/10";\n'
+        )
+        self.assertEqual(cg.private_strings_in_text("src/demo.rs", ok), [])
+
+    def test_rune_rev_pin_and_file_sizes_pass_on_workspace(self) -> None:
+        self.assertEqual(cg.check_rune_rev_pin(cg.ROOT), [])
+        self.assertEqual(cg.check_file_sizes(cg.ROOT), [])
+
 
 if __name__ == "__main__":
     unittest.main()

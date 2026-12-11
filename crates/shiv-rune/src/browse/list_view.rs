@@ -11,7 +11,7 @@ use rune::{
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
-    ScrollBar, SegmentedControl, Select, SelectAppearance, Switch,
+    ScrollBar, SegmentedControl, Switch,
 };
 use shiv_app::format::fmt_count;
 use shiv_app::source_filter::SourceKey;
@@ -77,6 +77,7 @@ fn filter_trigger_button<S: 'static>(
 
 fn source_selector<S: 'static>(
     state: &BrowseState,
+    window_size: (f32, f32),
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
@@ -85,7 +86,7 @@ fn source_selector<S: 'static>(
     let write = hooks.write;
     let select_source = hooks.select_source;
     let opts = &state.cached_source_options;
-    let mut entries: Vec<(SourceKey, String)> = Vec::with_capacity(opts.keys.len());
+    let mut entries: Vec<(String, SourceKey)> = Vec::with_capacity(opts.keys.len());
     for (key, fallback_label) in opts.keys.iter().zip(opts.labels.iter()) {
         let label = match key {
             SourceKey::All => format!(
@@ -100,32 +101,38 @@ fn source_selector<S: 'static>(
             ),
             SourceKey::Added { .. } => fallback_label.clone(),
         };
-        entries.push((key.clone(), label));
+        entries.push((label, key.clone()));
     }
 
     let current_label = entries
         .iter()
-        .find(|(k, _)| *k == state.active_source)
-        .map_or_else(|| i18n::source_all().to_owned(), |(_, lbl)| lbl.clone());
-    let labels: Vec<&str> = entries.iter().map(|(_, lbl)| lbl.as_str()).collect();
+        .find(|(_, k)| *k == state.active_source)
+        .map_or_else(|| i18n::source_all().to_owned(), |(lbl, _)| lbl.clone());
 
-    let sel = Select::new("browse-source-select", &labels)
-        .appearance(SelectAppearance::Field)
-        .width(210.0)
-        .menu_width(250.0)
-        .current(Some(current_label.as_str()))
-        .label(i18n::source_all())
-        .open(state.open_menu == Some(BrowseMenu::Source))
-        .on_toggle(move |s: &mut S| write(s).toggle_menu(BrowseMenu::Source))
-        .on_close(move |s: &mut S| write(s).close_menus())
-        .on_choose(move |s: &mut S, val: &str, tx| {
-            write(s).close_menus();
-            if let Some((key, _)) = entries.iter().find(|(_, lbl)| lbl == val) {
-                select_source(s, key.clone());
+    let sel = ui_kit::popup_button(
+        "browse-source-select",
+        &current_label,
+        None,
+        p,
+        move |s: &mut S| write(s).toggle_menu(BrowseMenu::Source),
+    );
+    if state.open_menu == Some(BrowseMenu::Source) {
+        overlay_layer.push(ui_kit::choice_popover(
+            "browse-source-popover",
+            "browse-source-select",
+            256.0,
+            window_size,
+            p,
+            kit,
+            &entries,
+            &state.active_source,
+            move |s: &mut S, key, tx| {
+                select_source(s, key);
                 tx.scroll_to_y("browse-scroll", 0.0);
-            }
-        })
-        .build(kit, overlay_layer);
+            },
+            move |s: &mut S| write(s).close_menus(),
+        ));
+    }
 
     let manage_btn = IconButton::new(&icons::SETTINGS)
         .variant(IconButtonVariant::Neutral)
@@ -133,9 +140,7 @@ fn source_selector<S: 'static>(
         .label(i18n::browse_manage_registries())
         .help(i18n::browse_manage_registries())
         .on_press(move |s: &mut S| {
-            let st = write(s);
-            st.close_menus();
-            st.registries_modal_open = true;
+            write(s).open_registries();
         })
         .build(kit)
         .key("manage-registries");
@@ -785,31 +790,43 @@ fn filters_popover<S: 'static>(
 
 fn sort_select<S: 'static>(
     state: &BrowseState,
+    window_size: (f32, f32),
+    p: &Palette,
     kit: &Kit,
     write: fn(&mut S) -> &mut BrowseState,
     overlay_layer: &mut Vec<El>,
 ) -> El {
-    let labels: Vec<&'static str> = SORTS.into_iter().map(i18n::sort_label).collect();
+    let entries: Vec<(String, _)> = SORTS
+        .into_iter()
+        .map(|k| (i18n::sort_label(k).to_owned(), k))
+        .collect();
     let current = i18n::sort_label(state.sort);
 
-    el().key("sort-row").child(
-        Select::new("browse-sort-select", &labels)
-            .appearance(SelectAppearance::Field)
-            .width(152.0)
-            .current(Some(current))
-            .label(i18n::sort_label(state.sort))
-            .open(state.open_menu == Some(BrowseMenu::Sort))
-            .on_toggle(move |s: &mut S| write(s).toggle_menu(BrowseMenu::Sort))
-            .on_close(move |s: &mut S| write(s).close_menus())
-            .on_choose(move |s: &mut S, val: &str, tx| {
-                write(s).close_menus();
-                if let Some(&key) = SORTS.iter().find(|&&k| i18n::sort_label(k) == val) {
-                    write(s).set_sort(key);
-                    tx.scroll_to_y("browse-scroll", 0.0);
-                }
-            })
-            .build(kit, overlay_layer),
-    )
+    if state.open_menu == Some(BrowseMenu::Sort) {
+        overlay_layer.push(ui_kit::choice_popover(
+            "browse-sort-popover",
+            "browse-sort-select",
+            196.0,
+            window_size,
+            p,
+            kit,
+            &entries,
+            &state.sort,
+            move |s: &mut S, key, tx| {
+                write(s).set_sort(key);
+                tx.scroll_to_y("browse-scroll", 0.0);
+            },
+            move |s: &mut S| write(s).close_menus(),
+        ));
+    }
+
+    el().key("sort-row").child(ui_kit::popup_button(
+        "browse-sort-select",
+        current,
+        None,
+        p,
+        move |s: &mut S| write(s).toggle_menu(BrowseMenu::Sort),
+    ))
 }
 
 fn view_mode_toggle<S: 'static>(
@@ -1000,9 +1017,11 @@ fn favorites_toggle_button<S: 'static>(
         })
 }
 
+#[allow(clippy::too_many_arguments, reason = "browse toolbar builder inputs")]
 fn build_toolbar<S: 'static>(
     state: &BrowseState,
     stage_width: f32,
+    window_size: (f32, f32),
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
@@ -1032,7 +1051,7 @@ fn build_toolbar<S: 'static>(
     let cat_pop = category_popover(state, p, kit, hooks, overlay_layer);
     let filters_pop = filters_popover(state, p, kit, hooks, overlay_layer);
     let fav_btn = favorites_toggle_button(state.favorites_only, p, write);
-    let sort_el = sort_select(state, kit, write, overlay_layer);
+    let sort_el = sort_select(state, window_size, p, kit, write, overlay_layer);
     let view_toggle = view_mode_toggle(state, p, kit, hooks.set_view_mode);
     let refresh_btn = IconButton::new(&icons::REFRESH)
         .variant(IconButtonVariant::Neutral)
@@ -1084,9 +1103,11 @@ fn build_toolbar<S: 'static>(
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "browse header builder inputs")]
 pub(super) fn catalog_header<S: 'static>(
     state: &BrowseState,
     stage_width: f32,
+    window_size: (f32, f32),
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
@@ -1131,7 +1152,14 @@ pub(super) fn catalog_header<S: 'static>(
         .gap(12.0)
         .center_y()
         .child(title_block)
-        .child(source_selector(state, p, kit, hooks, overlay_layer));
+        .child(source_selector(
+            state,
+            window_size,
+            p,
+            kit,
+            hooks,
+            overlay_layer,
+        ));
 
     let mut hdr = col()
         .w_full()
@@ -1141,6 +1169,7 @@ pub(super) fn catalog_header<S: 'static>(
         .child(build_toolbar(
             state,
             stage_width,
+            window_size,
             p,
             kit,
             hooks,
@@ -1276,7 +1305,7 @@ pub(super) fn catalog_body<S: 'static>(
                         .control_size(ControlSize::Regular)
                         .icon(&icons::SETTINGS)
                         .on_press(move |s: &mut S| {
-                            (hooks.write)(s).registries_modal_open = true;
+                            (hooks.write)(s).open_registries();
                         })
                         .build(kit),
                 )

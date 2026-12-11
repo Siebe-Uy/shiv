@@ -44,12 +44,27 @@ pub enum ProfileError {
     #[error("mod {0:?} was not found in this profile")]
     ModNotFound(String),
     #[error(transparent)]
-    Addons(#[from] crate::addons::AddonsError),
+    Addons(Box<crate::addons::AddonsError>),
     #[error(transparent)]
-    Install(#[from] crate::install::InstallError),
+    Install(Box<crate::install::InstallError>),
     #[error("file error: {0}")]
     Io(#[from] io::Error),
 }
+
+impl From<crate::addons::AddonsError> for ProfileError {
+    fn from(err: crate::addons::AddonsError) -> Self {
+        Self::Addons(Box::new(err))
+    }
+}
+
+impl From<crate::install::InstallError> for ProfileError {
+    fn from(err: crate::install::InstallError) -> Self {
+        Self::Install(Box::new(err))
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ProfileError>() <= 32);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -1347,9 +1362,8 @@ mod tests {
         assert!(lock_file.try_lock().is_ok());
         assert!(matches!(
             switch(&paths, &alt.id),
-            Err(ProfileError::Install(
-                crate::install::InstallError::AlreadyInstalling
-            ))
+            Err(ProfileError::Install(inner))
+                if matches!(*inner, crate::install::InstallError::AlreadyInstalling)
         ));
     }
 

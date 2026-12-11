@@ -20,7 +20,9 @@ use shiv_core::interchange::{
 use shiv_core::migrate::{self, DetectedManager, Mp1Profile};
 use shiv_core::profiles::{self, ProfileSummary};
 
-use super::{BundleDest, Hooks, ImportTab, ProfileRow, ResolvedShareMod, SharePreview};
+use super::{
+    BundleDest, Hooks, ImportTab, ProfileModal, ProfileRow, ResolvedShareMod, SharePreview,
+};
 use crate::clipboard;
 use crate::i18n;
 use crate::ui_kit::Tone;
@@ -91,11 +93,11 @@ pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     if st.busy {
         return;
     }
-    let name = st.edit_name_input.text.trim().to_owned();
-    let desc = st.edit_desc_input.text.trim().to_owned();
-    let Some(modal) = st.edit_modal.as_mut() else {
+    let Some(modal) = st.edit_modal_mut() else {
         return;
     };
+    let name = modal.name_input.text.trim().to_owned();
+    let desc = modal.desc_input.text.trim().to_owned();
     if name.is_empty() {
         modal.error = Some(i18n::profiles_err_name_required().into());
         return;
@@ -147,7 +149,7 @@ pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 p.busy = false;
                 match res {
                     Ok(Ok((msg, switched))) => {
-                        p.edit_modal = None;
+                        p.close_modal();
                         p.banner = Some((Tone::Ok, msg));
                         refresh(app, true, hooks);
                         if switched {
@@ -155,7 +157,7 @@ pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         }
                     }
                     Ok(Err(err)) | Err(err) => {
-                        if let Some(m) = &mut p.edit_modal {
+                        if let Some(m) = p.edit_modal_mut() {
                             m.error = Some(err);
                         } else {
                             p.banner = Some((Tone::Danger, err));
@@ -227,7 +229,9 @@ pub(crate) fn switch_profile<S: 'static>(s: &mut S, id: String, hooks: Hooks<S>)
     let st = write(s);
     st.busy = true;
     st.picker_open = false;
-    st.delete_modal = None;
+    if matches!(st.modal.as_deref(), Some(ProfileModal::Delete(_))) {
+        st.close_modal();
+    }
     let on_switched = hooks.on_switched;
     let target_name = st
         .rows
@@ -318,7 +322,7 @@ pub(crate) fn delete_profile<S: 'static>(s: &mut S, id: String, name: String, ho
     };
     let st = write(s);
     st.busy = true;
-    st.delete_modal = None;
+    st.close_modal();
 
     spawn_worker(
         "shiv-rune-profile-delete",
@@ -476,7 +480,7 @@ pub(crate) fn pick_interchange_bundle<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    let Some(modal) = write(s).import_modal.as_mut() else {
+    let Some(modal) = write(s).import_modal_mut() else {
         return;
     };
     if modal.busy {
@@ -498,8 +502,7 @@ pub(crate) fn pick_interchange_bundle<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             handle.update(move |app, _| {
                 let p = write(app);
                 let suggested = p
-                    .import_modal
-                    .as_ref()
+                    .import_modal()
                     .and_then(|_| res.as_ref().ok().and_then(|r| r.as_ref().ok()))
                     .and_then(|opt| opt.as_ref())
                     .and_then(|(_, sum)| sum.profile_name.clone());
@@ -513,27 +516,23 @@ pub(crate) fn pick_interchange_bundle<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         n
                     }
                 });
-                let empty_name = p.import_name_input.text.trim().is_empty();
-                let mut set_name = None;
-                let Some(modal) = p.import_modal.as_mut() else {
+                let Some(modal) = p.import_modal_mut() else {
                     return;
                 };
+                let empty_name = modal.name_input.text.trim().is_empty();
                 modal.busy = false;
                 match res {
                     Ok(Ok(Some((folder, summary)))) => {
                         modal.bundle_path = Some(folder);
                         modal.bundle_preview = Some(summary);
                         if empty_name && let Some(n) = unique {
-                            set_name = Some(n);
+                            modal.name_input = rune::TextEdit::new(&n);
                         }
                     }
                     Ok(Ok(None)) => {}
                     Ok(Err(err)) | Err(err) => {
                         modal.error = Some(err);
                     }
-                }
-                if let Some(n) = set_name {
-                    p.import_name_input = rune::TextEdit::new(&n);
                 }
             });
         },
@@ -607,11 +606,11 @@ pub(crate) fn run_bundle_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let st = write(s);
-    let name = st.import_name_input.text.trim().to_owned();
-    let desc = st.import_desc_input.text.trim().to_owned();
-    let Some(modal) = st.import_modal.as_mut() else {
+    let Some(modal) = st.import_modal_mut() else {
         return;
     };
+    let name = modal.name_input.text.trim().to_owned();
+    let desc = modal.desc_input.text.trim().to_owned();
     if modal.busy {
         return;
     }
@@ -636,7 +635,7 @@ pub(crate) fn run_bundle_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 let p = write(app);
                 match res {
                     Ok(Ok((report, warning))) => {
-                        p.import_modal = None;
+                        p.close_modal();
                         let mut msg = i18n::profiles_import_bundle_done(
                             report.installed.len(),
                             report.adopted.len(),
@@ -657,7 +656,7 @@ pub(crate) fn run_bundle_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         }
                     }
                     Ok(Err(err)) | Err(err) => {
-                        if let Some(m) = p.import_modal.as_mut() {
+                        if let Some(m) = p.import_modal_mut() {
                             m.busy = false;
                             m.error = Some(err);
                         }
@@ -720,10 +719,10 @@ pub(crate) fn fetch_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let api_url = (hooks.api_url)(s);
     let catalog = (hooks.catalog_snapshot)(s);
     let st = write(s);
-    let code = st.import_share_code_input.text.trim().to_owned();
-    let Some(modal) = st.import_modal.as_mut() else {
+    let Some(modal) = st.import_modal_mut() else {
         return;
     };
+    let code = modal.share_code_input.text.trim().to_owned();
     if modal.busy {
         return;
     }
@@ -744,8 +743,6 @@ pub(crate) fn fetch_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                let empty_name = p.import_name_input.text.trim().is_empty();
-                let mut set_name = None;
                 let fallback_label = if code_for_ui.len() > 24 {
                     "Imported Profile".to_owned()
                 } else {
@@ -758,23 +755,22 @@ pub(crate) fn fetch_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                     .and_then(|r| r.as_ref().ok())
                     .and_then(|(name, _)| name.as_deref())
                     .map(|n| p.next_copy_name(n));
-                let Some(modal) = p.import_modal.as_mut() else {
+                let Some(modal) = p.import_modal_mut() else {
                     return;
                 };
+                let empty_name = modal.name_input.text.trim().is_empty();
                 modal.busy = false;
                 match res {
                     Ok(Ok((_, preview))) => {
                         if empty_name {
-                            set_name = Some(suggest_custom.unwrap_or(suggest_fallback));
+                            let suggested = suggest_custom.unwrap_or(suggest_fallback);
+                            modal.name_input = rune::TextEdit::new(&suggested);
                         }
                         modal.share_preview = Some(preview);
                     }
                     Ok(Err(err)) | Err(err) => {
                         modal.error = Some(err);
                     }
-                }
-                if let Some(n) = set_name {
-                    p.import_name_input = rune::TextEdit::new(&n);
                 }
             });
         },
@@ -869,7 +865,7 @@ pub(crate) fn scan_detected_managers<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    let Some(modal) = write(s).import_modal.as_mut() else {
+    let Some(modal) = write(s).import_modal_mut() else {
         return;
     };
     if modal.busy {
@@ -883,7 +879,7 @@ pub(crate) fn scan_detected_managers<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         || -> Vec<DetectedManager> { migrate::detect_managers() },
         move |res| {
             handle.update(move |app, _| {
-                if let Some(modal) = write(app).import_modal.as_mut() {
+                if let Some(modal) = write(app).import_modal_mut() {
                     modal.busy = false;
                     modal.detect_ran = true;
                     match res {
@@ -901,7 +897,7 @@ pub(crate) fn load_detected_bundle<S: 'static>(s: &mut S, path: PathBuf, hooks: 
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    let Some(modal) = write(s).import_modal.as_mut() else {
+    let Some(modal) = write(s).import_modal_mut() else {
         return;
     };
     if modal.busy {
@@ -925,11 +921,10 @@ pub(crate) fn load_detected_bundle<S: 'static>(s: &mut S, path: PathBuf, hooks: 
                     .and_then(|r| r.as_ref().ok())
                     .and_then(|(_, sum)| sum.profile_name.clone())
                     .map(|n| p.next_copy_name(&n));
-                let empty_name = p.import_name_input.text.trim().is_empty();
-                let mut set_name = None;
-                let Some(modal) = p.import_modal.as_mut() else {
+                let Some(modal) = p.import_modal_mut() else {
                     return;
                 };
+                let empty_name = modal.name_input.text.trim().is_empty();
                 modal.busy = false;
                 match res {
                     Ok(Ok((folder, summary))) => {
@@ -937,13 +932,10 @@ pub(crate) fn load_detected_bundle<S: 'static>(s: &mut S, path: PathBuf, hooks: 
                         modal.bundle_path = Some(folder);
                         modal.bundle_preview = Some(summary);
                         if empty_name && let Some(n) = suggested {
-                            set_name = Some(n);
+                            modal.name_input = rune::TextEdit::new(&n);
                         }
                     }
                     Ok(Err(err)) | Err(err) => modal.error = Some(err),
-                }
-                if let Some(n) = set_name {
-                    p.import_name_input = rune::TextEdit::new(&n);
                 }
             });
         },
@@ -956,7 +948,7 @@ pub(crate) fn load_modprofile_file<S: 'static>(s: &mut S, path: PathBuf, hooks: 
         return;
     };
     let catalog = (hooks.catalog_snapshot)(s);
-    let Some(modal) = write(s).import_modal.as_mut() else {
+    let Some(modal) = write(s).import_modal_mut() else {
         return;
     };
     if modal.busy {
@@ -983,24 +975,20 @@ pub(crate) fn load_modprofile_file<S: 'static>(s: &mut S, path: PathBuf, hooks: 
                     .and_then(|r| r.as_ref().ok())
                     .and_then(|(n, _)| n.as_deref())
                     .map(|n| p.next_copy_name(n));
-                let empty_name = p.import_name_input.text.trim().is_empty();
-                let mut set_name = None;
-                let Some(modal) = p.import_modal.as_mut() else {
+                let Some(modal) = p.import_modal_mut() else {
                     return;
                 };
+                let empty_name = modal.name_input.text.trim().is_empty();
                 modal.busy = false;
                 match res {
                     Ok(Ok((_, preview))) => {
                         modal.tab = ImportTab::ShareCode;
                         modal.share_preview = Some(preview);
                         if empty_name && let Some(n) = suggested {
-                            set_name = Some(n);
+                            modal.name_input = rune::TextEdit::new(&n);
                         }
                     }
                     Ok(Err(err)) | Err(err) => modal.error = Some(err),
-                }
-                if let Some(n) = set_name {
-                    p.import_name_input = rune::TextEdit::new(&n);
                 }
             });
         },
@@ -1098,7 +1086,7 @@ fn download_shared_mods_blocking<S: 'static>(
         }
         let item_name = item.dto.name.clone();
         ui_handle.update(move |app, _| {
-            if let Some(m) = write(app).import_modal.as_mut() {
+            if let Some(m) = write(app).import_modal_mut() {
                 m.progress = Some((idx + 1, total, item_name));
             }
         });
@@ -1123,11 +1111,11 @@ pub(crate) fn run_share_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     };
     let api_url = (hooks.api_url)(s);
     let st = write(s);
-    let name = st.import_name_input.text.trim().to_owned();
-    let desc = st.import_desc_input.text.trim().to_owned();
-    let Some(modal) = st.import_modal.as_mut() else {
+    let Some(modal) = st.import_modal_mut() else {
         return;
     };
+    let name = modal.name_input.text.trim().to_owned();
+    let desc = modal.desc_input.text.trim().to_owned();
     if modal.busy {
         return;
     }
@@ -1185,7 +1173,7 @@ pub(crate) fn run_share_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 let p = write(app);
                 match res {
                     Ok(Ok((created_name, installed, skipped))) => {
-                        p.import_modal = None;
+                        p.close_modal();
                         p.banner = Some((
                             Tone::Ok,
                             i18n::profiles_share_done_banner(installed, skipped, &created_name),
@@ -1193,7 +1181,7 @@ pub(crate) fn run_share_import<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         refresh(app, true, hooks);
                     }
                     Ok(Err(err)) | Err(err) => {
-                        if let Some(m) = p.import_modal.as_mut() {
+                        if let Some(m) = p.import_modal_mut() {
                             m.busy = false;
                             m.progress = None;
                             m.error = Some(err);
@@ -1211,7 +1199,7 @@ pub(crate) fn generate_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let api_url = (hooks.api_url)(s);
-    let Some(modal) = write(s).share_modal.as_mut() else {
+    let Some(modal) = write(s).share_modal_mut() else {
         return;
     };
     let (mods, load_order) = modal.selected_payload();
@@ -1231,7 +1219,7 @@ pub(crate) fn generate_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         },
         move |res| {
             handle.update(move |app, _| {
-                let Some(m) = write(app).share_modal.as_mut() else {
+                let Some(m) = write(app).share_modal_mut() else {
                     return;
                 };
                 m.busy = false;
@@ -1247,15 +1235,14 @@ pub(crate) fn generate_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 pub(crate) fn copy_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let Some(code) = write(s)
-        .share_modal
-        .as_ref()
+        .share_modal()
         .and_then(|m| m.generated_code.clone())
     else {
         return;
     };
     let handle = (hooks.handle_of)(s);
     clipboard::copy_text(code, handle, move |app, res| {
-        if let Some(m) = write(app).share_modal.as_mut() {
+        if let Some(m) = write(app).share_modal_mut() {
             match res {
                 Ok(()) => m.copied = true,
                 Err(err) => m.error = Some(err),

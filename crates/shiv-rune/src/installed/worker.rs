@@ -269,10 +269,13 @@ pub(super) fn run_delete_confirmed<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let st = write(s);
-    let Some(modal) = st.delete_confirm_modal.as_mut() else {
+    if st.bulk_busy {
+        return;
+    }
+    let Some(modal) = st.delete_confirm_modal_mut() else {
         return;
     };
-    if modal.busy || st.bulk_busy {
+    if modal.busy {
         return;
     }
     let ids: Vec<String> = modal.targets.iter().map(|(id, _)| id.clone()).collect();
@@ -289,7 +292,7 @@ pub(super) fn run_delete_confirmed<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         })
         .collect();
     if targets.is_empty() {
-        st.delete_confirm_modal = None;
+        st.close_modal();
         st.bulk_busy = false;
         return;
     }
@@ -317,7 +320,7 @@ pub(super) fn run_delete_confirmed<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let st = write(app);
-                st.delete_confirm_modal = None;
+                st.close_modal();
                 st.bulk_busy = false;
                 match res {
                     Ok(Ok((removed, first_err))) => {
@@ -397,7 +400,8 @@ pub(super) fn apply_reorder_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let st = write(s);
-    let Some(modal) = st.reorder_modal.as_mut() else {
+    let raw_mods = st.raw_mods.clone();
+    let Some(modal) = st.reorder_modal_mut() else {
         return;
     };
     if modal.busy || !modal.has_changes() {
@@ -407,7 +411,6 @@ pub(super) fn apply_reorder_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let pinned_paks: BTreeMap<usize, Vec<u32>> = modal.pinned_paks();
     let lock_changes = modal.lock_changes();
     let has_renames = !modal.previews.is_empty();
-    let raw_mods = st.raw_mods.clone();
     modal.busy = true;
     modal.error = None;
     let on_changed = hooks.on_mods_changed;
@@ -441,13 +444,13 @@ pub(super) fn apply_reorder_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             handle.update(move |app, _| match res {
                 Ok(Ok(())) => {
                     let st = write(app);
-                    st.close_reorder_modal();
+                    st.close_modal();
                     st.banner = Some((Tone::Ok, i18n::installed_reorder_applied_ok().into()));
                     on_changed(app);
                     reload(app, false, hooks);
                 }
                 Ok(Err(err)) | Err(err) => {
-                    if let Some(m) = &mut write(app).reorder_modal {
+                    if let Some(m) = write(app).reorder_modal_mut() {
                         m.busy = false;
                         m.error = Some(err);
                     }
@@ -504,10 +507,10 @@ pub(super) fn submit_link_gamebanana<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     };
     let catalog = (hooks.catalog_snapshot)(s);
     let st = write(s);
-    let raw = st.link_gb_input.text.trim().to_owned();
-    let Some(modal) = st.link_gb_modal.as_mut() else {
+    let Some(modal) = st.link_gb_modal_mut() else {
         return;
     };
+    let raw = modal.url_input.text.trim().to_owned();
     if modal.busy {
         return;
     }
@@ -558,13 +561,13 @@ pub(super) fn submit_link_gamebanana<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             handle.update(move |app, _| match res {
                 Ok(Ok(linked_name)) => {
                     let st = write(app);
-                    st.link_gb_modal = None;
+                    st.close_modal();
                     st.banner = Some((Tone::Ok, i18n::installed_link_gb_linked_ok(&linked_name)));
                     on_changed(app);
                     reload(app, false, hooks);
                 }
                 Ok(Err(err)) | Err(err) => {
-                    if let Some(m) = &mut write(app).link_gb_modal {
+                    if let Some(m) = write(app).link_gb_modal_mut() {
                         m.busy = false;
                         m.error = Some(err);
                     }
@@ -613,7 +616,7 @@ pub(crate) fn open_restore_modal_for_id<S: 'static>(
                     } else {
                         bk.sidecar.name.clone()
                     };
-                    write(app).restore_modal = Some(RestoreModal {
+                    write(app).open_restore_modal(RestoreModal {
                         mod_id,
                         name: display_name,
                         current_ver,
@@ -634,7 +637,7 @@ pub(super) fn run_restore<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<S>
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
-    write(s).restore_modal = None;
+    write(s).close_modal();
     let on_changed = hooks.on_mods_changed;
 
     spawn_worker(
@@ -683,20 +686,22 @@ pub(super) fn run_edit_save<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let st = write(s);
-    let Some(modal) = st.edit_modal.clone() else {
+    let Some(modal) = st.edit_modal() else {
         return;
     };
-    let new_name = st.edit_name_input.text.trim().to_owned();
-    let new_notes = (!st.edit_notes_input.text.trim().is_empty())
-        .then(|| st.edit_notes_input.text.trim().to_owned());
-    let pak_num = parse_pak_input(&st.edit_pak_input.text);
+    let mod_id = modal.mod_id.clone();
+    let adopt = modal.adopt;
+    let new_name = modal.name_input.text.trim().to_owned();
+    let notes_trimmed = modal.notes_input.text.trim();
+    let new_notes = (!notes_trimmed.is_empty()).then(|| notes_trimmed.to_owned());
+    let pak_num = parse_pak_input(&modal.pak_input.text);
     let desired_lock =
         if modal.position_locked == (modal.source_kind == super::SourceKind::CompLock) {
             None
         } else {
             Some(modal.position_locked)
         };
-    let raw_idx = st.index_of(&modal.mod_id);
+    let raw_idx = st.index_of(&mod_id);
     let raw_mod = raw_idx.and_then(|i| st.raw_mods.get(i).cloned());
     let raw_all = st.raw_mods.clone();
     let on_changed = hooks.on_mods_changed;
@@ -705,15 +710,15 @@ pub(super) fn run_edit_save<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         "shiv-rune-edit-mod",
         move || -> Result<(), String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
-            let (shard_dir, mut sc) = if modal.adopt {
+            let (shard_dir, mut sc) = if adopt {
                 let target = raw_mod.ok_or_else(|| i18n::installed_err_mod_missing().to_owned())?;
                 let dir = sidecar::shard_dir_of(&paths.addons, &target);
                 let adopted = sidecar::adopt(&dir, &target, &new_name, new_notes)
                     .map_err(|e| e.to_string())?;
                 (dir, adopted)
             } else {
-                let dir = sidecar::find_mod_dir(&paths.addons, &modal.mod_id);
-                let edited = sidecar::edit(&dir, &modal.mod_id, &new_name, new_notes)
+                let dir = sidecar::find_mod_dir(&paths.addons, &mod_id);
+                let edited = sidecar::edit(&dir, &mod_id, &new_name, new_notes)
                     .map_err(|e| e.to_string())?;
                 (dir, edited)
             };
@@ -733,12 +738,12 @@ pub(super) fn run_edit_save<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| match res {
                 Ok(Ok(())) => {
-                    write(app).edit_modal = None;
+                    write(app).close_modal();
                     on_changed(app);
                     reload(app, false, hooks);
                 }
                 Ok(Err(err)) | Err(err) => {
-                    if let Some(m) = &mut write(app).edit_modal {
+                    if let Some(m) = write(app).edit_modal_mut() {
                         m.error = Some(err);
                     }
                 }
@@ -773,9 +778,8 @@ pub(super) fn browse_local_file<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |picked| {
             if let Ok(Some(path)) = picked {
                 handle.update(move |app, _| {
-                    let st = write(app);
-                    st.local_source_input.text = path.display().to_string();
-                    if let Some(modal) = &mut st.local_modal {
+                    if let Some(modal) = write(app).local_modal_mut() {
+                        modal.source_input.text = path.display().to_string();
                         modal.error = None;
                     }
                 });
@@ -848,7 +852,7 @@ fn submit_url_install<S: 'static>(
         move |res| {
             ui_h.update(move |app, _| match res {
                 Ok(Ok(sc)) => {
-                    write(app).local_modal = None;
+                    write(app).close_modal();
                     write_act(app).finish_transfer_ok(
                         &done_key,
                         shiv_core::activity::ActivityKind::Installed,
@@ -864,7 +868,7 @@ fn submit_url_install<S: 'static>(
                 Ok(Err(err)) | Err(err) => {
                     let cancelled = err == "Cancelled";
                     write_act(app).finish_transfer_failed(&done_key, cancelled, err.clone());
-                    if let Some(m) = &mut write(app).local_modal {
+                    if let Some(m) = write(app).local_modal_mut() {
                         m.busy = false;
                         m.error = Some(err);
                     }
@@ -911,9 +915,9 @@ fn submit_file_install<S: 'static>(
         move |res| {
             handle.update(move |app, _| match res {
                 Ok(Ok(sc)) => {
-                    write(app).local_modal = None;
-                    write(app).banner =
-                        Some((Tone::Ok, i18n::installed_status_installed_named(&sc.name)));
+                    let st = write(app);
+                    st.close_modal();
+                    st.banner = Some((Tone::Ok, i18n::installed_status_installed_named(&sc.name)));
                     write_act(app).record_entry(
                         shiv_core::activity::ActivityKind::Installed,
                         sc.name,
@@ -928,7 +932,7 @@ fn submit_file_install<S: 'static>(
                     reload(app, false, hooks);
                 }
                 Ok(Err(err)) | Err(err) => {
-                    if let Some(m) = &mut write(app).local_modal {
+                    if let Some(m) = write(app).local_modal_mut() {
                         m.busy = false;
                         m.error = Some(err);
                     }
@@ -953,17 +957,17 @@ fn resolve_deadlocker_link<S: 'static>(slug: String, handle: rune::AppHandle<S>,
         move |res| {
             handle.update(move |app, _| match res {
                 Ok(Ok(LinkTarget::GameBananaPage { audio, remote_id })) => {
-                    write(app).local_modal = None;
+                    write(app).close_modal();
                     open_gb(app, audio, remote_id);
                 }
                 Ok(Ok(_)) => {
-                    if let Some(m) = &mut write(app).local_modal {
+                    if let Some(m) = write(app).local_modal_mut() {
                         m.busy = false;
                         m.error = Some(i18n::installed_err_unsupported_link().into());
                     }
                 }
                 Ok(Err(err)) | Err(err) => {
-                    if let Some(m) = &mut write(app).local_modal {
+                    if let Some(m) = write(app).local_modal_mut() {
                         m.busy = false;
                         m.error = Some(err);
                     }
@@ -980,11 +984,11 @@ pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let st = write(s);
-    let raw = st.local_source_input.text.trim().to_owned();
-    let custom_name = st.local_name_input.text.trim().to_owned();
-    let Some(modal) = &mut st.local_modal else {
+    let Some(modal) = st.local_modal_mut() else {
         return;
     };
+    let raw = modal.source_input.text.trim().to_owned();
+    let custom_name = modal.name_input.text.trim().to_owned();
     if modal.busy {
         return;
     }
@@ -995,7 +999,7 @@ pub(super) fn submit_local_install<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 
     match link_target::classify(&raw) {
         Ok(Some(LinkTarget::GameBananaPage { audio, remote_id })) => {
-            st.local_modal = None;
+            st.close_modal();
             (hooks.open_gb_link)(s, audio, remote_id);
             return;
         }
@@ -1113,7 +1117,7 @@ pub(super) fn process_next_drop<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 match res {
                     Ok(Ok((file, insp, Some(um)))) => {
                         if let Some(target_row) = st.rows.get(um.index).cloned() {
-                            st.update_file_modal = Some(UpdateFileModal {
+                            st.open_update_file_modal(UpdateFileModal {
                                 file,
                                 target_id: target_row.id,
                                 target_name: target_row.name,
@@ -1145,22 +1149,27 @@ pub(super) fn run_replace_local<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let st = write(s);
-    let Some(modal) = st.update_file_modal.as_mut() else {
-        return;
+    let raw_mods = st.raw_mods.clone();
+    let (file, tid, tname) = {
+        let Some(modal) = st.update_file_modal_mut() else {
+            return;
+        };
+        if modal.busy {
+            return;
+        }
+        modal.busy = true;
+        modal.error = None;
+        (
+            modal.file.clone(),
+            modal.target_id.clone(),
+            modal.target_name.clone(),
+        )
     };
-    if modal.busy {
-        return;
-    }
-    let file = modal.file.clone();
-    let tid = modal.target_id.clone();
-    let tname = modal.target_name.clone();
-    modal.busy = true;
-    modal.error = None;
     let raw_target = st
         .rows
         .iter()
         .position(|r| r.id == tid)
-        .and_then(|i| st.raw_mods.get(i).cloned());
+        .and_then(|i| raw_mods.get(i).cloned());
     let on_changed = hooks.on_mods_changed;
 
     spawn_worker(
@@ -1183,9 +1192,9 @@ pub(super) fn run_replace_local<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| match res {
                 Ok(Ok(())) => {
-                    write(app).update_file_modal = None;
-                    write(app).banner =
-                        Some((Tone::Ok, i18n::installed_status_updated_named(&tname)));
+                    let st = write(app);
+                    st.close_modal();
+                    st.banner = Some((Tone::Ok, i18n::installed_status_updated_named(&tname)));
                     write_act(app).record_entry(
                         shiv_core::activity::ActivityKind::Replaced,
                         tname,
@@ -1201,7 +1210,7 @@ pub(super) fn run_replace_local<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                     process_next_drop(app, hooks);
                 }
                 Ok(Err(err)) | Err(err) => {
-                    if let Some(m) = &mut write(app).update_file_modal {
+                    if let Some(m) = write(app).update_file_modal_mut() {
                         m.busy = false;
                         m.error = Some(err);
                     }

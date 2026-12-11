@@ -88,6 +88,7 @@ fn enable_card<S: 'static>(locked: bool, p: &Palette, kit: &Kit, hooks: Hooks<S>
         .padding(18.0)
         .gap(10.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(
@@ -295,6 +296,7 @@ fn profile_drawer<S: 'static>(
         .padding(10.0)
         .gap(8.0)
         .radius(radius::SM)
+        .continuous_corners()
         .fill(p.sunken)
         .border(1.0, p.border);
 
@@ -577,6 +579,7 @@ fn profile_card<S: 'static>(
             .padding(14.0)
             .gap(10.0)
             .radius(radius::MD)
+            .continuous_corners()
             .fill(p.surface)
             .border(
                 if is_active { 1.5 } else { 1.0 },
@@ -756,6 +759,7 @@ fn picker_rows<S: 'static>(
         .padding(4.0)
         .gap(2.0)
         .radius(radius::SM)
+        .continuous_corners()
         .fill(p.surface_raised)
         .border(1.0, p.border_strong);
 

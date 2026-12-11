@@ -53,7 +53,10 @@ pub(crate) enum StatusFilter {
     Disabled,
 }
 
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "flat UI row projection avoids nested option wrappers per mod row"
+)]
 #[derive(Clone, Debug)]
 pub(crate) struct RowItem {
     pub(crate) id: String,
@@ -83,6 +86,9 @@ pub(crate) struct RowItem {
     pub(crate) builder_pak: Option<BuilderPak>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RowItem>() <= 368);
+
 impl RowItem {
     /// True when this mod can be linked to a `GameBanana` page (unmanaged VPK or local manual mod).
     pub(crate) fn can_link_gamebanana(&self) -> bool {
@@ -90,11 +96,25 @@ impl RowItem {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct LocalInstallModal {
+    pub(crate) source_input: TextEdit,
+    pub(crate) name_input: TextEdit,
     pub(crate) error: Option<String>,
     pub(crate) busy: bool,
     pub(crate) link_cancel: Option<Arc<AtomicBool>>,
+}
+
+impl LocalInstallModal {
+    fn new(source: &str, name: &str) -> Self {
+        Self {
+            source_input: TextEdit::new(source),
+            name_input: TextEdit::new(name),
+            error: None,
+            busy: false,
+            link_cancel: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -114,6 +134,9 @@ pub(crate) struct ModEditModal {
     pub(crate) source_kind: SourceKind,
     pub(crate) adopt: bool,
     pub(crate) position_locked: bool,
+    pub(crate) name_input: TextEdit,
+    pub(crate) pak_input: TextEdit,
+    pub(crate) notes_input: TextEdit,
     pub(crate) error: Option<String>,
 }
 
@@ -128,6 +151,7 @@ pub(crate) struct LinkGameBananaModal {
     pub(crate) mod_id: String,
     pub(crate) mod_name: String,
     pub(crate) vpk_summary: String,
+    pub(crate) url_input: TextEdit,
     pub(crate) busy: bool,
     pub(crate) error: Option<String>,
 }
@@ -146,6 +170,22 @@ pub(crate) struct RestoreModal {
     pub(crate) backup: Backup,
 }
 
+/// Mutually exclusive Installed screen modal dialogs.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "stored inside Option<Box<InstalledModal>> so idle state pays 8 bytes and open modals avoid double-boxing"
+)]
+pub(crate) enum InstalledModal {
+    Conflicts,
+    Local(LocalInstallModal),
+    UpdateFile(UpdateFileModal),
+    Edit(ModEditModal),
+    LinkGameBanana(LinkGameBananaModal),
+    DeleteConfirm(DeleteConfirmModal),
+    Restore(RestoreModal),
+    Reorder(ReorderModal),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveTransferBar {
     pub(crate) pct: u8,
@@ -153,7 +193,10 @@ pub(crate) struct ActiveTransferBar {
 }
 
 /// Complete state for the Installed Mods screen, modals, multi-select, and `DnD` handling.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent loading, busy, batch, DnD, and filter state flags"
+)]
 pub(crate) struct InstalledState {
     pub(crate) loading: bool,
     pub(crate) bulk_busy: bool,
@@ -165,24 +208,11 @@ pub(crate) struct InstalledState {
     pub(crate) status_filter: StatusFilter,
     pub(crate) search: TextEdit,
     pub(crate) selected_ids: BTreeSet<String>,
-    pub(crate) local_source_input: TextEdit,
-    pub(crate) local_name_input: TextEdit,
-    pub(crate) edit_name_input: TextEdit,
-    pub(crate) edit_pak_input: TextEdit,
-    pub(crate) edit_notes_input: TextEdit,
-    pub(crate) link_gb_input: TextEdit,
     pub(crate) banner: Option<(Tone, String)>,
     pub(crate) conflicts: Option<ConflictReport>,
-    pub(crate) conflicts_modal_open: bool,
     pub(crate) conflict_counts: BTreeMap<String, usize>,
     pub(crate) transfers: BTreeMap<String, ActiveTransferBar>,
-    pub(crate) local_modal: Option<LocalInstallModal>,
-    pub(crate) update_file_modal: Option<UpdateFileModal>,
-    pub(crate) edit_modal: Option<ModEditModal>,
-    pub(crate) link_gb_modal: Option<LinkGameBananaModal>,
-    pub(crate) delete_confirm_modal: Option<DeleteConfirmModal>,
-    pub(crate) restore_modal: Option<RestoreModal>,
-    pub(crate) reorder_modal: Option<ReorderModal>,
+    pub(crate) modal: Option<Box<InstalledModal>>,
     pub(crate) reorder_sortable: SortableState,
     pub(crate) batch_queue: VecDeque<String>,
     pub(crate) batch_running: bool,
@@ -208,24 +238,11 @@ impl InstalledState {
             status_filter: StatusFilter::All,
             search: TextEdit::new(""),
             selected_ids: BTreeSet::new(),
-            local_source_input: TextEdit::new(""),
-            local_name_input: TextEdit::new(""),
-            edit_name_input: TextEdit::new(""),
-            edit_pak_input: TextEdit::new(""),
-            edit_notes_input: TextEdit::new(""),
-            link_gb_input: TextEdit::new(""),
             banner: None,
             conflicts: None,
-            conflicts_modal_open: false,
             conflict_counts: BTreeMap::new(),
             transfers: BTreeMap::new(),
-            local_modal: None,
-            update_file_modal: None,
-            edit_modal: None,
-            link_gb_modal: None,
-            delete_confirm_modal: None,
-            restore_modal: None,
-            reorder_modal: None,
+            modal: None,
             reorder_sortable: SortableState::new(),
             batch_queue: VecDeque::new(),
             batch_running: false,
@@ -397,15 +414,102 @@ impl InstalledState {
         (can_enable, can_disable)
     }
 
+    pub(crate) fn local_modal_mut(&mut self) -> Option<&mut LocalInstallModal> {
+        match self.modal.as_deref_mut() {
+            Some(InstalledModal::Local(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn update_file_modal_mut(&mut self) -> Option<&mut UpdateFileModal> {
+        match self.modal.as_deref_mut() {
+            Some(InstalledModal::UpdateFile(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn edit_modal(&self) -> Option<&ModEditModal> {
+        match self.modal.as_deref() {
+            Some(InstalledModal::Edit(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn edit_modal_mut(&mut self) -> Option<&mut ModEditModal> {
+        match self.modal.as_deref_mut() {
+            Some(InstalledModal::Edit(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn link_gb_modal(&self) -> Option<&LinkGameBananaModal> {
+        match self.modal.as_deref() {
+            Some(InstalledModal::LinkGameBanana(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn link_gb_modal_mut(&mut self) -> Option<&mut LinkGameBananaModal> {
+        match self.modal.as_deref_mut() {
+            Some(InstalledModal::LinkGameBanana(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn delete_confirm_modal(&self) -> Option<&DeleteConfirmModal> {
+        match self.modal.as_deref() {
+            Some(InstalledModal::DeleteConfirm(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn delete_confirm_modal_mut(&mut self) -> Option<&mut DeleteConfirmModal> {
+        match self.modal.as_deref_mut() {
+            Some(InstalledModal::DeleteConfirm(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reorder_modal(&self) -> Option<&ReorderModal> {
+        match self.modal.as_deref() {
+            Some(InstalledModal::Reorder(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reorder_modal_mut(&mut self) -> Option<&mut ReorderModal> {
+        match self.modal.as_deref_mut() {
+            Some(InstalledModal::Reorder(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn open_conflicts_modal(&mut self) {
+        self.close_modal();
+        self.modal = Some(Box::new(InstalledModal::Conflicts));
+    }
+
+    pub(crate) fn open_update_file_modal(&mut self, modal: UpdateFileModal) {
+        self.close_modal();
+        self.modal = Some(Box::new(InstalledModal::UpdateFile(modal)));
+    }
+
+    pub(crate) fn open_restore_modal(&mut self, modal: RestoreModal) {
+        self.close_modal();
+        self.modal = Some(Box::new(InstalledModal::Restore(modal)));
+    }
+
     pub(crate) fn open_delete_confirm_single(&mut self, mod_id: &str) {
         let Some(idx) = self.index_of(mod_id) else {
             return;
         };
         let row = &self.rows[idx];
-        self.delete_confirm_modal = Some(DeleteConfirmModal {
+        let modal = DeleteConfirmModal {
             targets: vec![(row.id.clone(), row.name.clone())],
             busy: false,
-        });
+        };
+        self.close_modal();
+        self.modal = Some(Box::new(InstalledModal::DeleteConfirm(modal)));
     }
 
     pub(crate) fn open_delete_confirm_selected(&mut self) {
@@ -416,17 +520,21 @@ impl InstalledState {
             .map(|r| (r.id.clone(), r.name.clone()))
             .collect();
         if !targets.is_empty() {
-            self.delete_confirm_modal = Some(DeleteConfirmModal {
-                targets,
-                busy: false,
-            });
+            self.close_modal();
+            self.modal = Some(Box::new(InstalledModal::DeleteConfirm(
+                DeleteConfirmModal {
+                    targets,
+                    busy: false,
+                },
+            )));
         }
     }
 
     pub(crate) fn open_local_modal(&mut self, source: &str, name: &str) {
-        source.clone_into(&mut self.local_source_input.text);
-        name.clone_into(&mut self.local_name_input.text);
-        self.local_modal = Some(LocalInstallModal::default());
+        self.close_modal();
+        self.modal = Some(Box::new(InstalledModal::Local(LocalInstallModal::new(
+            source, name,
+        ))));
     }
 
     pub(crate) fn open_edit_modal_by_id(&mut self, mod_id: &str) {
@@ -434,19 +542,18 @@ impl InstalledState {
             return;
         };
         let item = &self.rows[idx];
-        item.name.clone_into(&mut self.edit_name_input.text);
-        self.edit_pak_input.text.clear();
-        item.notes
-            .as_deref()
-            .unwrap_or("")
-            .clone_into(&mut self.edit_notes_input.text);
-        self.edit_modal = Some(ModEditModal {
+        let modal = ModEditModal {
             mod_id: item.id.clone(),
             source_kind: item.source_kind,
             adopt: !item.managed,
             position_locked: item.position_locked,
+            name_input: TextEdit::new(&item.name),
+            pak_input: TextEdit::new(""),
+            notes_input: TextEdit::new(item.notes.as_deref().unwrap_or("")),
             error: None,
-        });
+        };
+        self.close_modal();
+        self.modal = Some(Box::new(InstalledModal::Edit(modal)));
     }
 
     pub(crate) fn open_link_gb_modal_by_id(&mut self, mod_id: &str) {
@@ -457,67 +564,55 @@ impl InstalledState {
         if !item.can_link_gamebanana() {
             return;
         }
-        self.edit_modal = None;
-        self.link_gb_input.text.clear();
         let vpk_summary = item
             .vpks
             .iter()
             .filter_map(|(p, _)| p.file_name().and_then(|n| n.to_str()))
             .collect::<Vec<_>>()
             .join(", ");
-        self.link_gb_modal = Some(LinkGameBananaModal {
+        let modal = LinkGameBananaModal {
             mod_id: item.id.clone(),
             mod_name: item.name.clone(),
             vpk_summary,
+            url_input: TextEdit::new(""),
             busy: false,
             error: None,
-        });
+        };
+        self.close_modal();
+        self.modal = Some(Box::new(InstalledModal::LinkGameBanana(modal)));
     }
 
     pub(crate) fn open_reorder_modal(&mut self) {
+        self.close_modal();
         self.reorder_sortable = SortableState::new();
-        self.reorder_modal = Some(ReorderModal::from_installed(
-            &self.addons_dir,
-            &self.rows,
-            &self.raw_mods,
-        ));
+        self.modal = Some(Box::new(InstalledModal::Reorder(
+            ReorderModal::from_installed(&self.addons_dir, &self.rows, &self.raw_mods),
+        )));
     }
 
-    pub(crate) fn close_reorder_modal(&mut self) {
-        self.reorder_modal = None;
-        self.reorder_sortable = SortableState::new();
+    pub(crate) fn close_modal(&mut self) {
+        match self.modal.as_deref() {
+            Some(InstalledModal::Local(m)) => {
+                if let Some(cancel) = &m.link_cancel {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Some(InstalledModal::Reorder(_)) => {
+                self.reorder_sortable = SortableState::new();
+            }
+            _ => {}
+        }
+        self.modal = None;
     }
 
     pub(crate) fn close_active_modal(&mut self) -> bool {
-        if self.reorder_modal.is_some() {
-            self.close_reorder_modal();
-            return true;
+        if self.modal.is_none()
+            || matches!(self.modal.as_deref(), Some(InstalledModal::UpdateFile(_)))
+        {
+            return false;
         }
-        if self.link_gb_modal.is_some() {
-            self.link_gb_modal = None;
-            return true;
-        }
-        if self.delete_confirm_modal.is_some() {
-            self.delete_confirm_modal = None;
-            return true;
-        }
-        if self.edit_modal.is_some() {
-            self.edit_modal = None;
-            return true;
-        }
-        if self.local_modal.is_some() {
-            self.local_modal = None;
-            return true;
-        }
-        if self.restore_modal.is_some() {
-            self.restore_modal = None;
-            return true;
-        }
-        if self.conflicts_modal_open {
-            self.conflicts_modal_open = false;
-            return true;
-        }
-        false
+        self.close_modal();
+        true
     }
 
     pub(crate) fn set_conflicts(&mut self, mut report: ConflictReport) {
@@ -532,15 +627,8 @@ impl InstalledState {
         self.bump_list_version();
     }
 
-    pub(crate) fn has_modal(&self) -> bool {
-        self.local_modal.is_some()
-            || self.update_file_modal.is_some()
-            || self.edit_modal.is_some()
-            || self.link_gb_modal.is_some()
-            || self.delete_confirm_modal.is_some()
-            || self.restore_modal.is_some()
-            || self.reorder_modal.is_some()
-            || self.conflicts_modal_open
+    pub(crate) const fn has_modal(&self) -> bool {
+        self.modal.is_some()
     }
 
     pub(crate) fn updatable_ids(&self) -> Vec<String> {

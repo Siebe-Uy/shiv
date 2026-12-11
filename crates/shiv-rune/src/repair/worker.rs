@@ -655,7 +655,10 @@ pub(crate) fn load_combined_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     );
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "progress bar ratio only needs approximate f32 fraction"
+)]
 fn progress_frac(checked: usize, total: usize) -> Option<f32> {
     (total > 0).then(|| (checked as f32 / total as f32).clamp(0.0, 1.0))
 }

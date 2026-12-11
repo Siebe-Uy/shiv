@@ -64,10 +64,28 @@ pub enum InterchangeError {
     #[error("{0} already holds a bundle")]
     DestinationExists(PathBuf),
     #[error(transparent)]
-    Install(#[from] install::InstallError),
+    Install(Box<install::InstallError>),
     #[error(transparent)]
-    Sidecar(#[from] SidecarError),
+    Sidecar(Box<SidecarError>),
 }
+
+impl From<install::InstallError> for InterchangeError {
+    fn from(err: install::InstallError) -> Self {
+        Self::Install(Box::new(err))
+    }
+}
+
+impl From<SidecarError> for InterchangeError {
+    fn from(err: SidecarError) -> Self {
+        Self::Sidecar(Box::new(err))
+    }
+}
+
+// Windows `PathBuf` (`Wtf8Buf`) is 32 B, so two `{ path, source }` variants take 48 B.
+#[cfg(all(target_pointer_width = "64", not(windows)))]
+const _: () = assert!(std::mem::size_of::<InterchangeError>() <= 40);
+#[cfg(all(target_pointer_width = "64", windows))]
+const _: () = assert!(std::mem::size_of::<InterchangeError>() <= 48);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -917,9 +935,7 @@ pub fn import_into(
 ) -> Result<ImportReport, InterchangeError> {
     let (dir, doc) = read_manifest(path)?;
     if game_running() {
-        return Err(InterchangeError::Install(
-            install::InstallError::GameRunning,
-        ));
+        return Err(install::InstallError::GameRunning.into());
     }
     let guard = install::InstallGuard::acquire(addons)?;
     let overridden_paths;

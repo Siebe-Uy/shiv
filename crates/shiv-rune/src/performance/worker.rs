@@ -343,7 +343,10 @@ fn allowed_origins_for(url: &str) -> Option<Vec<String>> {
 }
 
 /// Worker body: downloads one CompLock `.z` piece with mirror-to-GitHub-Release fallback.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "worker piece downloader carries mirror context, progress bounds, cancel flag, and hooks"
+)]
 fn download_piece_with_fallback_blocking<S: 'static>(
     client: &Client,
     raw_url: &str,
@@ -386,7 +389,8 @@ fn download_piece_with_fallback_blocking<S: 'static>(
                 #[allow(
                     clippy::cast_possible_truncation,
                     clippy::cast_precision_loss,
-                    clippy::cast_sign_loss
+                    clippy::cast_sign_loss,
+                    reason = "download progress percentage rounded and clamped to 0.0..=100.0"
                 )]
                 let pct = if total_csize > 0 {
                     ((sum as f64 / total_csize as f64) * 100.0)
@@ -435,7 +439,10 @@ fn download_piece_with_fallback_blocking<S: 'static>(
 }
 
 /// Worker body: downloads and unpacks CompLock pack parts into `staging_dir`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "worker pack unpacker carries request, paths, progress bounds, cancel flag, and hooks"
+)]
 fn download_pack_parts_blocking<S: 'static>(
     req: &PackInstallRequest,
     release_tag: Option<&str>,
@@ -498,7 +505,10 @@ fn download_pack_parts_blocking<S: 'static>(
 }
 
 /// Worker body: downloads and installs a CompLock pack under the install guard.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "worker pack installer carries request, pack snapshot, slot reservation, cancel flag, and hooks"
+)]
 fn download_and_install_pack_blocking<S: 'static>(
     req: &PackInstallRequest,
     pack_snapshot: &Arc<PackLoad>,

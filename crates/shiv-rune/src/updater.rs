@@ -473,9 +473,12 @@ fn apply_self_update_blocking<S: 'static>(
                     #[allow(
                         clippy::cast_possible_truncation,
                         clippy::cast_precision_loss,
-                        clippy::cast_sign_loss
+                        clippy::cast_sign_loss,
+                        reason = "update download progress percentage rounded and clamped to 0.0..=100.0"
                     )]
-                    let pct = ((done as f64 / tot as f64) * 100.0).round() as u8;
+                    let pct = ((done as f64 / tot as f64) * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u8;
                     if last_pct == Some(pct)
                         && done < tot
                         && last_emit.is_some_and(|t| t.elapsed() < Duration::from_millis(100))

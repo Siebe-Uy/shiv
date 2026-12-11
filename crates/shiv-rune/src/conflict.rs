@@ -255,7 +255,7 @@ fn slot_modal<S: 'static>(
 
     ui_kit::modal_backdrop(
         "slot-dialog",
-        480.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
         Some(Box::new(move |s: &mut S| write(s).answer_slot(None))),
@@ -351,7 +351,7 @@ fn conflict_modal<S: 'static>(
         )
         .child(ui_kit::modal_footer(actions));
 
-    ui_kit::modal_backdrop::<S>("conflict-dialog", 500.0, p, card, None)
+    ui_kit::modal_backdrop::<S>("conflict-dialog", ui_kit::DialogSize::Normal, p, card, None)
 }
 
 #[derive(Clone, Copy)]
