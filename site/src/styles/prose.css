@@ -1,6 +1,14 @@
 .prose {
-  max-width: var(--prose-max);
   color: var(--text);
+}
+
+.prose > p,
+.prose > ul,
+.prose > ol,
+.prose > blockquote,
+.prose > pre,
+.prose > hr {
+  max-width: var(--prose-max);
 }
 
 .prose > * + * {
@@ -11,7 +19,7 @@
   margin-top: 2.75rem;
   padding-top: 1.5rem;
   border-top: 1px solid var(--border);
-  font-size: var(--text-heading);
+  font-size: clamp(1.5rem, 2.3vw, 2.25rem);
   line-height: 1.1;
 }
 
