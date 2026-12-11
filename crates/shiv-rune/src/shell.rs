@@ -267,10 +267,11 @@ fn active_overlay(
 
 fn nav_presentation(
     s: &State,
-    win_w: f32,
+    win_size: (f32, f32),
     items: &[NavSpec],
     trackers_len: usize,
 ) -> NavPresentation {
+    let (win_w, win_h) = win_size;
     let auto_collapsed = match s.app_settings.nav_layout {
         NavLayout::Sidebar => !s.prefs.sidebar_collapsed && win_w < SIDEBAR_AUTO_COLLAPSE_W,
         NavLayout::TopBar => {
@@ -290,6 +291,7 @@ fn nav_presentation(
     NavPresentation {
         icon_only: s.prefs.sidebar_collapsed || auto_collapsed,
         auto_collapsed,
+        win_h,
     }
 }
 
@@ -347,7 +349,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.activity.active_count(),
     );
     let trackers = resolved_tracker_links(s);
-    let nav_pres = nav_presentation(s, win_w, &items, trackers.len());
+    let nav_pres = nav_presentation(s, (win_w, win_h), &items, trackers.len());
     let sidebar_w = if s.app_settings.nav_layout == NavLayout::TopBar {
         0.0
     } else if nav_pres.icon_only {
@@ -410,7 +412,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 const SIDEBAR_EXPANDED_W: f32 = 224.0;
 const SIDEBAR_COLLAPSED_W: f32 = 64.0;
-const SIDEBAR_AUTO_COLLAPSE_W: f32 = 960.0;
+const SIDEBAR_AUTO_COLLAPSE_W: f32 = 1000.0;
 const NAV_ROW_H: f32 = 34.0;
 const NAV_PITCH: f32 = 37.0;
 
@@ -418,6 +420,7 @@ const NAV_PITCH: f32 = 37.0;
 struct NavPresentation {
     icon_only: bool,
     auto_collapsed: bool,
+    win_h: f32,
 }
 
 fn est_label_width(label: &str) -> f32 {
@@ -678,19 +681,27 @@ fn sidebar(
     bar.child(
         el().key("sidebar-nav-scroll")
             .grow(1.0)
+            .shrink()
             .w_full()
             .min_h(0.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
+            .scroll_edge_fade(8.0)
             .child(nav),
     )
-    .child(sidebar_footer(s, p, collapsed, trackers))
+    .child(sidebar_footer(s, p, collapsed, trackers, nav_pres.win_h))
 }
 
-fn tracker_icon_button(site: TrackerSite, url: String, icon_px: f32, p: &Palette) -> El {
+fn tracker_icon_button_sized(
+    site: TrackerSite,
+    url: String,
+    btn_px: f32,
+    icon_px: f32,
+    p: &Palette,
+) -> El {
     el().key(format!("tracker-{}", site.id()))
-        .size(32.0, 32.0)
+        .size(btn_px, btn_px)
         .center()
         .cursor(Cursor::Pointer)
         .radius(radius::SM)
@@ -710,19 +721,27 @@ fn tracker_icon_button(site: TrackerSite, url: String, icon_px: f32, p: &Palette
         })
 }
 
-fn update_notice_pill(updater: &UpdaterState, p: &Palette) -> Option<El> {
-    let (label, bg_fill, fg_col, ready) = match &updater.status {
-        UpdateStatus::Available { tag, .. } => (
+fn tracker_icon_button(site: TrackerSite, url: String, icon_px: f32, p: &Palette) -> El {
+    tracker_icon_button_sized(site, url, 32.0, icon_px, p)
+}
+
+fn update_notice_data(updater: &UpdaterState, p: &Palette) -> Option<(String, Color, Color, bool)> {
+    match &updater.status {
+        UpdateStatus::Available { tag, .. } => Some((
             i18n::settings_updates_badge_short(tag),
             p.accent_soft,
             p.accent,
             false,
-        ),
+        )),
         UpdateStatus::ReadyToRestart { tag, .. } => {
-            (i18n::updates_restart(tag), p.ok.alpha(0.18), p.ok, true)
+            Some((i18n::updates_restart(tag), p.ok.alpha(0.18), p.ok, true))
         }
-        _ => return None,
-    };
+        _ => None,
+    }
+}
+
+fn update_notice_pill(updater: &UpdaterState, p: &Palette) -> Option<El> {
+    let (label, bg_fill, fg_col, ready) = update_notice_data(updater, p)?;
     Some(
         el().key("sidebar-update-pill")
             .w_full()
@@ -759,14 +778,39 @@ fn update_notice_pill(updater: &UpdaterState, p: &Palette) -> Option<El> {
     )
 }
 
+fn update_notice_icon_btn(updater: &UpdaterState, p: &Palette) -> Option<El> {
+    let (label, bg_fill, fg_col, ready) = update_notice_data(updater, p)?;
+    Some(
+        el().key("sidebar-update-pill")
+            .size(32.0, 32.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .radius(radius::SM)
+            .fill(bg_fill)
+            .border(1.0, fg_col.alpha(0.5))
+            .hover_fill(bg_fill)
+            .label(label.clone())
+            .help(label)
+            .child(icon(&icons::ALERT, 15.0).color(fg_col))
+            .on_press(move |s: &mut State| {
+                if ready {
+                    s.restart_update();
+                } else {
+                    s.open_updates_settings();
+                }
+            }),
+    )
+}
+
 fn sidebar_footer(
     s: &State,
     p: &Palette,
     collapsed: bool,
     trackers: Vec<(TrackerSite, String)>,
+    win_h: f32,
 ) -> El {
     if collapsed {
-        return sidebar_footer_collapsed(s, p, trackers);
+        return sidebar_footer_collapsed(s, p, trackers, win_h);
     }
 
     let mut footer = col()
@@ -801,15 +845,39 @@ fn sidebar_footer(
     footer.child(launch::sidebar_panel(&s.launch, p, launch_hooks()))
 }
 
-fn sidebar_footer_collapsed(s: &State, p: &Palette, trackers: Vec<(TrackerSite, String)>) -> El {
+fn sidebar_footer_collapsed(
+    s: &State,
+    p: &Palette,
+    trackers: Vec<(TrackerSite, String)>,
+    win_h: f32,
+) -> El {
     let mut footer = col()
         .w_full()
         .gap(6.0)
         .pt(10.0)
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], p.border);
-    for (site, url) in trackers {
-        footer = footer.child(tracker_icon_button(site, url, 18.0, p));
+    if win_h < 760.0 && trackers.len() > 1 {
+        let mut grid = col().gap(4.0).center_y();
+        let mut it = trackers.into_iter();
+        while let Some((site_a, url_a)) = it.next() {
+            let mut pair = row()
+                .gap(4.0)
+                .center_y()
+                .child(tracker_icon_button_sized(site_a, url_a, 20.0, 13.0, p));
+            if let Some((site_b, url_b)) = it.next() {
+                pair = pair.child(tracker_icon_button_sized(site_b, url_b, 20.0, 13.0, p));
+            }
+            grid = grid.child(pair);
+        }
+        footer = footer.child(grid);
+    } else {
+        for (site, url) in trackers {
+            footer = footer.child(tracker_icon_button(site, url, 18.0, p));
+        }
+    }
+    if let Some(pill) = update_notice_icon_btn(&s.updater, p) {
+        footer = footer.child(pill);
     }
     footer.child(launch::sidebar_panel_collapsed(
         &s.launch,
@@ -882,6 +950,14 @@ fn nav_item(spec: NavSpec, active: bool, collapsed: bool, width: f32, p: &Palett
         .on_press(move |s: &mut State| s.set_screen(target));
     if collapsed {
         item_el = item_el.help(spec.label);
+        if spec.badge > 0 {
+            item_el = item_el.child(
+                el().absolute(width - 10.0, 5.0)
+                    .size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(p.accent),
+            );
+        }
     }
     item_el
 }
