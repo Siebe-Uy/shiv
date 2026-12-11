@@ -3,7 +3,8 @@
 use rune::tok::type_;
 use rune::{Color, Cursor, El, col, el, icon, row, spacer, text};
 use rune_kit::{
-    ControlSize, IconButton, IconButtonVariant, Kit, Progress, State as KitState, Switch,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Progress,
+    State as KitState, Switch,
 };
 use shiv_app::builder_bridge::BuilderKind;
 use shiv_core::complock::BuilderPak;
@@ -16,8 +17,8 @@ use crate::browse::BrowseState;
 use crate::i18n;
 use crate::icons;
 use crate::mod_cards::{
-    CARD_TITLE, GRID_CARD_HEIGHT, GRID_COVER_HEIGHT, GRID_ROW_GAP, LIST_ROW_GAP, LIST_ROW_HEIGHT,
-    LIST_ROW_PITCH, LIST_THUMB_WIDTH, cover_box, grid_card_frame, hero_head_box, list_row_frame,
+    CARD_TITLE, GRID_CARD_HEIGHT, GRID_COVER_HEIGHT, GRID_ROW_GAP, LIST_ROW_GAP, LIST_ROW_PITCH,
+    LIST_THUMB_HEIGHT, LIST_THUMB_WIDTH, cover_box, grid_card_frame, hero_head_box, list_row_frame,
     selection_checkbox,
 };
 use crate::theme::Palette;
@@ -139,20 +140,49 @@ fn health_pill<S: 'static>(
 }
 
 fn compact_transfer_box(tr: &ActiveTransferBar, p: &Palette, kit: &Kit) -> El {
+    if tr.installing {
+        return ui_kit::pill(
+            i18n::installing_ellipsis(),
+            p.accent_soft,
+            p.accent.alpha(0.45),
+            p.accent,
+        );
+    }
     col()
         .w(92.0)
         .gap(3.0)
         .child(
-            text(if tr.installing {
-                i18n::installing_label().to_owned()
-            } else {
-                format!("{}%", tr.pct)
-            })
-            .font(MICRO_MONO)
-            .color(p.accent)
-            .truncate(),
+            text(format!("{}%", tr.pct))
+                .font(MICRO_MONO)
+                .color(p.accent)
+                .truncate(),
         )
-        .child(Progress::new((!tr.installing).then_some(f32::from(tr.pct) / 100.0)).build(kit))
+        .child(Progress::new(Some(f32::from(tr.pct) / 100.0)).build(kit))
+}
+
+fn update_action_button<S: 'static>(
+    item: &RowItem,
+    game_running: bool,
+    bulk_busy: bool,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let upd_id = item.id.clone();
+    let upd_cb = hooks.update_browse_mod;
+    let tip = item.update_label.as_deref().map_or_else(
+        || i18n::update_label().to_owned(),
+        i18n::installed_update_to,
+    );
+    let mut btn = Button::new(i18n::update_label())
+        .icon(&icons::DOWNLOAD)
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Small)
+        .help(tip)
+        .on_press(move |s: &mut S| upd_cb(s, upd_id.clone()));
+    if game_running || bulk_busy {
+        btn = btn.state(KitState::Disabled);
+    }
+    btn.build(kit).key(format!("inst-upd-{}", item.id))
 }
 
 fn compact_actions<S: 'static>(
@@ -171,25 +201,6 @@ fn compact_actions<S: 'static>(
     }
 
     let mut strip = row().gap(2.0).center_y();
-
-    if item.has_update {
-        let upd_id = id.clone();
-        let upd_cb = hooks.update_browse_mod;
-        let lbl = item.update_label.as_deref().map_or_else(
-            || i18n::update_label().to_owned(),
-            i18n::installed_update_to,
-        );
-        let mut btn = IconButton::new(&icons::DOWNLOAD)
-            .variant(IconButtonVariant::Submit)
-            .control_size(ControlSize::Small)
-            .label(lbl.clone())
-            .help(lbl)
-            .on_press(move |s: &mut S| upd_cb(s, upd_id.clone()));
-        if game_running {
-            btn = btn.state(KitState::Disabled);
-        }
-        strip = strip.child(btn.build(kit).key(format!("inst-upd-{id}")));
-    }
 
     if item.can_link_gamebanana() {
         let link_id = id.clone();
@@ -297,12 +308,7 @@ fn open_item_detail<S: 'static>(s: &mut S, item: &RowItem, hooks: Hooks<S>) {
     ) {
         (hooks.open_browse_mod)(s, &item.id);
     } else {
-        (hooks.open_local_detail)(
-            s,
-            item.name.clone(),
-            item.vpks.clone(),
-            item.version.clone(),
-        );
+        (hooks.open_local_detail)(s, item);
     }
 }
 
@@ -445,7 +451,7 @@ fn grid_mod_card<S: 'static>(
         subtitle = subtitle.child(hero_badge(browse, hero, p));
     }
 
-    let footer = row()
+    let mut footer = row()
         .w_full()
         .gap(6.0)
         .center_y()
@@ -456,8 +462,17 @@ fn grid_mod_card<S: 'static>(
             kit,
             hooks,
         ))
-        .child(spacer())
-        .child(compact_actions(state, item, game_running, p, kit, hooks));
+        .child(spacer());
+    if item.has_update && !state.transfers.contains_key(&item.id) {
+        footer = footer.child(update_action_button(
+            item,
+            game_running,
+            state.bulk_busy,
+            kit,
+            hooks,
+        ));
+    }
+    let footer = footer.child(compact_actions(state, item, game_running, p, kit, hooks));
 
     let item_open = item.clone();
     grid_card_frame(format!("inst-card-{}", item.id), selected, p)
@@ -545,9 +560,8 @@ fn source_pill(item: &RowItem, p: &Palette) -> El {
     }
 }
 
-fn list_row_center<S: 'static>(
+fn list_row_title_line<S: 'static>(
     state: &InstalledState,
-    browse: &BrowseState,
     item: &RowItem,
     p: &Palette,
     hooks: Hooks<S>,
@@ -633,6 +647,17 @@ fn list_row_center<S: 'static>(
                 }),
         );
     }
+    title_line
+}
+
+fn list_row_center<S: 'static>(
+    state: &InstalledState,
+    browse: &BrowseState,
+    item: &RowItem,
+    p: &Palette,
+    hooks: Hooks<S>,
+) -> El {
+    let title_line = list_row_title_line(state, item, p, hooks);
 
     let mut meta_line = row().w_full().gap(6.0).center_y().child(
         text(item.display_blurb.clone())
@@ -641,7 +666,9 @@ fn list_row_center<S: 'static>(
             .shrink()
             .truncate(),
     );
-    if let Some(cat) = item.category.as_deref() {
+    if let Some(cat) = item.category.as_deref()
+        && !(item.source_kind == SourceKind::CompLock && cat.eq_ignore_ascii_case("CompLock"))
+    {
         meta_line = meta_line.child(ui_kit::pill(cat, p.pill, p.border, p.text_subtle));
     }
     if let Some(hero) = item.hero.as_deref() {
@@ -675,35 +702,45 @@ pub(super) fn build_list_row<S: 'static>(
     let write = hooks.write;
     let selected = state.selected_ids.contains(&item.id);
     let sel_id = item.id.clone();
-    let checkbox = el().pl(8.0).child(selection_checkbox(
+    let checkbox = selection_checkbox(
         format!("inst-sel-{}", item.id),
         selected,
         i18n::installed_select_mod(&item.name),
         false,
         p,
         move |s: &mut S| write(s).toggle_select(&sel_id),
-    ));
+    );
     let thumb = installed_cover_surface(
         browse,
         state.show_nsfw,
         item,
         Some(LIST_THUMB_WIDTH),
-        LIST_ROW_HEIGHT,
+        LIST_THUMB_HEIGHT,
         p,
     );
     let item_open = item.clone();
+    let mut row_el = list_row_frame(format!("inst-row-{}", item.id), selected, p)
+        .child(checkbox)
+        .child(enable_switch(
+            item,
+            game_running,
+            state.bulk_busy,
+            kit,
+            hooks,
+        ))
+        .child(thumb);
+    if item.has_update && !state.transfers.contains_key(&item.id) {
+        row_el = row_el.child(update_action_button(
+            item,
+            game_running,
+            state.bulk_busy,
+            kit,
+            hooks,
+        ));
+    }
     el().w_full().pb(LIST_ROW_GAP).child(
-        list_row_frame(format!("inst-row-{}", item.id), selected, p)
-            .child(checkbox)
-            .child(thumb)
+        row_el
             .child(list_row_center(state, browse, item, p, hooks))
-            .child(enable_switch(
-                item,
-                game_running,
-                state.bulk_busy,
-                kit,
-                hooks,
-            ))
             .child(compact_actions(state, item, game_running, p, kit, hooks))
             .on_press(move |s: &mut S| open_item_detail(s, &item_open, hooks)),
     )

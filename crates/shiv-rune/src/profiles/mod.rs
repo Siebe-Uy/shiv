@@ -18,7 +18,7 @@ use shiv_core::profiles::{self, Profile, ProfileDiff, ProfileModEntry, ProfileSu
 use crate::ui_kit::Tone;
 
 pub(crate) use modals::modal_view;
-pub(crate) use view::{quick_switcher, topbar_picker_overlay, topbar_switcher, view};
+pub(crate) use view::{collapsed_switcher, picker_overlay, quick_switcher, topbar_switcher, view};
 pub(crate) use worker::refresh;
 
 #[derive(Clone, Debug)]
@@ -234,6 +234,10 @@ impl ProfilesState {
 
     pub(crate) fn active_name(&self) -> Option<&str> {
         self.active_row().map(|r| r.profile.name.as_str())
+    }
+
+    pub(crate) fn show_quick_switcher(&self) -> bool {
+        self.rows.len() > 1 && self.active_name().is_some()
     }
 
     pub(crate) fn active_mod_count(&self) -> usize {
@@ -484,6 +488,7 @@ fn showcase_rows() -> Vec<ProfileRow> {
                 enabled_mods: 2,
                 total_bytes: 184 * 1024 * 1024,
                 mods: vec![hud.clone(), haze.clone(), lash],
+                gameinfo: None,
             },
         },
         ProfileRow {
@@ -499,6 +504,7 @@ fn showcase_rows() -> Vec<ProfileRow> {
                 enabled_mods: 2,
                 total_bytes: 12 * 1024 * 1024,
                 mods: vec![hud, hp],
+                gameinfo: None,
             },
         },
         ProfileRow {
@@ -514,6 +520,7 @@ fn showcase_rows() -> Vec<ProfileRow> {
                 enabled_mods: 1,
                 total_bytes: 120 * 1024 * 1024,
                 mods: vec![haze],
+                gameinfo: None,
             },
         },
     ]

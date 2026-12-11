@@ -2,7 +2,6 @@
 
 use rune::{El, icon, row};
 use shiv_core::settings::{NavLayout, StartupScreen};
-use shiv_core::steam_user::TrackerSite;
 
 use super::kit::{
     ChipTone, Segment, card, choice_popover, footnote, page, popup_button, popup_button_tx,
@@ -52,7 +51,6 @@ fn push_appearance_popover<S: 'static>(
     ctx: &ViewCtx<'_>,
     hooks: &Hooks<S>,
     fonts: &[(String, FontChoice)],
-    langs: &[(String, LangPref)],
     select_layer: &mut Vec<El>,
 ) {
     let (p, kit) = (ctx.p, ctx.kit);
@@ -76,22 +74,33 @@ fn push_appearance_popover<S: 'static>(
         select_layer.push(pop);
         return;
     }
+    if ctx.ui.open_popover == Some(SettingsPopover::Font) {
+        let on_font = hooks.font;
+        select_layer.push(choice_popover(
+            "settings-font-popover",
+            FONT_ANCHOR,
+            244.0,
+            ctx.window_size,
+            p,
+            kit,
+            fonts,
+            &ctx.prefs.font,
+            move |s: &mut S, choice, tx| on_font(s, choice, tx),
+            hooks.close_popover,
+        ));
+    }
+}
+
+fn push_general_popover<S: 'static>(
+    ctx: &ViewCtx<'_>,
+    hooks: &Hooks<S>,
+    langs: &[(String, LangPref)],
+    startup_entries: &[(String, StartupScreen)],
+    effective_startup: StartupScreen,
+    select_layer: &mut Vec<El>,
+) {
+    let (p, kit) = (ctx.p, ctx.kit);
     match ctx.ui.open_popover {
-        Some(SettingsPopover::Font) => {
-            let on_font = hooks.font;
-            select_layer.push(choice_popover(
-                "settings-font-popover",
-                FONT_ANCHOR,
-                244.0,
-                ctx.window_size,
-                p,
-                kit,
-                fonts,
-                &ctx.prefs.font,
-                move |s: &mut S, choice, tx| on_font(s, choice, tx),
-                hooks.close_popover,
-            ));
-        }
         Some(SettingsPopover::Language) => {
             let on_lang = hooks.lang;
             select_layer.push(choice_popover(
@@ -104,6 +113,21 @@ fn push_appearance_popover<S: 'static>(
                 langs,
                 &ctx.prefs.lang,
                 move |s: &mut S, pref, _| on_lang(s, pref),
+                hooks.close_popover,
+            ));
+        }
+        Some(SettingsPopover::StartupScreen) => {
+            let on_startup = hooks.startup_screen;
+            select_layer.push(choice_popover(
+                "settings-startup-popover",
+                STARTUP_ANCHOR,
+                232.0,
+                ctx.window_size,
+                p,
+                kit,
+                startup_entries,
+                &effective_startup,
+                move |s: &mut S, scr, _| on_startup(s, scr),
                 hooks.close_popover,
             ));
         }
@@ -189,24 +213,11 @@ pub(super) fn appearance_page<S: 'static>(
         move |s: &mut S| toggle_pop(s, SettingsPopover::Font),
     );
 
-    let langs = lang_entries();
-    let current_lang_label = langs
-        .iter()
-        .find(|(_, pref)| *pref == ctx.prefs.lang)
-        .map_or_else(|| i18n::lang_auto_label().to_owned(), |(l, _)| l.clone());
-    let lang_control = popup_button(
-        LANG_ANCHOR,
-        &current_lang_label,
-        None,
-        p,
-        move |s: &mut S| toggle_pop(s, SettingsPopover::Language),
-    );
-
-    push_appearance_popover(ctx, hooks, &fonts, &langs, select_layer);
+    push_appearance_popover(ctx, hooks, &fonts, select_layer);
 
     page([
         section(
-            i18n::settings_nav_appearance(),
+            i18n::settings_label_theme_colors(),
             [card(
                 [
                     setting_row(
@@ -227,22 +238,14 @@ pub(super) fn appearance_page<S: 'static>(
             p,
         ),
         section(
-            i18n::settings_label_typography(),
+            i18n::settings_label_typography_only(),
             [card(
-                [
-                    setting_row(
-                        i18n::settings_label_font(),
-                        i18n::settings_label_font_desc(),
-                        font_control,
-                        p,
-                    ),
-                    setting_row(
-                        i18n::settings_label_language(),
-                        i18n::settings_label_language_desc(),
-                        lang_control,
-                        p,
-                    ),
-                ],
+                [setting_row(
+                    i18n::settings_label_font(),
+                    i18n::settings_label_font_desc(),
+                    font_control,
+                    p,
+                )],
                 p,
             )],
             p,
@@ -250,12 +253,27 @@ pub(super) fn appearance_page<S: 'static>(
     ])
 }
 
-fn startup_section<S: 'static>(
+fn startup_language_section<S: 'static>(
     ctx: &ViewCtx<'_>,
     hooks: &Hooks<S>,
     select_layer: &mut Vec<El>,
 ) -> El {
     let (p, kit, app) = (ctx.p, ctx.kit, ctx.app);
+    let toggle_pop = hooks.toggle_popover;
+
+    let langs = lang_entries();
+    let current_lang_label = langs
+        .iter()
+        .find(|(_, pref)| *pref == ctx.prefs.lang)
+        .map_or_else(|| i18n::lang_auto_label().to_owned(), |(l, _)| l.clone());
+    let lang_control = popup_button(
+        LANG_ANCHOR,
+        &current_lang_label,
+        None,
+        p,
+        move |s: &mut S| toggle_pop(s, SettingsPopover::Language),
+    );
+
     let visible = app.visible_startup_screens();
     let effective = app.effective_startup_screen();
     let startup_entries: Vec<(String, StartupScreen)> = visible
@@ -263,14 +281,14 @@ fn startup_section<S: 'static>(
         .copied()
         .map(|scr| (startup_screen_label(scr).to_owned(), scr))
         .collect();
-    let toggle_startup = hooks.toggle_popover;
     let startup_control = popup_button(
         STARTUP_ANCHOR,
         startup_screen_label(effective),
         None,
         p,
-        move |s: &mut S| toggle_startup(s, SettingsPopover::StartupScreen),
+        move |s: &mut S| toggle_pop(s, SettingsPopover::StartupScreen),
     );
+
     let on_nsfw = hooks.show_nsfw_default;
     let nsfw_default = app.show_nsfw_by_default;
     let nsfw_control = switch_control(
@@ -282,28 +300,37 @@ fn startup_section<S: 'static>(
         move |s: &mut S| on_nsfw(s, !nsfw_default),
     );
 
-    if ctx.ui.open_popover == Some(SettingsPopover::StartupScreen) {
-        let on_startup = hooks.startup_screen;
-        select_layer.push(choice_popover(
-            "settings-startup-popover",
-            STARTUP_ANCHOR,
-            232.0,
-            ctx.window_size,
-            p,
-            kit,
-            &startup_entries,
-            &effective,
-            move |s: &mut S, scr, _| on_startup(s, scr),
-            hooks.close_popover,
-        ));
-    }
+    push_general_popover(
+        ctx,
+        hooks,
+        &langs,
+        &startup_entries,
+        effective,
+        select_layer,
+    );
 
     section(
-        i18n::settings_label_startup(),
+        i18n::settings_label_startup_language(),
         [card(
             [
-                setting_row(i18n::settings_startup_screen(), "", startup_control, p),
-                setting_row(i18n::settings_startup_nsfw_default(), "", nsfw_control, p),
+                setting_row(
+                    i18n::settings_label_language(),
+                    i18n::settings_label_language_desc(),
+                    lang_control,
+                    p,
+                ),
+                setting_row(
+                    i18n::settings_startup_screen(),
+                    i18n::settings_startup_screen_desc(),
+                    startup_control,
+                    p,
+                ),
+                setting_row(
+                    i18n::settings_startup_nsfw_default(),
+                    i18n::settings_startup_nsfw_desc(),
+                    nsfw_control,
+                    p,
+                ),
             ],
             p,
         )],
@@ -311,7 +338,7 @@ fn startup_section<S: 'static>(
     )
 }
 
-pub(super) fn navigation_page<S: 'static>(
+pub(super) fn general_page<S: 'static>(
     ctx: &ViewCtx<'_>,
     hooks: &Hooks<S>,
     select_layer: &mut Vec<El>,
@@ -351,12 +378,13 @@ pub(super) fn navigation_page<S: 'static>(
     );
 
     page([
+        startup_language_section(ctx, hooks, select_layer),
         section(
-            i18n::settings_label_nav_layout(),
+            i18n::settings_nav_navigation(),
             [card(
                 [
                     setting_row(
-                        i18n::settings_label_nav_layout(),
+                        i18n::settings_label_layout(),
                         i18n::settings_label_nav_layout_desc(),
                         nav_control,
                         p,
@@ -372,18 +400,12 @@ pub(super) fn navigation_page<S: 'static>(
             )],
             p,
         ),
-        startup_section(ctx, hooks, select_layer),
         section(
             i18n::settings_label_visible_sections(),
             [
                 card(visible_section_rows(ctx, hooks), p),
                 footnote(i18n::visibility_hint(), p),
             ],
-            p,
-        ),
-        section(
-            i18n::settings_label_tracker_links(),
-            [card(tracker_site_rows(ctx, hooks), p)],
             p,
         ),
     ])
@@ -457,13 +479,6 @@ fn visible_section_rows<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> Vec<
         i18n::visibility_activity(),
         !app.hidden.activity,
     ));
-    items.push((
-        "settings-show-trackers",
-        HiddenSection::TrackerLinks,
-        &icons::EXTERNAL,
-        i18n::trackers_show_panel(),
-        !app.hidden.tracker_links,
-    ));
 
     items
         .into_iter()
@@ -473,33 +488,6 @@ fn visible_section_rows<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> Vec<
                 on_toggle(s, sec, !shown);
             });
             setting_row_leading(lead, label, "", sw, p)
-        })
-        .collect()
-}
-
-fn tracker_site_rows<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> Vec<El> {
-    let (p, kit, app) = (ctx.p, ctx.kit, ctx.app);
-    let toggle_site = hooks.toggle_tracker_site;
-    let master_hidden = app.hidden.tracker_links;
-    TrackerSite::ALL
-        .into_iter()
-        .map(|site| {
-            let on = app.tracker.is_site_visible(site);
-            let sw = switch_control(
-                format!("tracker-toggle-{}", site.id()),
-                on && !master_hidden,
-                site.label(),
-                master_hidden,
-                kit,
-                move |s: &mut S| toggle_site(s, site, !on),
-            );
-            setting_row_leading(
-                icons::tracker_favicon_el(site, 17.0),
-                site.label(),
-                "",
-                sw,
-                p,
-            )
         })
         .collect()
 }

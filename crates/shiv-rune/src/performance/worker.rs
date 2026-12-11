@@ -413,8 +413,8 @@ fn download_piece_with_fallback_blocking<S: 'static>(
                 let tt2 = ttl.clone();
                 h.update(move |app, _| {
                     if let Some(tr) = write(app).pack_transfers.get_mut(&m2) {
-                        tr.pct = pct;
-                        tr.label = i18n::performance_downloading_pct(&tt2, pct);
+                        tr.pct = tr.pct.max(pct);
+                        tr.label = i18n::performance_downloading_pct(&tt2, tr.pct);
                     }
                     write_act(app).update_progress(
                         &tk2,
@@ -563,15 +563,25 @@ fn download_and_install_pack_blocking<S: 'static>(
         write_act(app).mark_installing(&t_inst);
     });
 
+    let cl = crate::installed::complock_meta::resolve(
+        mod_id,
+        &req.title,
+        Some(&req.title),
+        None,
+        Some(pack_snapshot.game()),
+        None,
+        pack_snapshot,
+        120,
+    );
     let meta = ModMeta {
         mod_id: mod_id.to_owned(),
-        name: req.title.clone(),
+        name: cl.name,
         version: Some(revision(&req.pak)),
         version_label: Some(pack_snapshot.game().to_owned()),
-        thumbnail_url: None,
+        thumbnail_url: cl.thumb_url,
         nsfw: false,
         hero: None,
-        category: Some("CompLock".into()),
+        category: cl.category,
     };
 
     let placed = match install_files_in_slots(
@@ -738,6 +748,7 @@ pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     st.applying = true;
     st.apply_banner = None;
     let entries = st.pending.clone();
+    let preset_hint = st.staged_preset;
     let count = entries.len();
     let on_changed = hooks.on_installed_changed;
 
@@ -749,6 +760,7 @@ pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 return Err(i18n::performance_err_close_game_write().to_owned());
             }
             perf::apply(&paths, &entries).map_err(|e| e.to_string())?;
+            let _ = shiv_core::profiles::save_active_gameinfo(&paths, preset_hint);
             Ok(())
         },
         move |res| {
@@ -813,7 +825,14 @@ pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             if game::running_at(&paths.root) {
                 return Err(i18n::performance_err_close_game_restore().to_owned());
             }
-            perf::restore_original(&paths).map_err(|e| e.to_string())
+            let restored = perf::restore_original(&paths).map_err(|e| e.to_string())?;
+            if restored {
+                let _ = shiv_core::profiles::save_active_gameinfo(
+                    &paths,
+                    Some(shiv_core::profiles::GameinfoPresetKind::Stock),
+                );
+            }
+            Ok(restored)
         },
         move |res| {
             handle.update(move |app, _| {
@@ -896,6 +915,12 @@ pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
             }
             drop(guard);
             let restored = perf::restore_original(&paths).map_err(|e| e.to_string())?;
+            if restored {
+                let _ = shiv_core::profiles::save_active_gameinfo(
+                    &paths,
+                    Some(shiv_core::profiles::GameinfoPresetKind::Stock),
+                );
+            }
             Ok((removed, restored))
         },
         move |res| {

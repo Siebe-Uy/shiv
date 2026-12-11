@@ -598,4 +598,9 @@ impl State {
         self.app_settings.tracker.set_site_visible(site, visible);
         self.save_app_settings();
     }
+
+    pub(crate) fn save_complock_ui_prefs(&mut self) {
+        self.app_settings.complock = self.complock.ui_prefs();
+        self.save_app_settings();
+    }
 }

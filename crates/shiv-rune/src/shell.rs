@@ -75,6 +75,7 @@ fn active_screen_content(
             &s.complock,
             &s.perf,
             s.launch.running,
+            stage_width,
             p,
             kit,
             complock_hooks(),
@@ -137,6 +138,9 @@ const fn settings_hooks() -> settings::Hooks<State> {
         check_updates: State::check_updates_manual,
         apply_update: State::apply_update,
         restart_update: State::restart_update,
+        toggle_changelog_expanded: |st| {
+            st.settings_ui.changelog_expanded = !st.settings_ui.changelog_expanded;
+        },
         game_path_edit: |st| &mut st.settings_ui.game_path_input,
         browse_game_path: State::browse_game_path,
         apply_game_path: State::apply_game_path,
@@ -175,7 +179,7 @@ const fn sources_hooks() -> settings::SourcesHooks<State> {
     }
 }
 
-fn active_overlay(s: &State, p: &Palette, kit: &Kit) -> Option<El> {
+fn active_overlay(s: &State, win_size: (f32, f32), p: &Palette, kit: &Kit) -> Option<El> {
     if let Some(modal) = &s.pending_builder_upload {
         return Some(complock::builder_confirm_dialog(
             modal,
@@ -199,11 +203,35 @@ fn active_overlay(s: &State, p: &Palette, kit: &Kit) -> Option<El> {
     {
         return Some(modal);
     }
-    if s.app_settings.nav_layout == NavLayout::TopBar
-        && let Some(picker) =
-            profiles::topbar_picker_overlay(&s.profiles, s.launch.running, p, profiles_hooks())
+    if s.profiles.show_quick_switcher()
+        && (s.app_settings.nav_layout == NavLayout::TopBar || s.prefs.sidebar_collapsed)
     {
-        return Some(picker);
+        let anchor_key = if s.app_settings.nav_layout == NavLayout::TopBar {
+            "topbar-profile-switcher"
+        } else {
+            "sidebar-profile-switcher-mini"
+        };
+        if let Some(picker) = profiles::picker_overlay(
+            &s.profiles,
+            s.launch.running,
+            anchor_key,
+            win_size,
+            p,
+            kit,
+            profiles_hooks(),
+        ) {
+            return Some(picker);
+        }
+    }
+    let launch_anchor = if s.app_settings.nav_layout == NavLayout::TopBar {
+        "top-launch-btn"
+    } else {
+        "launch-btn"
+    };
+    if let Some(launch_menu) =
+        launch::menu_overlay(&s.launch, launch_anchor, win_size, p, launch_hooks())
+    {
+        return Some(launch_menu);
     }
     if let Some(modal) = conflict::modal_view(&s.conflict, p, kit, conflict_hooks()) {
         return Some(modal);
@@ -325,7 +353,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(layer_el);
     }
 
-    if let Some(overlay) = active_overlay(s, &p, &kit) {
+    if let Some(overlay) = active_overlay(s, (win_w, win_h), &p, &kit) {
         root = root.child(overlay);
     }
     root
@@ -420,22 +448,17 @@ fn visible_nav_items(
             badge: activity_count,
         });
     }
+    items.push(NavSpec {
+        target: Screen::Settings,
+        key: "nav-settings",
+        label: i18n::nav_settings(),
+        glyph: &icons::SETTINGS,
+        badge: 0,
+    });
     items
 }
 
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "sidebar nav item count and index (< 20) fit exactly in f32"
-)]
-fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
-    let collapsed = s.prefs.sidebar_collapsed;
-    let bar_w = if collapsed {
-        SIDEBAR_COLLAPSED_W
-    } else {
-        SIDEBAR_EXPANDED_W
-    };
-    let inner_w = bar_w - if collapsed { 20.0 } else { 28.0 };
-
+fn sidebar_brand(p: &Palette, kit: &Kit, collapsed: bool) -> El {
     let toggle_label = if collapsed {
         i18n::sidebar_expand()
     } else {
@@ -450,12 +473,11 @@ fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
         .on_press(|st: &mut State| st.toggle_sidebar_collapsed())
         .build(kit)
         .key("sidebar-toggle");
-
     let brand_logo = el()
         .key("brand-logo")
         .size(36.0, 36.0)
         .child(icons::shiv_logo(p, 36.0));
-    let brand = if collapsed {
+    if collapsed {
         col()
             .w_full()
             .gap(8.0)
@@ -475,7 +497,22 @@ fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
             .child(text("SHIV").font(BRAND_TITLE).color(p.text))
             .child(spacer())
             .child(collapse_btn)
+    }
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "sidebar nav item count and index (< 20) fit exactly in f32"
+)]
+fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
+    let collapsed = s.prefs.sidebar_collapsed;
+    let bar_w = if collapsed {
+        SIDEBAR_COLLAPSED_W
+    } else {
+        SIDEBAR_EXPANDED_W
     };
+    let inner_w = bar_w - if collapsed { 20.0 } else { 28.0 };
+    let brand = sidebar_brand(p, kit, collapsed);
 
     let items = visible_nav_items(
         &s.app_settings,
@@ -523,10 +560,23 @@ fn sidebar(s: &State, p: &Palette, kit: &Kit) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
         .child(brand);
 
-    if !collapsed && shiv_core::profiles::supported() && !s.app_settings.hidden.profiles {
-        let qs = profiles::quick_switcher(&s.profiles, s.launch.running, p, profiles_hooks());
-        if s.profiles.active_name().is_some() {
-            bar = bar.child(qs);
+    if shiv_core::profiles::supported()
+        && !s.app_settings.hidden.profiles
+        && s.profiles.show_quick_switcher()
+    {
+        if collapsed {
+            bar = bar.child(profiles::collapsed_switcher(
+                &s.profiles,
+                p,
+                profiles_hooks(),
+            ));
+        } else {
+            bar = bar.child(profiles::quick_switcher(
+                &s.profiles,
+                s.launch.running,
+                p,
+                profiles_hooks(),
+            ));
         }
     }
 
@@ -641,9 +691,7 @@ fn sidebar_footer(s: &State, p: &Palette, collapsed: bool) -> El {
         footer = footer.child(pill);
     }
 
-    footer.child(launch::sidebar_panel(&s.launch, p, launch_hooks(), |st| {
-        st.set_screen(Screen::Settings);
-    }))
+    footer.child(launch::sidebar_panel(&s.launch, p, launch_hooks()))
 }
 
 fn sidebar_footer_collapsed(s: &State, p: &Palette, trackers: Vec<(TrackerSite, String)>) -> El {
@@ -660,7 +708,6 @@ fn sidebar_footer_collapsed(s: &State, p: &Palette, trackers: Vec<(TrackerSite, 
         &s.launch,
         p,
         launch_hooks(),
-        |st| st.set_screen(Screen::Settings),
     ))
 }
 
@@ -802,38 +849,12 @@ fn top_bar_controls(s: &State, p: &Palette) -> El {
     let mut strip = row().gap(5.0).center_y();
     if shiv_core::profiles::supported()
         && !s.app_settings.hidden.profiles
-        && s.profiles.active_name().is_some()
+        && s.profiles.show_quick_switcher()
     {
         strip = strip.child(profiles::topbar_switcher(&s.profiles, p, profiles_hooks()));
     }
     for (site, url) in resolved_tracker_links(s) {
         strip = strip.child(tracker_icon_button(site, url, 18.0, p));
     }
-    strip
-        .child(launch::topbar_controls(&s.launch, p, launch_hooks()))
-        .child(
-            el().key("nav-settings")
-                .size(32.0, 32.0)
-                .center()
-                .cursor(Cursor::Pointer)
-                .radius(radius::SM)
-                .fill(if s.screen == Screen::Settings {
-                    p.surface_raised
-                } else {
-                    p.pill
-                })
-                .border(
-                    1.0,
-                    if s.screen == Screen::Settings {
-                        p.accent
-                    } else {
-                        p.border
-                    },
-                )
-                .hover_fill(p.pill_hover)
-                .help(i18n::nav_settings())
-                .label(i18n::nav_settings())
-                .child(icon(&icons::SETTINGS, 15.0).color(p.text_muted))
-                .on_press(|st: &mut State| st.set_screen(Screen::Settings)),
-        )
+    strip.child(launch::topbar_controls(&s.launch, p, launch_hooks()))
 }

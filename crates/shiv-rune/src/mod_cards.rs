@@ -19,7 +19,8 @@ pub(crate) const GRID_COVER_HEIGHT: f32 = 152.0;
 pub(crate) const LIST_ROW_HEIGHT: f32 = 64.0;
 pub(crate) const LIST_ROW_GAP: f32 = 8.0;
 pub(crate) const LIST_ROW_PITCH: f32 = LIST_ROW_HEIGHT + LIST_ROW_GAP;
-pub(crate) const LIST_THUMB_WIDTH: f32 = 102.0;
+pub(crate) const LIST_THUMB_WIDTH: f32 = 86.0;
+pub(crate) const LIST_THUMB_HEIGHT: f32 = 48.0;
 
 /// Responsive grid column count shared by Browse and Installed screens.
 pub(crate) fn grid_columns(stage_width: f32) -> usize {
@@ -44,15 +45,15 @@ pub(crate) fn cover_box(
     height: f32,
     p: &Palette,
 ) -> El {
-    let mut box_el = el()
-        .key("thumb")
-        .h(height)
-        .fill(p.sunken)
-        .clip_rounded(radius::SM);
+    let mut box_el = el().key("thumb").h(height).fill(p.sunken);
     box_el = if let Some(w) = width {
-        box_el.w(w)
+        box_el.w(w).radius(radius::SM).clip_rounded(radius::SM)
     } else {
-        box_el.w_full()
+        let top_r = (radius::MD - 1.5).max(0.0);
+        box_el
+            .w_full()
+            .corners([top_r, top_r, 0.0, 0.0])
+            .clip_corners([top_r, top_r, 0.0, 0.0])
     };
     if let Some(px) = pixels {
         box_el.pixels_fit(px, SurfaceFit::Fill)
@@ -79,6 +80,7 @@ pub(crate) fn hero_head_box(
     let mut box_el = el()
         .key(key.into())
         .size(edge, edge)
+        .radius(radius::SM)
         .clip_rounded(radius::SM);
     if let Some(px) = pixels {
         box_el = box_el.pixels_fit(px, SurfaceFit::Fit);
@@ -90,6 +92,7 @@ pub(crate) fn hero_head_box(
 
 /// Outer card container shared between Store and Installed grid views.
 pub(crate) fn grid_card_frame(key: String, selected: bool, p: &Palette) -> El {
+    let border_w = if selected { 1.5 } else { 1.0 };
     col()
         .key(key)
         .grow(1.0)
@@ -99,11 +102,10 @@ pub(crate) fn grid_card_frame(key: String, selected: bool, p: &Palette) -> El {
         .cursor(Cursor::Pointer)
         .radius(radius::MD)
         .continuous_corners()
+        .clip_rounded(radius::MD)
+        .padding(border_w)
         .fill(if selected { p.accent_soft } else { p.surface })
-        .border(
-            if selected { 1.5 } else { 1.0 },
-            if selected { p.accent } else { p.border },
-        )
+        .border(border_w, if selected { p.accent } else { p.border })
         .hover_fill(if selected {
             p.accent_soft
         } else {
@@ -119,12 +121,13 @@ pub(crate) fn list_row_frame(key: String, selected: bool, p: &Palette) -> El {
         .key(key)
         .w_full()
         .h(LIST_ROW_HEIGHT)
-        .pr(10.0)
+        .px(10.0)
         .gap(12.0)
         .center_y()
         .cursor(Cursor::Pointer)
         .radius(radius::MD)
         .continuous_corners()
+        .clip_rounded(radius::MD)
         .fill(if selected { p.accent_soft } else { p.surface })
         .border(
             if selected { 1.5 } else { 1.0 },

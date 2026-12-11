@@ -20,8 +20,67 @@ const IO_TIMEOUT: Duration = Duration::from_millis(500);
 const TOKEN_HEX_LEN: usize = 64;
 
 type UriCallback = Arc<dyn Fn(String) + Send + Sync + 'static>;
+type FocusCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
-/// Running loopback server accepting authenticated `POST /uri` forwards.
+/// Process-lifetime OS lock preventing multiple interactive Shiv windows at once.
+pub struct SingleInstanceGuard {
+    _file: fs::File,
+    _lock_path: PathBuf,
+}
+
+/// Outcome of trying to claim the single-instance lock.
+#[derive(Debug)]
+pub enum AcquireError {
+    AlreadyRunning,
+    Io(io::Error),
+}
+
+impl SingleInstanceGuard {
+    /// Worker body: acquire an exclusive non-blocking lock on Shiv's instance lock file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AcquireError::AlreadyRunning`] if another live Shiv process holds the lock,
+    /// or [`AcquireError::Io`] on filesystem errors.
+    pub fn acquire() -> Result<Self, AcquireError> {
+        let Some(path) = default_lock_path() else {
+            return Err(AcquireError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no cache directory available for instance lock",
+            )));
+        };
+        Self::acquire_at(path)
+    }
+
+    /// Worker body: acquire an exclusive non-blocking lock at `lock_path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AcquireError::AlreadyRunning`] if another live process holds `lock_path`,
+    /// or [`AcquireError::Io`] on filesystem errors.
+    pub fn acquire_at(lock_path: PathBuf) -> Result<Self, AcquireError> {
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent).map_err(AcquireError::Io)?;
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(AcquireError::Io)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self {
+                _file: file,
+                _lock_path: lock_path,
+            }),
+            Err(fs::TryLockError::WouldBlock) => Err(AcquireError::AlreadyRunning),
+            Err(fs::TryLockError::Error(err)) => Err(AcquireError::Io(err)),
+        }
+    }
+}
+
+/// Running loopback server accepting authenticated `POST /uri` and `POST /focus` forwards.
 pub struct InstanceServer {
     port: u16,
     token: String,
@@ -51,13 +110,22 @@ impl InstanceServer {
     ///
     /// Returns [`io::Error`] when no cache directory is available or binding fails.
     pub fn start(on_uri: UriCallback) -> io::Result<Arc<Self>> {
+        Self::start_with_focus(on_uri, Arc::new(|| {}))
+    }
+
+    /// Worker body: bind loopback single-instance IPC with both URI and focus handlers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::Error`] when no cache directory is available or binding fails.
+    pub fn start_with_focus(on_uri: UriCallback, on_focus: FocusCallback) -> io::Result<Arc<Self>> {
         let Some(path) = default_endpoint_path() else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "no cache directory available for instance IPC",
             ));
         };
-        Self::start_at(path, on_uri)
+        Self::start_at_with_focus(path, on_uri, on_focus)
     }
 
     /// Worker body: bind loopback single-instance IPC and record descriptor at `endpoint_path`.
@@ -67,6 +135,20 @@ impl InstanceServer {
     /// Returns [`io::Error`] when creating the directory, writing the endpoint file,
     /// binding `127.0.0.1:0`, or spawning the listener thread fails.
     pub fn start_at(endpoint_path: PathBuf, on_uri: UriCallback) -> io::Result<Arc<Self>> {
+        Self::start_at_with_focus(endpoint_path, on_uri, Arc::new(|| {}))
+    }
+
+    /// Worker body: bind loopback single-instance IPC with both URI and focus callbacks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::Error`] when creating the directory, writing the endpoint file,
+    /// binding `127.0.0.1:0`, or spawning the listener thread fails.
+    pub fn start_at_with_focus(
+        endpoint_path: PathBuf,
+        on_uri: UriCallback,
+        on_focus: FocusCallback,
+    ) -> io::Result<Arc<Self>> {
         if let Some(parent) = endpoint_path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -80,7 +162,15 @@ impl InstanceServer {
         let expected_token = token.clone();
         std::thread::Builder::new()
             .name("shiv-instance-ipc".into())
-            .spawn(move || accept_loop(&listener, &thread_shutdown, &expected_token, &on_uri))?;
+            .spawn(move || {
+                accept_loop(
+                    &listener,
+                    &thread_shutdown,
+                    &expected_token,
+                    &on_uri,
+                    &on_focus,
+                );
+            })?;
 
         Ok(Arc::new(Self {
             port,
@@ -114,6 +204,26 @@ pub fn try_forward_uri_at(endpoint_path: &Path, uri: &str) -> bool {
     {
         return false;
     }
+    post_ipc_command(endpoint_path, "/uri", trimmed)
+}
+
+/// Worker body: ask an already-running Shiv instance to focus its window.
+#[must_use]
+pub fn try_focus_existing() -> bool {
+    let Some(path) = default_endpoint_path() else {
+        return false;
+    };
+    try_focus_existing_at(&path)
+}
+
+/// Worker body: ask the Shiv instance registered at `endpoint_path` to focus its window.
+#[must_use]
+pub fn try_focus_existing_at(endpoint_path: &Path) -> bool {
+    post_ipc_command(endpoint_path, "/focus", "")
+}
+
+/// Worker body: send an authenticated `POST` command to an active IPC endpoint.
+fn post_ipc_command(endpoint_path: &Path, route: &str, body: &str) -> bool {
     let Some((port, token)) = read_endpoint(endpoint_path) else {
         return false;
     };
@@ -124,8 +234,8 @@ pub fn try_forward_uri_at(endpoint_path: &Path, uri: &str) -> bool {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let req = format!(
-        "POST /uri HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Shiv-Token: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{trimmed}",
-        trimmed.len()
+        "POST {route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Shiv-Token: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     );
     if stream.write_all(req.as_bytes()).is_err() || stream.flush().is_err() {
         return false;
@@ -137,6 +247,10 @@ pub fn try_forward_uri_at(endpoint_path: &Path, uri: &str) -> bool {
 
 fn default_endpoint_path() -> Option<PathBuf> {
     shiv_core::cache_dir().map(|d| d.join("instance.json"))
+}
+
+fn default_lock_path() -> Option<PathBuf> {
+    shiv_core::cache_dir().map(|d| d.join("instance.lock"))
 }
 
 /// Worker body: generate a 64-hex-char per-session bearer token.
@@ -243,6 +357,7 @@ fn accept_loop(
     shutdown: &AtomicBool,
     expected_token: &str,
     on_uri: &UriCallback,
+    on_focus: &FocusCallback,
 ) {
     for stream in listener.incoming() {
         if shutdown.load(Ordering::Acquire) {
@@ -256,12 +371,17 @@ fn accept_loop(
         }
         let _ = sock.set_read_timeout(Some(IO_TIMEOUT));
         let _ = sock.set_write_timeout(Some(IO_TIMEOUT));
-        handle_client(&mut sock, expected_token, on_uri);
+        handle_client(&mut sock, expected_token, on_uri, on_focus);
     }
 }
 
-/// Worker body: validate `POST /uri`, bearer token, and URI body, then dispatch `on_uri`.
-fn handle_client(stream: &mut TcpStream, expected_token: &str, on_uri: &UriCallback) {
+/// Worker body: validate `POST /uri` or `POST /focus`, bearer token, and dispatch callback.
+fn handle_client(
+    stream: &mut TcpStream,
+    expected_token: &str,
+    on_uri: &UriCallback,
+    on_focus: &FocusCallback,
+) {
     let Ok(cloned) = stream.try_clone() else {
         return;
     };
@@ -279,22 +399,31 @@ fn handle_client(stream: &mut TcpStream, expected_token: &str, on_uri: &UriCallb
         let _ = write_http_response(stream, 403, "Forbidden");
         return;
     }
-    if req.uri.is_empty() || req.uri.len() > MAX_URI_BYTES || req.uri.chars().any(char::is_control)
-    {
-        let _ = write_http_response(stream, 400, "Invalid URI");
-        return;
+    match req.action {
+        IpcAction::Uri(uri) => {
+            if uri.is_empty() || uri.len() > MAX_URI_BYTES || uri.chars().any(char::is_control) {
+                let _ = write_http_response(stream, 400, "Invalid URI");
+                return;
+            }
+            on_uri(uri);
+        }
+        IpcAction::Focus => on_focus(),
     }
-    on_uri(req.uri);
     let _ = write_http_response(stream, 200, "OK");
 }
 
-struct ParsedUriRequest {
-    token: Option<String>,
-    uri: String,
+enum IpcAction {
+    Uri(String),
+    Focus,
 }
 
-/// Worker body: read bounded HTTP/1.1 `POST /uri` request.
-fn read_request<R: io::Read>(reader: &mut BufReader<R>) -> Option<ParsedUriRequest> {
+struct ParsedRequest {
+    token: Option<String>,
+    action: IpcAction,
+}
+
+/// Worker body: read bounded HTTP/1.1 `POST /uri` or `POST /focus` request.
+fn read_request<R: io::Read>(reader: &mut BufReader<R>) -> Option<ParsedRequest> {
     let mut total_read = 0usize;
     let mut line = String::new();
     let n = reader.read_line(&mut line).ok()?;
@@ -303,9 +432,14 @@ fn read_request<R: io::Read>(reader: &mut BufReader<R>) -> Option<ParsedUriReque
     }
     total_read += n;
     let mut parts = line.split_whitespace();
-    if parts.next()? != "POST" || parts.next()? != "/uri" {
+    if parts.next()? != "POST" {
         return None;
     }
+    let route = match parts.next()? {
+        "/uri" => "/uri",
+        "/focus" => "/focus",
+        _ => return None,
+    };
 
     let mut token = None;
     let mut content_len: Option<usize> = None;
@@ -329,6 +463,21 @@ fn read_request<R: io::Read>(reader: &mut BufReader<R>) -> Option<ParsedUriReque
         }
     }
 
+    if route == "/focus" {
+        let len = content_len.unwrap_or(0);
+        if len > MAX_URI_BYTES {
+            return None;
+        }
+        if len > 0 {
+            let mut body = vec![0_u8; len];
+            reader.read_exact(&mut body).ok()?;
+        }
+        return Some(ParsedRequest {
+            token,
+            action: IpcAction::Focus,
+        });
+    }
+
     let len = content_len?;
     if len == 0 || len > MAX_URI_BYTES {
         return None;
@@ -336,7 +485,10 @@ fn read_request<R: io::Read>(reader: &mut BufReader<R>) -> Option<ParsedUriReque
     let mut body = vec![0_u8; len];
     reader.read_exact(&mut body).ok()?;
     let uri = String::from_utf8(body).ok()?.trim().to_owned();
-    Some(ParsedUriRequest { token, uri })
+    Some(ParsedRequest {
+        token,
+        action: IpcAction::Uri(uri),
+    })
 }
 
 /// Worker body: write a minimal HTTP/1.1 status response.
@@ -418,5 +570,34 @@ mod tests {
         drop(server);
         assert!(!endpoint.exists(), "Drop must remove endpoint file");
         assert!(!try_forward_uri_at(&endpoint, uri));
+    }
+
+    #[test]
+    fn focus_and_single_instance_lock_prevent_duplicate_instances() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = dir.path().join("instance.json");
+        let lock_path = dir.path().join("instance.lock");
+
+        let guard = SingleInstanceGuard::acquire_at(lock_path.clone()).expect("primary lock");
+        assert!(matches!(
+            SingleInstanceGuard::acquire_at(lock_path.clone()),
+            Err(AcquireError::AlreadyRunning)
+        ));
+
+        let (ftx, frx) = mpsc::channel();
+        let _server = InstanceServer::start_at_with_focus(
+            endpoint.clone(),
+            Arc::new(|_| {}),
+            Arc::new(move || {
+                let _ = ftx.send(());
+            }),
+        )
+        .unwrap();
+
+        assert!(try_focus_existing_at(&endpoint));
+        frx.recv_timeout(Duration::from_secs(2)).expect("focus");
+
+        drop(guard);
+        assert!(SingleInstanceGuard::acquire_at(lock_path).is_ok());
     }
 }

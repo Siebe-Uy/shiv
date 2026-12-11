@@ -1,8 +1,14 @@
 //! Crosshair Studio: live dynamic-zoom vector reticle preview, preset swatches, Steam hero settings apply, and console command export.
 
+use std::sync::OnceLock;
+
 use rune::tok::{radius, type_};
-use rune::{AppHandle, Color, Cursor, El, ScrollSpec, Tx, col, el, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar, Slider, Switch};
+use rune::{
+    AppHandle, Color, Cursor, El, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, spacer, text,
+};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Kit, ScrollBar, SegmentedControl, Slider, Switch,
+};
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
 use shiv_core::complock;
@@ -53,17 +59,66 @@ const PRESET_SWATCHES: [(Rgb, &str); 6] = [
     ),
 ];
 
+const STREET_BACKDROP_JPG: &[u8] = include_bytes!("../assets/crosshair/street.jpg");
+const SANDBOX_BACKDROP_JPG: &[u8] = include_bytes!("../assets/crosshair/sandbox.jpg");
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CrosshairBackdrop {
+    #[default]
+    Street,
+    Sandbox,
+    Dark,
+    Light,
+}
+
+impl CrosshairBackdrop {
+    const ALL: [Self; 4] = [Self::Street, Self::Sandbox, Self::Dark, Self::Light];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Street => i18n::crosshair_backdrop_street(),
+            Self::Sandbox => i18n::crosshair_backdrop_sandbox(),
+            Self::Dark => i18n::crosshair_dark_backdrop(),
+            Self::Light => i18n::crosshair_light_backdrop(),
+        }
+    }
+}
+
+fn decode_backdrop_jpg(bytes: &[u8]) -> Pixels {
+    if let Ok(img) = image::load_from_memory(bytes) {
+        let scaled = img.resize(1280, 720, image::imageops::FilterType::Triangle);
+        let rgba = scaled.to_rgba8();
+        Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
+    } else {
+        Pixels::new()
+    }
+}
+
+fn backdrop_pixels(kind: CrosshairBackdrop) -> Option<&'static Pixels> {
+    static STREET: OnceLock<Pixels> = OnceLock::new();
+    static SANDBOX: OnceLock<Pixels> = OnceLock::new();
+    match kind {
+        CrosshairBackdrop::Street => {
+            Some(STREET.get_or_init(|| decode_backdrop_jpg(STREET_BACKDROP_JPG)))
+        }
+        CrosshairBackdrop::Sandbox => {
+            Some(SANDBOX.get_or_init(|| decode_backdrop_jpg(SANDBOX_BACKDROP_JPG)))
+        }
+        CrosshairBackdrop::Dark | CrosshairBackdrop::Light => None,
+    }
+}
+
 /// Interactive state for the Crosshair Studio screen.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "independent UI toggle, backdrop, and status flags for Crosshair Studio"
+    reason = "independent UI toggle and status flags for Crosshair Studio"
 )]
 pub(crate) struct CrosshairState {
     pub(crate) config: CrosshairConfig,
     pub(crate) saved: Option<CrosshairConfig>,
     pub(crate) dirty: bool,
     pub(crate) busy: bool,
-    pub(crate) light_backdrop: bool,
+    pub(crate) backdrop: CrosshairBackdrop,
     pub(crate) themed_warning: bool,
     pub(crate) hud_installed: bool,
     pub(crate) steam_account_label: Option<String>,
@@ -83,7 +138,7 @@ impl CrosshairState {
             saved: None,
             dirty: false,
             busy: false,
-            light_backdrop: false,
+            backdrop: CrosshairBackdrop::Street,
             themed_warning: false,
             hud_installed: false,
             steam_account_label: None,
@@ -403,21 +458,6 @@ fn preview_column<S: 'static>(
 ) -> El {
     let preview_size = 340.0;
     let zoom = (preview_size / 80.0_f32).floor().clamp(2.0, 8.0);
-    let backdrop = if state.light_backdrop {
-        Color {
-            r: 0.86,
-            g: 0.85,
-            b: 0.81,
-            a: 1.0,
-        }
-    } else {
-        Color {
-            r: 0.08,
-            g: 0.10,
-            b: 0.13,
-            a: 1.0,
-        }
-    };
     let fg = Color {
         r: f32::from(state.config.color.r) / 255.0,
         g: f32::from(state.config.color.g) / 255.0,
@@ -425,7 +465,17 @@ fn preview_column<S: 'static>(
         a: 1.0,
     };
 
-    let reticle_box = draw_reticle_preview(&state.config, preview_size, zoom, backdrop, fg, p);
+    let reticle_box =
+        draw_reticle_preview(&state.config, preview_size, zoom, state.backdrop, fg, p);
+    let backdrop_labels: Vec<&'static str> = CrosshairBackdrop::ALL
+        .into_iter()
+        .map(CrosshairBackdrop::label)
+        .collect();
+    let backdrop_idx = CrosshairBackdrop::ALL
+        .iter()
+        .position(|&b| b == state.backdrop)
+        .unwrap_or(0);
+
     col()
         .grow(1.0)
         .min_w(0.0)
@@ -437,6 +487,7 @@ fn preview_column<S: 'static>(
                 .w_full()
                 .gap(8.0)
                 .center_y()
+                .wrap()
                 .child(
                     text(
                         state
@@ -450,18 +501,14 @@ fn preview_column<S: 'static>(
                 .child(spacer())
                 .child(
                     el().key("xh-backdrop-toggle").child(
-                        Button::new(if state.light_backdrop {
-                            i18n::crosshair_dark_backdrop()
-                        } else {
-                            i18n::crosshair_light_backdrop()
-                        })
-                        .variant(ButtonVariant::Outline)
-                        .control_size(ControlSize::Regular)
-                        .on_press(move |s: &mut S| {
-                            let c = write(s);
-                            c.light_backdrop = !c.light_backdrop;
-                        })
-                        .build(kit),
+                        SegmentedControl::new(&backdrop_labels, Some(backdrop_idx))
+                            .fit()
+                            .on_pick(move |s: &mut S, i, _| {
+                                if let Some(&picked) = CrosshairBackdrop::ALL.get(i) {
+                                    write(s).backdrop = picked;
+                                }
+                            })
+                            .build(kit),
                     ),
                 ),
         )
@@ -536,18 +583,34 @@ fn draw_reticle_preview(
     cfg: &CrosshairConfig,
     box_h: f32,
     zoom: f32,
-    backdrop: Color,
+    backdrop_kind: CrosshairBackdrop,
     fg: Color,
     p: &Palette,
 ) -> El {
-    let mut canvas = el()
-        .key("xh-preview-canvas")
-        .w_full()
-        .h(box_h)
-        .clip_rounded(radius::MD)
-        .fill(backdrop)
-        .border(1.0, p.border_strong)
-        .center();
+    let backdrop_fill = if backdrop_kind == CrosshairBackdrop::Light {
+        Color {
+            r: 0.86,
+            g: 0.85,
+            b: 0.81,
+            a: 1.0,
+        }
+    } else {
+        Color {
+            r: 0.08,
+            g: 0.10,
+            b: 0.13,
+            a: 1.0,
+        }
+    };
+    let mut inner = el().w_full().h_full().fill(backdrop_fill).center();
+    if let Some(px) = backdrop_pixels(backdrop_kind) {
+        inner = inner.child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .pixels_fit(px, SurfaceFit::Fill),
+        );
+    }
 
     let pip_fg = fg.alpha(cfg.pip_opacity.clamp(0.0, 1.0));
     let pip_w = (cfg.width * zoom).max(0.0);
@@ -600,12 +663,12 @@ fn draw_reticle_preview(
         );
     }
 
-    canvas = canvas.child(reticle).child(
+    inner = inner.child(reticle).child(
         el().absolute(12.0, 12.0)
             .px(8.0)
             .py(3.0)
             .radius(4.0)
-            .fill(p.sunken.alpha(0.75))
+            .fill(p.sunken.alpha(0.78))
             .border(1.0, p.border)
             .child(
                 text(i18n::crosshair_zoom(&format!("{zoom:.0}")))
@@ -613,7 +676,10 @@ fn draw_reticle_preview(
                     .color(p.text_muted),
             ),
     );
-    canvas
+    ui_kit::framed_media(radius::MD, 1.0, p.border_strong, backdrop_fill, inner)
+        .key("xh-preview-canvas")
+        .w_full()
+        .h(box_h)
 }
 
 fn controls_column<S: 'static>(

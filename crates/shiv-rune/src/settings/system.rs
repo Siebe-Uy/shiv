@@ -1,21 +1,26 @@
 //! Settings Game and Updates pages built on `settings/kit.rs`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use rune::{El, col, el, icon, row, text};
+use rune::{Cursor, El, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Progress, State as KitState};
+use shiv_app::changelog::{ChangelogRelease, parse_keep_a_changelog, parse_release_notes};
 use shiv_app::runtime::{open_system_link, spawn_open_link};
 
 use super::kit::{
-    ChipTone, HELPER, INSET, MONO_SMALL, ROW_LABEL, card, disclosure_row, page, row_frame, section,
-    setting_row, setting_row_leading, state_chip, switch_control,
+    CARD_RADIUS, ChipTone, GROUP_CAPS, HELPER, INSET, MONO_SMALL, ROW_LABEL, ROW_LABEL_MED, card,
+    disclosure_row, page, row_frame, section, setting_row, setting_row_leading, state_chip,
+    switch_control, tint,
 };
-use super::{Hooks, ViewCtx};
+use super::{Hooks, MICRO_MONO, ViewCtx};
 use crate::i18n;
 use crate::icons;
 use crate::theme::Palette;
 use crate::ui_kit::InputSpec;
-use crate::updater::{RELEASES_URL, UpdateStatus, UpdaterState};
+use crate::updater::{RELEASES_URL, UpdateStatus};
+
+const BUNDLED_CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
+const DEFAULT_VISIBLE_RELEASES: usize = 3;
 
 pub(super) fn game_page<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let p = ctx.p;
@@ -51,7 +56,11 @@ pub(super) fn game_page<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
 
 pub(super) fn updates_page<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let p = ctx.p;
-    page([updates_section(ctx, hooks), runtime_section(ctx, p)])
+    page([
+        updates_section(ctx, hooks),
+        changelog_section(ctx, hooks),
+        runtime_section(ctx, p),
+    ])
 }
 
 fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
@@ -156,7 +165,7 @@ fn launch_behavior_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> E
             [
                 setting_row(
                     i18n::repair_auto_fix_toggle(),
-                    "",
+                    i18n::settings_game_auto_fix_desc(),
                     switch_control(
                         "settings-auto-fix-mods",
                         af_val,
@@ -169,7 +178,7 @@ fn launch_behavior_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> E
                 ),
                 setting_row(
                     i18n::settings_close_on_launch(),
-                    "",
+                    i18n::settings_game_close_on_launch_desc(),
                     switch_control(
                         "settings-close-on-launch",
                         col_val,
@@ -243,31 +252,6 @@ fn registries_disclosure_row<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) ->
         p,
         hooks.open_registries_in_browse,
     )
-}
-
-fn update_status_summary(
-    updater: &UpdaterState,
-    p: &Palette,
-) -> Option<(String, rune::Color, Option<String>)> {
-    match &updater.status {
-        UpdateStatus::Idle => None,
-        UpdateStatus::Checking => Some((i18n::updates_checking().to_owned(), p.text_muted, None)),
-        UpdateStatus::UpToDate(v) => Some((i18n::updates_up_to_date(v), p.ok, None)),
-        UpdateStatus::Available { tag, .. } => Some((
-            i18n::updates_available(tag),
-            p.accent,
-            updater.target_note().map(str::to_owned),
-        )),
-        UpdateStatus::Downloading { tag, progress_pct } => Some((
-            i18n::settings_updates_downloading_pct(tag, *progress_pct),
-            p.accent,
-            None,
-        )),
-        UpdateStatus::ReadyToRestart { tag, .. } => {
-            Some((i18n::settings_updates_staged_ready(tag), p.ok, None))
-        }
-        UpdateStatus::Error(err) => Some((err.clone(), p.danger, None)),
-    }
 }
 
 fn update_actions<S: 'static>(status: &UpdateStatus, kit: &Kit, hooks: &Hooks<S>) -> El {
@@ -348,42 +332,124 @@ fn update_actions<S: 'static>(status: &UpdateStatus, kit: &Kit, hooks: &Hooks<S>
     actions
 }
 
+fn update_version_row<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
+    let (p, kit) = (ctx.p, ctx.kit);
+    let status = &ctx.updater.status;
+
+    let chip = match status {
+        UpdateStatus::UpToDate(_) => Some((
+            "settings-update-chip",
+            i18n::settings_state_up_to_date().to_owned(),
+            ChipTone::Good,
+        )),
+        UpdateStatus::Available { .. } => Some((
+            "settings-update-chip",
+            i18n::settings_state_update_available().to_owned(),
+            ChipTone::Attention,
+        )),
+        UpdateStatus::ReadyToRestart { tag, .. } => Some((
+            "settings-update-chip",
+            i18n::settings_updates_staged_ready(tag),
+            ChipTone::Good,
+        )),
+        UpdateStatus::Idle
+        | UpdateStatus::Checking
+        | UpdateStatus::Downloading { .. }
+        | UpdateStatus::Error(_) => None,
+    };
+
+    let mut title_row = row().gap(8.0).center_y().child(
+        text(i18n::updates_current(env!("CARGO_PKG_VERSION")))
+            .font(ROW_LABEL)
+            .color(p.text),
+    );
+    if let Some((key, label, tone)) = chip {
+        title_row = title_row.child(state_chip(key, &label, tone, p));
+    }
+
+    let subtitle = match status {
+        UpdateStatus::Checking => Some(i18n::updates_checking().to_owned()),
+        UpdateStatus::Available { tag, .. } => Some(i18n::updates_available(tag)),
+        _ => None,
+    };
+
+    let mut words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(title_row);
+    if let Some(sub) = subtitle {
+        words = words.child(text(sub).font(HELPER).color(p.text_muted).w_full().wrap());
+    }
+
+    row_frame(true)
+        .gap(12.0)
+        .child(icons::shiv_logo(p, 24.0))
+        .child(words)
+        .child(update_actions(status, kit, hooks))
+}
+
 fn updates_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     let (p, kit, app) = (ctx.p, ctx.kit, ctx.app);
     let status = &ctx.updater.status;
-    let mut rows = vec![setting_row_leading(
-        icons::shiv_logo(p, 24.0),
-        &i18n::updates_current(env!("CARGO_PKG_VERSION")),
-        "",
-        update_actions(status, kit, hooks),
-        p,
-    )];
+    let mut rows = vec![update_version_row(ctx, hooks)];
 
-    if let Some((line, tone, note)) = update_status_summary(ctx.updater, p) {
-        let mut status_block = col()
-            .w_full()
-            .px(INSET)
-            .py(10.0)
-            .gap(6.0)
-            .child(text(line).font(ROW_LABEL).color(tone).w_full().wrap());
-        if let Some(extra) = note {
-            status_block =
-                status_block.child(text(extra).font(HELPER).color(p.text_muted).w_full().wrap());
+    match status {
+        UpdateStatus::Available { .. } => {
+            if let Some(note) = ctx.updater.target_note() {
+                rows.push(
+                    col()
+                        .w_full()
+                        .px(INSET)
+                        .py(10.0)
+                        .child(text(note).font(HELPER).color(p.text_muted).w_full().wrap()),
+                );
+            }
         }
-        if let UpdateStatus::Downloading { progress_pct, .. } = status {
-            status_block = status_block.child(
-                el().w_full()
-                    .child(Progress::new(Some(f32::from(*progress_pct) / 100.0)).build(kit)),
+        UpdateStatus::Downloading { tag, progress_pct } => {
+            rows.push(
+                col()
+                    .w_full()
+                    .px(INSET)
+                    .py(10.0)
+                    .gap(6.0)
+                    .child(
+                        text(i18n::settings_updates_downloading_pct(tag, *progress_pct))
+                            .font(ROW_LABEL)
+                            .color(p.accent)
+                            .w_full()
+                            .wrap(),
+                    )
+                    .child(
+                        el().w_full().child(
+                            Progress::new(Some(f32::from(*progress_pct) / 100.0)).build(kit),
+                        ),
+                    ),
             );
         }
-        rows.push(status_block);
+        UpdateStatus::Error(err) => {
+            rows.push(
+                col().w_full().px(INSET).py(10.0).child(
+                    text(err.clone())
+                        .font(HELPER)
+                        .color(p.danger)
+                        .w_full()
+                        .wrap(),
+                ),
+            );
+        }
+        UpdateStatus::Idle
+        | UpdateStatus::Checking
+        | UpdateStatus::UpToDate(_)
+        | UpdateStatus::ReadyToRestart { .. } => {}
     }
 
     let auto_cb = hooks.auto_updates;
     let auto_val = app.auto_check_updates;
     rows.push(setting_row(
         i18n::updates_auto_check(),
-        "",
+        i18n::settings_updates_auto_check_desc(),
         switch_control(
             "settings-auto-updates",
             auto_val,
@@ -398,14 +464,194 @@ fn updates_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
     section(i18n::settings_label_updates(), [card(rows, p)], p)
 }
 
+#[derive(Clone, Copy)]
+enum ReleaseBadge {
+    Current,
+    Available,
+}
+
+fn bundled_changelog() -> &'static [ChangelogRelease] {
+    static PARSED: OnceLock<Vec<ChangelogRelease>> = OnceLock::new();
+    PARSED.get_or_init(|| parse_keep_a_changelog(BUNDLED_CHANGELOG))
+}
+
+fn changelog_heading_color(heading: &str, p: &Palette) -> rune::Color {
+    if heading.eq_ignore_ascii_case("features") {
+        p.accent
+    } else if heading.eq_ignore_ascii_case("fixes") {
+        p.ok
+    } else {
+        p.text_muted
+    }
+}
+
+fn changelog_release_row(rel: &ChangelogRelease, badge: Option<ReleaseBadge>, p: &Palette) -> El {
+    let mut header = row().w_full().gap(8.0).center_y().child(
+        text(i18n::settings_updates_version_tag(&rel.version))
+            .font(ROW_LABEL_MED)
+            .color(p.text),
+    );
+    if let Some(kind) = badge {
+        let (label, tone) = match kind {
+            ReleaseBadge::Current => (i18n::settings_updates_changelog_current(), ChipTone::Good),
+            ReleaseBadge::Available => {
+                (i18n::settings_updates_changelog_new(), ChipTone::Attention)
+            }
+        };
+        header = header.child(state_chip(
+            &format!("changelog-badge-{}", rel.version),
+            label,
+            tone,
+            p,
+        ));
+    }
+    header = header.child(spacer());
+    if let Some(date) = rel.date.as_deref() {
+        header = header.child(text(date.to_owned()).font(MONO_SMALL).color(p.text_subtle));
+    }
+
+    let mut block = col().w_full().px(INSET).py(12.0).gap(8.0).child(header);
+    for group in &rel.sections {
+        let mut group_col = col().w_full().gap(4.0);
+        if !group.heading.is_empty() {
+            group_col = group_col.child(
+                text(group.heading.to_ascii_uppercase())
+                    .font(GROUP_CAPS)
+                    .color(changelog_heading_color(&group.heading, p)),
+            );
+        }
+        for item in &group.items {
+            let mut item_row = row()
+                .w_full()
+                .gap(6.0)
+                .pl(2.0)
+                .child(text("\u{2022}").font(HELPER).color(p.text_subtle));
+            if let Some(scope) = item.scope.as_deref() {
+                item_row = item_row.child(
+                    el().px(5.0)
+                        .py(1.0)
+                        .radius(4.0)
+                        .fill(tint(p, 0.06))
+                        .child(text(scope.to_owned()).font(MICRO_MONO).color(p.text_muted)),
+                );
+            }
+            item_row = item_row.child(
+                text(item.summary.clone())
+                    .font(HELPER)
+                    .color(p.text_muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .shrink()
+                    .wrap(),
+            );
+            group_col = group_col.child(item_row);
+        }
+        block = block.child(group_col);
+    }
+    block
+}
+
+fn changelog_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
+    let p = ctx.p;
+    let current_ver = env!("CARGO_PKG_VERSION");
+    let live_parsed = ctx
+        .updater
+        .latest_release()
+        .filter(|rel| shiv_api::tag_is_newer(&rel.tag, current_ver))
+        .and_then(|rel| parse_release_notes(&rel.tag, &rel.notes));
+    let bundled = bundled_changelog();
+
+    let mut entries: Vec<(&ChangelogRelease, Option<ReleaseBadge>)> =
+        Vec::with_capacity(bundled.len() + 1);
+    if let Some(ref live) = live_parsed
+        && bundled.first().is_none_or(|b| b.version != live.version)
+    {
+        entries.push((live, Some(ReleaseBadge::Available)));
+    }
+    for rel in bundled {
+        let badge = (rel.version == current_ver).then_some(ReleaseBadge::Current);
+        entries.push((rel, badge));
+    }
+
+    if entries.is_empty() {
+        let empty = row_frame(false).child(
+            text(i18n::settings_updates_changelog_empty())
+                .font(HELPER)
+                .color(p.text_muted),
+        );
+        return section(i18n::settings_updates_changelog(), [card([empty], p)], p);
+    }
+
+    let total = entries.len();
+    let expanded = ctx.ui.changelog_expanded;
+    let visible = if expanded {
+        total
+    } else {
+        total.min(DEFAULT_VISIBLE_RELEASES)
+    };
+
+    let mut rows: Vec<El> = entries
+        .into_iter()
+        .take(visible)
+        .map(|(rel, badge)| changelog_release_row(rel, badge, p))
+        .collect();
+
+    if total > DEFAULT_VISIBLE_RELEASES {
+        let toggle_cb = hooks.toggle_changelog_expanded;
+        let label = if expanded {
+            i18n::settings_updates_changelog_show_less().to_owned()
+        } else {
+            i18n::settings_updates_changelog_show_all(total)
+        };
+        rows.push(
+            row_frame(false)
+                .key("settings-changelog-toggle")
+                .role("button")
+                .label(label.clone())
+                .cursor(Cursor::Pointer)
+                .radius(CARD_RADIUS - 2.0)
+                .continuous_corners()
+                .hover(tint(p, 0.045))
+                .press(tint(p, 0.08))
+                .on_press(move |s: &mut S| toggle_cb(s))
+                .child(text(label).font(ROW_LABEL).color(p.accent))
+                .child(spacer())
+                .child(
+                    icon(
+                        if expanded {
+                            &icons::CHEVRON_DOWN
+                        } else {
+                            &icons::CHEVRON_RIGHT
+                        },
+                        14.0,
+                    )
+                    .color(p.text_subtle),
+                ),
+        );
+    }
+
+    section(i18n::settings_updates_changelog(), [card(rows, p)], p)
+}
+
 fn runtime_section(ctx: &ViewCtx<'_>, p: &Palette) -> El {
     let (browse_px, preview_px) = ctx.cache_counts;
-    let body = col().w_full().px(INSET).py(10.0).child(
-        text(i18n::runtime_summary(browse_px, preview_px))
-            .font(MONO_SMALL)
-            .color(p.text_muted)
-            .w_full()
-            .wrap(),
-    );
-    section(i18n::settings_label_runtime(), [card([body], p)], p)
+    let rows = [
+        setting_row(
+            i18n::settings_runtime_renderer_label(),
+            "",
+            text(i18n::settings_runtime_renderer_value())
+                .font(MONO_SMALL)
+                .color(p.text_muted),
+            p,
+        ),
+        setting_row(
+            i18n::settings_runtime_cache_label(),
+            "",
+            text(i18n::settings_runtime_cache_value(browse_px, preview_px))
+                .font(MONO_SMALL)
+                .color(p.text_muted),
+            p,
+        ),
+    ];
+    section(i18n::settings_label_runtime(), [card(rows, p)], p)
 }

@@ -8,7 +8,8 @@ use rune_kit::{
     SegmentedControl, State as KitState, Switch,
 };
 use shiv_app::format::fmt_bytes;
-use shiv_core::profiles::ProfileDiff;
+use shiv_core::perf::Tier;
+use shiv_core::profiles::{GameinfoPresetKind, ProfileDiff};
 
 use super::worker::{
     duplicate_profile, enable_profiles, export_profile_bundle, open_profile_folder, refresh,
@@ -186,6 +187,31 @@ fn mods_drawer_rows<S: 'static>(
     list
 }
 
+fn diff_mod_change_row(
+    badge: &str,
+    colors: (rune::Color, rune::Color, rune::Color),
+    name: String,
+    name_color: rune::Color,
+    size_bytes: u64,
+    subtle: rune::Color,
+) -> El {
+    let (bg, border, fg) = colors;
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(ui_kit::pill(badge, bg, border, fg))
+        .child(
+            text(name)
+                .font(type_::LABEL)
+                .color(name_color)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(text(fmt_bytes(size_bytes)).font(MICRO_MONO).color(subtle))
+}
+
 fn diff_drawer_rows(diff: &ProfileDiff, p: &Palette) -> El {
     if diff.is_empty() {
         return text(i18n::profiles_diff_empty())
@@ -196,58 +222,24 @@ fn diff_drawer_rows(diff: &ProfileDiff, p: &Palette) -> El {
     }
     let mut list = col().w_full().gap(5.0);
     for m in &diff.added {
-        list = list.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(ui_kit::pill(
-                    i18n::profiles_diff_added_badge(),
-                    p.ok_soft,
-                    p.ok.alpha(0.45),
-                    p.ok,
-                ))
-                .child(
-                    text(m.name.clone())
-                        .font(type_::LABEL)
-                        .color(p.text)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(
-                    text(fmt_bytes(m.size_bytes))
-                        .font(MICRO_MONO)
-                        .color(p.text_subtle),
-                ),
-        );
+        list = list.child(diff_mod_change_row(
+            i18n::profiles_diff_added_badge(),
+            (p.ok_soft, p.ok.alpha(0.45), p.ok),
+            m.name.clone(),
+            p.text,
+            m.size_bytes,
+            p.text_subtle,
+        ));
     }
     for m in &diff.removed {
-        list = list.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(ui_kit::pill(
-                    i18n::profiles_diff_removed_badge(),
-                    p.danger_soft,
-                    p.danger.alpha(0.45),
-                    p.danger,
-                ))
-                .child(
-                    text(m.name.clone())
-                        .font(type_::LABEL)
-                        .color(p.text_muted)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(
-                    text(fmt_bytes(m.size_bytes))
-                        .font(MICRO_MONO)
-                        .color(p.text_subtle),
-                ),
-        );
+        list = list.child(diff_mod_change_row(
+            i18n::profiles_diff_removed_badge(),
+            (p.danger_soft, p.danger.alpha(0.45), p.danger),
+            m.name.clone(),
+            p.text_muted,
+            m.size_bytes,
+            p.text_subtle,
+        ));
     }
     for (m, _was_enabled) in &diff.toggled {
         let badge = if m.enabled {
@@ -268,6 +260,23 @@ fn diff_drawer_rows(diff: &ProfileDiff, p: &Palette) -> El {
                         .grow(1.0)
                         .min_w(0.0)
                         .truncate(),
+                ),
+        );
+    }
+    if diff.gameinfo_differs {
+        list = list.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(icon(&icons::GAMEINFO, 13.0).color(p.warn))
+                .child(
+                    text(i18n::profiles_gameinfo_differs())
+                        .font(type_::LABEL)
+                        .color(p.text)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
                 ),
         );
     }
@@ -516,6 +525,28 @@ fn profile_info_block<S: 'static>(
     if let Some(d) = diff {
         title_row = title_row.child(diff_badge_pill(id, d, p, write));
     }
+    if let Some(gi) = &row_data.summary.gameinfo {
+        let preset_lbl = match gi.preset {
+            GameinfoPresetKind::Stock if gi.entries.is_empty() => None,
+            GameinfoPresetKind::Stock | GameinfoPresetKind::Custom => {
+                Some(i18n::profiles_gameinfo_custom())
+            }
+            GameinfoPresetKind::CompLock => Some(i18n::complock_title()),
+            GameinfoPresetKind::Pretty => Some(i18n::perf_tier_label(Tier::Pretty)),
+            GameinfoPresetKind::Balanced => Some(i18n::perf_tier_label(Tier::Balanced)),
+            GameinfoPresetKind::Sweaty => Some(i18n::perf_tier_label(Tier::Sweaty)),
+            GameinfoPresetKind::Potato => Some(i18n::perf_tier_label(Tier::Potato)),
+        };
+        if let Some(lbl) = preset_lbl {
+            let badge = i18n::profiles_gameinfo_badge(lbl);
+            title_row = title_row.child(ui_kit::pill(
+                &badge,
+                p.accent_soft,
+                p.accent.alpha(0.35),
+                p.accent,
+            ));
+        }
+    }
 
     let mut left_info = col()
         .grow(1.0)
@@ -744,7 +775,7 @@ pub(crate) fn view<S: 'static>(
     )
 }
 
-fn picker_rows<S: 'static>(
+fn picker_rows_inner<S: 'static>(
     state: &ProfilesState,
     game_running: bool,
     p: &Palette,
@@ -753,15 +784,8 @@ fn picker_rows<S: 'static>(
     let write = hooks.write;
     let open_mgr = hooks.open_profiles_screen;
     let locked = state.busy || game_running;
-    let mut dropdown = col()
-        .w_full()
-        .mt(4.0)
-        .padding(4.0)
-        .gap(2.0)
-        .radius(radius::SM)
-        .continuous_corners()
-        .fill(p.surface_raised)
-        .border(1.0, p.border_strong);
+    let (sel_fill, sel_border) = ui_kit::selection_colors(p);
+    let mut dropdown = col().w_full().gap(2.0);
 
     for entry in &state.rows {
         let id = entry.profile.id.clone();
@@ -769,18 +793,20 @@ fn picker_rows<S: 'static>(
         let count_text = i18n::profiles_mod_count(entry.summary.total_mods);
         let mut opt = row()
             .key(format!("qs-opt-{id}"))
+            .role("menuitem")
+            .label(entry.profile.name.clone())
             .w_full()
+            .h(32.0)
             .px(8.0)
-            .py(6.0)
-            .gap(6.0)
+            .gap(8.0)
             .center_y()
-            .radius(4.0)
-            .fill(if active {
-                p.accent_soft
+            .radius(7.0)
+            .continuous_corners()
+            .child(el().w(14.0).center().child(if active {
+                icon(&icons::CHECK, 13.0).color(p.accent)
             } else {
-                rune::Color::TRANSPARENT
-            })
-            .hover_fill(if active { p.accent_soft } else { p.pill_hover })
+                el()
+            }))
             .child(
                 text(entry.profile.name.clone())
                     .font(type_::LABEL)
@@ -791,6 +817,13 @@ fn picker_rows<S: 'static>(
                     .truncate(),
             )
             .child(text(count_text).font(MICRO_MONO).color(p.text_subtle));
+        if active {
+            opt = opt.fill(sel_fill).border(1.0, sel_border);
+        } else {
+            opt = opt
+                .hover(ui_kit::tint(p, 0.06))
+                .press(ui_kit::tint(p, 0.10));
+        }
         if !locked || active {
             opt = opt.cursor(Cursor::Pointer).on_press(move |s: &mut S| {
                 write(s).picker_open = false;
@@ -802,26 +835,49 @@ fn picker_rows<S: 'static>(
         dropdown = dropdown.child(opt);
     }
 
-    dropdown.child(
-        el().key("qs-manage")
-            .w_full()
-            .mt(2.0)
-            .pt(6.0)
-            .px(8.0)
-            .pb(4.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
-            .cursor(Cursor::Pointer)
-            .hover_fill(p.pill_hover)
-            .child(
-                text(i18n::profiles_manage_link())
-                    .font(type_::LABEL)
-                    .color(p.accent),
-            )
-            .on_press(move |s: &mut S| {
-                write(s).picker_open = false;
-                open_mgr(s);
-            }),
-    )
+    dropdown
+        .child(el().w_full().h(1.0).my(3.0).fill(p.border))
+        .child(
+            row()
+                .key("qs-manage")
+                .role("menuitem")
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(7.0)
+                .continuous_corners()
+                .cursor(Cursor::Pointer)
+                .hover(ui_kit::tint(p, 0.06))
+                .press(ui_kit::tint(p, 0.10))
+                .child(el().w(14.0))
+                .child(
+                    text(i18n::profiles_manage_link())
+                        .font(type_::LABEL)
+                        .color(p.accent),
+                )
+                .on_press(move |s: &mut S| {
+                    write(s).picker_open = false;
+                    open_mgr(s);
+                }),
+        )
+}
+
+fn picker_rows<S: 'static>(
+    state: &ProfilesState,
+    game_running: bool,
+    p: &Palette,
+    hooks: Hooks<S>,
+) -> El {
+    el().w_full()
+        .mt(4.0)
+        .padding(4.0)
+        .radius(8.0)
+        .continuous_corners()
+        .fill(p.surface_raised)
+        .border(1.0, p.border_strong)
+        .child(picker_rows_inner(state, game_running, p, hooks))
 }
 
 /// Sidebar quick-switcher widget rendered when Profiles is active.
@@ -937,30 +993,77 @@ pub(crate) fn topbar_switcher<S: 'static>(
         })
 }
 
-/// Top-right floating profile picker popover rendered in overlay layer for `TopBar` layout.
-pub(crate) fn topbar_picker_overlay<S: 'static>(
+/// Compact icon-only profile switcher button for the icon-only collapsed sidebar rail.
+pub(crate) fn collapsed_switcher<S: 'static>(
+    state: &ProfilesState,
+    p: &Palette,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let active_name = state.active_name().unwrap_or("-");
+    el().key("sidebar-profile-switcher-mini")
+        .w_full()
+        .h(34.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .radius(radius::SM)
+        .fill(if state.picker_open {
+            p.surface_raised
+        } else {
+            p.pill
+        })
+        .border(
+            1.0,
+            if state.picker_open {
+                p.accent
+            } else {
+                p.border
+            },
+        )
+        .hover_fill(p.pill_hover)
+        .label(active_name.to_owned())
+        .help(active_name.to_owned())
+        .child(icon(&icons::PROFILES, 15.0).color(p.accent))
+        .on_press(move |s: &mut S| {
+            let cur = write(s).picker_open;
+            write(s).picker_open = !cur;
+        })
+}
+
+/// Anchored profile quick-switcher popover rendered on the overlay layer.
+pub(crate) fn picker_overlay<S: 'static>(
     state: &ProfilesState,
     game_running: bool,
+    anchor_key: &str,
+    win_size: (f32, f32),
     p: &Palette,
+    kit: &Kit,
     hooks: Hooks<S>,
 ) -> Option<El> {
     if !state.picker_open {
         return None;
     }
     let write = hooks.write;
-    let menu = el()
-        .key("topbar-profile-popover")
-        .w(260.0)
-        .on_press(|_: &mut S| {})
-        .child(picker_rows(state, game_running, p, hooks));
-    Some(
-        el().key("topbar-profile-backdrop")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .pt(56.0)
-            .pr(14.0)
-            .on_press(move |s: &mut S| write(s).picker_open = false)
-            .child(row().w_full().child(spacer()).child(menu)),
-    )
+    let rows_shown = u8::try_from(state.rows.len().min(8)).unwrap_or(8);
+    let estimated_h = f32::from(rows_shown) * 34.0 + 48.0;
+    let inner = picker_rows_inner(state, game_running, p, hooks);
+    let body = if state.rows.len() > 8 {
+        el().w_full()
+            .max_h((win_size.1 - 120.0).clamp(160.0, 320.0))
+            .scroll(ScrollSpec::default())
+            .scroll_bar_styled(ui_kit::scrollbar_style(p, kit))
+            .child(inner)
+    } else {
+        inner
+    };
+    Some(ui_kit::anchored_popover(
+        "profile-picker-popover",
+        anchor_key,
+        260.0,
+        estimated_h,
+        win_size,
+        p,
+        body,
+        move |s: &mut S| write(s).picker_open = false,
+    ))
 }

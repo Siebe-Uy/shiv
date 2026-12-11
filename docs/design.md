@@ -52,7 +52,7 @@ Settings uses a master-detail layout inspired by `rex-rune`:
 
 - **Left section rail (`212 pt` wide, separated by a `1 pt` vertical hairline):**
   - Top **Search settings** input (`30 pt` tall, `8 pt` radius, `tint(0.055)` fill, leading magnifier). Typing replaces the section list with matching settings across all sections and jumps directly to the containing section on click.
-  - Five sections in three gapped groups: **Appearance**, **Navigation**; **Game**, **Integrations**; **Updates**.
+  - Five sections in three gapped groups: **Appearance**, **General**; **Game**, **Integrations**; **Updates**.
   - Each section row (`32 pt` tall, `8 pt` continuous corners) carries a `22×22 pt` rounded icon tile (`6 pt` radius) lit with the `SELECTION` accent tint when active.
   - Below `680 pt` stage width, the rail collapses into a compact horizontal section strip above the page.
 - **Right content pane:**

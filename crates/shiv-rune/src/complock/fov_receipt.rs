@@ -9,16 +9,19 @@ use shiv_app::format::fmt_size;
 use shiv_core::complock::{Fov, site_url};
 
 use super::{
-    BIG_METRIC, CompLockState, KICKER, METRIC, MICRO_MONO, ManifestEntry, PREVIEW_H, PREVIEW_W,
-    format_signed_pct, fov_degrees, fov_stock_box_ratio, fov_zoom_scale,
+    BIG_METRIC, CompLockState, KICKER, METRIC, MICRO_MONO, ManifestEntry, format_signed_pct,
+    fov_degrees, fov_stock_box_ratio, fov_zoom_scale,
 };
 use crate::i18n;
 use crate::performance::{self, PerfState};
 use crate::theme::Palette;
+use crate::ui_kit;
 
 pub(super) fn fov_studio<S: 'static>(
     state: &CompLockState,
     fov: &Fov,
+    preview_w: f32,
+    preview_h: f32,
     p: &Palette,
     kit: &Kit,
     lens: fn(&mut S) -> &mut CompLockState,
@@ -46,7 +49,7 @@ pub(super) fn fov_studio<S: 'static>(
         Slider::new("fov-slider", cur_idx_f)
             .range(0.0..=max_idx.max(1.0))
             .step(1.0)
-            .width(PREVIEW_W)
+            .width(preview_w)
             .hide_label()
             .label(i18n::field_of_view())
             .value_text(format!("{deg}\u{00b0} ({current})"))
@@ -75,22 +78,31 @@ pub(super) fn fov_studio<S: 'static>(
                         .color(p.text_muted),
                 ),
         )
-        .child(fov_viewport(state, fov, current, p))
+        .child(fov_viewport(state, fov, current, preview_w, preview_h, p))
         .child(slider)
-        .child(fov_controls(stops, fov, current, p, kit, lens))
+        .child(fov_controls(stops, fov, current, preview_w, p, kit, lens))
 }
 
-fn fov_viewport(state: &CompLockState, fov: &Fov, current: &str, p: &Palette) -> El {
+fn fov_viewport(
+    state: &CompLockState,
+    fov: &Fov,
+    current: &str,
+    preview_w: f32,
+    preview_h: f32,
+    p: &Palette,
+) -> El {
     let deg = fov_degrees(current);
     let delta_deg = deg.saturating_sub(fov_degrees("0"));
     let src_at = fov.src_at.unwrap_or(2.6);
     let zoom = fov_zoom_scale(current, src_at);
     let stock_ratio = fov_stock_box_ratio(current);
+    let inner_w = (preview_w - 2.0).max(160.0);
+    let inner_h = (preview_h - 2.0).max(90.0);
 
     let mut inner_img = el()
         .key("fov-preview-img")
-        .w(PREVIEW_W)
-        .h(PREVIEW_H)
+        .w(inner_w)
+        .h(inner_h)
         .fill(p.sunken)
         .scale(zoom)
         .scale_motion(Curve::tween(0.18, Easing::EASE_OUT));
@@ -105,21 +117,14 @@ fn fov_viewport(state: &CompLockState, fov: &Fov, current: &str, p: &Palette) ->
         }
     }
 
-    let mut viewport = el()
-        .key("fov-viewport")
-        .w(PREVIEW_W)
-        .h(PREVIEW_H)
-        .clip_rounded(radius::SM)
-        .fill(p.sunken)
-        .border(1.0, p.border_strong)
-        .child(inner_img);
+    let mut inner = el().w(inner_w).h(inner_h).fill(p.sunken).child(inner_img);
 
     if current != "0" && stock_ratio < 0.995 {
-        let box_w = PREVIEW_W * stock_ratio;
-        let box_h = PREVIEW_H * stock_ratio;
-        let left = (PREVIEW_W - box_w) * 0.5;
-        let top = (PREVIEW_H - box_h) * 0.5;
-        viewport = viewport.child(
+        let box_w = inner_w * stock_ratio;
+        let box_h = inner_h * stock_ratio;
+        let left = (inner_w - box_w) * 0.5;
+        let top = (inner_h - box_h) * 0.5;
+        inner = inner.child(
             el().absolute(left, top)
                 .size(box_w, box_h)
                 .border(1.5, p.accent)
@@ -136,10 +141,11 @@ fn fov_viewport(state: &CompLockState, fov: &Fov, current: &str, p: &Palette) ->
     }
 
     let telemetry = row()
-        .absolute(10.0, PREVIEW_H - 36.0)
+        .absolute(10.0, (inner_h - 36.0).max(8.0))
+        .max_w((inner_w - 20.0).max(120.0))
         .px(10.0)
         .py(4.0)
-        .gap(10.0)
+        .gap(8.0)
         .center_y()
         .radius(4.0)
         .fill(p.sunken.alpha(0.88))
@@ -148,30 +154,40 @@ fn fov_viewport(state: &CompLockState, fov: &Fov, current: &str, p: &Palette) ->
         .child(
             text(i18n::over_stock_deg(delta_deg))
                 .font(MICRO_MONO)
-                .color(if delta_deg > 0 { p.ok } else { p.text_muted }),
+                .color(if delta_deg > 0 { p.ok } else { p.text_muted })
+                .shrink()
+                .truncate(),
         )
         .child(
             text(format!("{} {current}", fov.cvar))
                 .font(MICRO_MONO)
-                .color(p.accent),
+                .color(p.accent)
+                .shrink()
+                .truncate(),
         );
-    viewport.child(telemetry)
+    inner = inner.child(telemetry);
+
+    ui_kit::framed_media(radius::MD, 1.0, p.border_strong, p.sunken, inner)
+        .key("fov-viewport")
+        .w(preview_w)
+        .h(preview_h)
 }
 
 fn fov_controls<S: 'static>(
     stops: &[String],
     fov: &Fov,
     current: &str,
+    preview_w: f32,
     p: &Palette,
     kit: &Kit,
     lens: fn(&mut S) -> &mut CompLockState,
 ) -> El {
     let deg = fov_degrees(current);
     let last_val = stops.last().map_or("2.60", String::as_str);
-    row()
-        .w(PREVIEW_W)
-        .gap(8.0)
+    let presets = row()
+        .gap(6.0)
         .center_y()
+        .wrap()
         .child(fov_preset_btn(
             "fov-stock",
             i18n::stock_label(),
@@ -195,8 +211,10 @@ fn fov_controls<S: 'static>(
             current,
             kit,
             lens,
-        ))
-        .child(spacer())
+        ));
+    let stepper = row()
+        .gap(8.0)
+        .center_y()
         .child(
             el().key("fov-minus").child(
                 Button::new("-")
@@ -221,7 +239,18 @@ fn fov_controls<S: 'static>(
                     .on_press(move |s: &mut S| lens(s).step_fov(1))
                     .build(kit),
             ),
-        )
+        );
+    if preview_w < 380.0 {
+        col().w(preview_w).gap(8.0).child(presets).child(stepper)
+    } else {
+        row()
+            .w(preview_w)
+            .gap(8.0)
+            .center_y()
+            .child(presets)
+            .child(spacer())
+            .child(stepper)
+    }
 }
 
 fn fov_preset_btn<S: 'static>(
@@ -383,10 +412,15 @@ fn receipt_actions_column<S: 'static>(
         )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "receipt rail passes studio state, perf state, responsive stacked flag, theme, kit, and hooks"
+)]
 pub(super) fn receipt_rail<S: 'static>(
     state: &CompLockState,
     perf: &PerfState,
     game_running: bool,
+    stacked: bool,
     p: &Palette,
     kit: &Kit,
     lens: fn(&mut S) -> &mut CompLockState,
@@ -444,9 +478,13 @@ pub(super) fn receipt_rail<S: 'static>(
             perf_hooks,
         ));
 
-    col()
-        .key("complock-receipt")
-        .w(276.0)
+    let rail = col().key("complock-receipt");
+    let rail = if stacked {
+        rail.w_full()
+    } else {
+        rail.w(276.0)
+    };
+    rail.radius(radius::MD)
         .clip_rounded(radius::MD)
         .fill(p.surface_raised)
         .border(1.0, p.border_strong)

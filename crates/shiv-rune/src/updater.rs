@@ -87,6 +87,10 @@ impl UpdaterState {
         }
     }
 
+    pub(crate) fn latest_release(&self) -> Option<&Release> {
+        self.latest_release.as_deref()
+    }
+
     pub(crate) fn can_self_update(&self) -> bool {
         asset_for(&self.target).is_some()
     }
@@ -376,12 +380,12 @@ pub(crate) fn check_for_updates<S: 'static>(
                                     tag: rel.tag.clone(),
                                     can_apply,
                                 };
-                                up.latest_release = Some(Arc::new(rel));
                             } else if !silent {
                                 up.status = UpdateStatus::UpToDate(VERSION.to_owned());
                             } else {
                                 up.status = UpdateStatus::Idle;
                             }
+                            up.latest_release = Some(Arc::new(rel));
                         }
                         Ok(Err(err)) | Err(err) if !silent => up.status = UpdateStatus::Error(err),
                         Ok(Err(_)) | Err(_) => {}

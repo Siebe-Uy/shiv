@@ -16,11 +16,11 @@ const THUMB_WORKERS: usize = 3;
 /// Idle timeout before a background thumbnail worker retires and frees its stack/allocator arena.
 const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Pending requests; older off-screen items are dropped first.
-const THUMB_QUEUE: usize = 32;
+const THUMB_QUEUE: usize = 96;
 /// Completed decoded buffers waiting for UI drain; capped so fast scrolling cannot accumulate RAM.
-const MAX_COMPLETED: usize = 24;
-/// Maximum `rune::Pixels` handles kept for Browse rows (~6 screens of 104px rows).
-pub(crate) const PIXEL_CACHE_CAP: usize = 48;
+const MAX_COMPLETED: usize = 64;
+/// Maximum `rune::Pixels` handles kept for Browse & Installed rows.
+pub(crate) const PIXEL_CACHE_CAP: usize = 128;
 
 #[derive(Default)]
 struct ThumbQueue {
@@ -155,6 +155,11 @@ impl ThumbPool {
         !q.completed.is_empty()
     }
 
+    pub(crate) fn clear_waker_signal(&self) {
+        let mut q = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        q.waker_signaled = false;
+    }
+
     pub(crate) fn drain_completed(&self) -> VecDeque<(String, RgbaImage, Option<RgbaImage>)> {
         let mut q = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         q.waker_signaled = false;
@@ -213,16 +218,25 @@ fn thumb_worker(cache: &Cache<RgbaImage>, shared: &(Mutex<ThumbQueue>, Condvar))
             .as_ref()
             .filter(|_| want_blur)
             .and_then(|img| obscured_rgba_any(img.width(), img.height(), img.rgba()));
-        let mut q = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        q.in_flight.retain(|u| u != &url);
-        if let Some(img) = decoded {
-            q.push_completed((url, img, blurred));
-            if !q.waker_signaled
-                && let Some(waker) = q.waker.clone()
-            {
-                q.waker_signaled = true;
-                waker();
+        let wake = {
+            let mut q = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            q.in_flight.retain(|u| u != &url);
+            if let Some(img) = decoded {
+                q.push_completed((url, img, blurred));
+                if !q.waker_signaled
+                    && let Some(waker) = q.waker.clone()
+                {
+                    q.waker_signaled = true;
+                    Some(waker)
+                } else {
+                    None
+                }
+            } else {
+                None
             }
+        };
+        if let Some(waker) = wake {
+            waker();
         }
     }
 }

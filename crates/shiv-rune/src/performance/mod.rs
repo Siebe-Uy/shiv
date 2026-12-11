@@ -14,6 +14,7 @@ use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::release_freed_memory;
 use shiv_core::complock::{self, BuilderPak, PackLoad};
 use shiv_core::perf::{Catalog, CatalogCache, ConfigEntry, Tier, values_equal};
+use shiv_core::profiles::GameinfoPresetKind;
 use shiv_core::sidecar;
 
 use crate::activity::ActivityState;
@@ -98,6 +99,7 @@ pub(crate) struct PerfState {
     pub(crate) review_open: bool,
     pub(crate) applying: bool,
     pub(crate) apply_banner: Option<(Tone, String, Option<String>)>,
+    pub(crate) staged_preset: Option<GameinfoPresetKind>,
     current_map: HashMap<String, Option<String>>,
     pending_map: HashMap<String, Option<String>>,
     data_version: u64,
@@ -131,6 +133,7 @@ impl PerfState {
             review_open: false,
             applying: false,
             apply_banner: None,
+            staged_preset: None,
             current_map: HashMap::new(),
             pending_map: HashMap::new(),
             data_version: 0,
@@ -176,6 +179,7 @@ impl PerfState {
     pub(crate) fn clear_pending(&mut self) {
         self.pending.clear();
         self.pending_map.clear();
+        self.staged_preset = None;
         self.data_version = self.data_version.wrapping_add(1);
     }
 
@@ -223,10 +227,12 @@ impl PerfState {
 
     pub(crate) fn discard_all(&mut self) {
         self.clear_pending();
+        self.staged_preset = None;
         self.review_open = false;
     }
 
     pub(crate) fn stage_complock_profile(&mut self, pack: &PackLoad, fov: &str) {
+        self.staged_preset = Some(GameinfoPresetKind::CompLock);
         for e in pack.entries_slice() {
             let mut value = e.value.clone();
             if e.path.len() == 2
@@ -265,6 +271,7 @@ impl PerfState {
         for e in admitted.entries {
             self.stage_entry(e.path, e.value);
         }
+        self.staged_preset = Some(GameinfoPresetKind::from(tier));
         if admitted.skipped > 0 {
             self.apply_banner = Some((
                 Tone::Info,

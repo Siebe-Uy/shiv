@@ -9,7 +9,7 @@ use shiv_app::format::fmt_bytes;
 use shiv_core::complock::{BuilderPak, Choice, PackOption, site_url};
 
 use super::cards::status_chip;
-use super::{CARD_TITLE, CompLockState, Hooks, KICKER, MICRO_MONO, PREVIEW_H, PREVIEW_W};
+use super::{CARD_TITLE, CompLockState, Hooks, KICKER, MICRO_MONO};
 use crate::i18n;
 use crate::performance::PerfState;
 use crate::theme::Palette;
@@ -260,6 +260,8 @@ pub(crate) fn builder_confirm_dialog<S: 'static>(
 pub(super) fn option_preview_drawer<S: 'static>(
     state: &CompLockState,
     opt: &PackOption,
+    preview_w: f32,
+    preview_h: f32,
     p: &Palette,
     kit: &Kit,
     lens: fn(&mut S) -> &mut CompLockState,
@@ -286,27 +288,29 @@ pub(super) fn option_preview_drawer<S: 'static>(
             opt,
             before_path,
             after_path,
+            preview_w,
+            preview_h,
             p,
             lens,
         ));
     } else if !opt.pics.is_empty() {
-        let mut pic_row = row().w_full().gap(10.0);
+        let pic_w = preview_w.min(260.0);
+        let pic_h = (pic_w * 220.0 / 260.0).round().max(130.0);
+        let mut pic_row = row().w_full().gap(10.0).wrap();
         for pic in &opt.pics {
-            let mut box_el = el()
-                .w(260.0)
-                .h(220.0)
-                .radius(radius::SM)
-                .fill(p.sunken)
-                .border(1.0, p.border);
+            let mut pic_inner = el().w_full().h_full().fill(p.sunken);
             if let Some(url) = site_url(&pic.src) {
                 if let Some(px) = state.preview_pixels.get(&url) {
-                    box_el = box_el.pixels_fit(px, SurfaceFit::Fit);
+                    pic_inner = pic_inner.pixels_fit(px, SurfaceFit::Fit);
                 } else {
                     state.preview_pool.request(&url);
                 }
             }
+            let box_el = ui_kit::framed_media(radius::SM, 1.0, p.border, p.sunken, pic_inner)
+                .w(pic_w)
+                .h(pic_h);
             pic_row = pic_row.child(
-                col().gap(4.0).child(box_el).child(
+                col().w(pic_w).gap(4.0).child(box_el).child(
                     text(pic.caption.clone())
                         .font(MICRO_MONO)
                         .color(p.text_muted)
@@ -321,18 +325,26 @@ pub(super) fn option_preview_drawer<S: 'static>(
     drawer
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "before/after comparison takes option metadata, responsive dimensions, palette, and lens"
+)]
 fn before_after_widget<S: 'static>(
     state: &CompLockState,
     opt: &PackOption,
     before_path: &str,
     after_path: &str,
+    preview_w: f32,
+    preview_h: f32,
     p: &Palette,
     lens: fn(&mut S) -> &mut CompLockState,
 ) -> El {
     let split = state.compare_split_for(&opt.id, opt.split.unwrap_or(50));
-    let split_x = PREVIEW_W * split;
+    let inner_w = (preview_w - 2.0).max(160.0);
+    let inner_h = (preview_h - 2.0).max(90.0);
+    let split_x = inner_w * split;
 
-    let mut before_el = el().w(PREVIEW_W).h(PREVIEW_H).fill(p.sunken);
+    let mut before_el = el().w(inner_w).h(inner_h).fill(p.sunken);
     if let Some(url) = site_url(before_path) {
         if let Some(px) = state.preview_pixels.get(&url) {
             before_el = before_el.pixels_fit(px, SurfaceFit::Fill);
@@ -343,7 +355,7 @@ fn before_after_widget<S: 'static>(
 
     let mut after_inner = el()
         .absolute(0.0, 0.0)
-        .size(PREVIEW_W, PREVIEW_H)
+        .size(inner_w, inner_h)
         .fill(p.sunken);
     if let Some(url) = site_url(after_path) {
         if let Some(px) = state.preview_pixels.get(&url) {
@@ -355,18 +367,18 @@ fn before_after_widget<S: 'static>(
 
     let after_clip = el()
         .absolute(0.0, 0.0)
-        .size(split_x, PREVIEW_H)
+        .size(split_x, inner_h)
         .clip_rounded(0.0)
         .child(after_inner);
 
     let divider = el()
         .absolute((split_x - 1.0).max(0.0), 0.0)
-        .size(2.0, PREVIEW_H)
+        .size(2.0, inner_h)
         .fill(p.accent);
     let knob = el()
         .absolute(
-            (split_x - 13.0).clamp(0.0, PREVIEW_W - 26.0),
-            PREVIEW_H * 0.5 - 13.0,
+            (split_x - 13.0).clamp(0.0, (inner_w - 26.0).max(0.0)),
+            inner_h * 0.5 - 13.0,
         )
         .size(26.0, 26.0)
         .center()
@@ -402,49 +414,48 @@ fn before_after_widget<S: 'static>(
         .border(1.0, p.border_strong)
         .child(text(before_lbl.to_owned()).font(MICRO_MONO).color(p.text));
 
-    let drag_opt_id = opt.id.clone();
-    let wipe_box = el()
-        .key(format!("compare-stage-{}", opt.id))
-        .w(PREVIEW_W)
-        .h(PREVIEW_H)
-        .clip_rounded(radius::SM)
-        .border(1.0, p.border_strong)
+    let stage_inner = el()
+        .w(inner_w)
+        .h(inner_h)
+        .fill(p.sunken)
         .child(before_el)
         .child(after_clip)
         .child(divider)
         .child(knob)
         .child(badge_after)
-        .child(badge_before)
+        .child(badge_before);
+
+    let drag_opt_id = opt.id.clone();
+    let wipe_box = ui_kit::framed_media(radius::MD, 1.0, p.border_strong, p.sunken, stage_inner)
+        .key(format!("compare-stage-{}", opt.id))
+        .w(preview_w)
+        .h(preview_h)
         .on_drag(move |s: &mut S, drag, _| {
             let ratio = (drag.x / drag.w.max(1.0)).clamp(0.05, 0.95);
             lens(s).set_compare_split(&drag_opt_id, ratio);
         });
 
     col()
-        .w(PREVIEW_W)
+        .w(preview_w)
         .gap(8.0)
         .child(wipe_box)
-        .child(before_after_presets(&opt.id, split, p, lens))
+        .child(before_after_presets(&opt.id, split, preview_w, p, lens))
 }
 
 fn before_after_presets<S: 'static>(
     opt_id: &str,
     split: f32,
+    preview_w: f32,
     p: &Palette,
     lens: fn(&mut S) -> &mut CompLockState,
 ) -> El {
     let pct_display = format!("{:.0}", split * 100.0);
-    let mut stops = row().w(PREVIEW_W).gap(6.0).center_y().child(
-        text(i18n::drag_to_compare(&pct_display))
-            .font(MICRO_MONO)
-            .color(p.text_subtle),
-    );
-    stops = stops.child(spacer());
+    let mut chips = row().gap(6.0).center_y().wrap();
     for pct in [15_u8, 35, 50, 65, 85] {
         let ratio = f32::from(pct) / 100.0;
         let active = (split - ratio).abs() < 0.08;
         let id = opt_id.to_owned();
-        stops = stops.child(
+        chips = chips.child(
             el().key(format!("split-preset-{opt_id}-{pct}"))
                 .h(24.0)
                 .px(8.0)
@@ -460,7 +471,20 @@ fn before_after_presets<S: 'static>(
                 .on_press(move |s: &mut S| lens(s).set_compare_split(&id, ratio)),
         );
     }
-    stops
+    let hint = text(i18n::drag_to_compare(&pct_display))
+        .font(MICRO_MONO)
+        .color(p.text_subtle);
+    if preview_w < 380.0 {
+        col().w(preview_w).gap(6.0).child(hint).child(chips)
+    } else {
+        row()
+            .w(preview_w)
+            .gap(6.0)
+            .center_y()
+            .child(hint)
+            .child(spacer())
+            .child(chips)
+    }
 }
 
 pub(super) fn choice_tile<S: 'static>(

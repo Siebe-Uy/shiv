@@ -69,8 +69,14 @@ pub(crate) fn refresh<S: 'static>(s: &mut S, auto_load_if_setup: bool, hooks: Ho
                         p.set_up = true;
                         p.active_id = active;
                         p.rows = rows;
+                        if p.rows.len() <= 1 {
+                            p.picker_open = false;
+                        }
                     }
-                    Ok(Ok(None)) => p.set_up = false,
+                    Ok(Ok(None)) => {
+                        p.set_up = false;
+                        p.picker_open = false;
+                    }
                     Ok(Err(err)) | Err(err) => p.banner = Some((Tone::Danger, err)),
                 }
             });
