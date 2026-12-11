@@ -96,7 +96,10 @@ pub fn asset_for(target: &Target) -> Option<Asset> {
 }
 
 #[cfg(windows)]
-#[allow(clippy::unnecessary_wraps)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "matches #[cfg(not(windows))] asset_of_swap returning Option<Asset>"
+)]
 fn asset_of_swap(_path: &Path) -> Option<Asset> {
     Some(Asset::Portable)
 }

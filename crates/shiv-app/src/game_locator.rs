@@ -1,7 +1,7 @@
 //! Cached game-install discovery honoring explicit settings and test overrides.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use shiv_core::game::{self, GameError, GamePaths};
@@ -17,12 +17,21 @@ static GAME_LOCATE_CACHE: OnceLock<Mutex<Option<(Instant, GamePaths)>>> = OnceLo
 /// Override the detected Deadlock installation directory (from Settings) and
 /// clear any cached auto-detection result.
 pub fn set_game_root_override(root: Option<PathBuf>) {
-    if let Ok(mut guard) = game_root_slot().write() {
-        *guard = root;
-    }
-    if let Ok(mut cache) = GAME_LOCATE_CACHE.get_or_init(|| Mutex::new(None)).lock() {
-        *cache = None;
-    }
+    let old_root = {
+        let mut guard = game_root_slot()
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *guard, root)
+    };
+    drop(old_root);
+    let old_cache = {
+        let mut cache = GAME_LOCATE_CACHE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        cache.take()
+    };
+    drop(old_cache);
 }
 
 /// Worker body: where Deadlock lives. In debug builds, `SHIV_GAME_ROOT`
@@ -39,22 +48,32 @@ pub fn locate_game() -> Result<GamePaths, GameError> {
     if let Some(root) = std::env::var_os("SHIV_GAME_ROOT").filter(|v| !v.is_empty()) {
         return Ok(GamePaths::from_root(root.into()));
     }
-    if let Ok(guard) = game_root_slot().read()
-        && let Some(root) = guard.as_ref()
-    {
-        return Ok(GamePaths::from_root(root.clone()));
+    let override_root = {
+        let guard = game_root_slot()
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.clone()
+    };
+    if let Some(root) = override_root {
+        return Ok(GamePaths::from_root(root));
     }
     let slot = GAME_LOCATE_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = slot.lock()
-        && let Some((at, paths)) = guard.as_ref()
-        && at.elapsed() < LOCATE_TTL
-    {
-        return Ok(paths.clone());
+    let cached = {
+        let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < LOCATE_TTL)
+            .map(|(_, paths)| paths.clone())
+    };
+    if let Some(paths) = cached {
+        return Ok(paths);
     }
     let located = game::locate()?;
-    if let Ok(mut guard) = slot.lock() {
-        *guard = Some((Instant::now(), located.clone()));
-    }
+    let old = {
+        let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.replace((Instant::now(), located.clone()))
+    };
+    drop(old);
     Ok(located)
 }
 

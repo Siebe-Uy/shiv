@@ -40,7 +40,7 @@ pub enum ResetError {
     #[error("the release did not install: {0}")]
     Install(String),
     #[error(transparent)]
-    Sidecar(#[from] SidecarError),
+    Sidecar(Box<SidecarError>),
     #[error("io error on {path}: {source}")]
     Io {
         path: PathBuf,
@@ -48,6 +48,15 @@ pub enum ResetError {
         source: std::io::Error,
     },
 }
+
+impl From<SidecarError> for ResetError {
+    fn from(err: SidecarError) -> Self {
+        Self::Sidecar(Box::new(err))
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ResetError>() <= 40);
 
 /// The files a reset or restore moved aside, and how to put them back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

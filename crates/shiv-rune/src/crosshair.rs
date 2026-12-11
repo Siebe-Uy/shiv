@@ -54,7 +54,10 @@ const PRESET_SWATCHES: [(Rgb, &str); 6] = [
 ];
 
 /// Interactive state for the Crosshair Studio screen.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent UI toggle, backdrop, and status flags for Crosshair Studio"
+)]
 pub(crate) struct CrosshairState {
     pub(crate) config: CrosshairConfig,
     pub(crate) saved: Option<CrosshairConfig>,
@@ -478,6 +481,7 @@ fn preview_commands_card<S: 'static>(
         .padding(14.0)
         .gap(8.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(
@@ -877,6 +881,7 @@ fn section_box(title: &str, p: &Palette, content: El) -> El {
         .padding(16.0)
         .gap(10.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(text(title.to_owned()).font(KICKER).color(p.text_subtle))
@@ -906,7 +911,11 @@ fn rgb_slider<S: 'static>(
                     .hide_label()
                     .label(label)
                     .on_change(move |s: &mut S, v, _| {
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        #[allow(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "rounded and clamped to 0.0..=255.0 RGB channel range"
+                        )]
                         let byte = v.round().clamp(0.0, 255.0) as u8;
                         let st = write(s);
                         assign(&mut st.config, byte);
@@ -923,7 +932,10 @@ fn rgb_slider<S: 'static>(
         )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "reusable studio slider widget takes key, bounds, theme, kit, and write/assign callbacks"
+)]
 fn float_slider<S: 'static>(
     key: &'static str,
     label: &'static str,

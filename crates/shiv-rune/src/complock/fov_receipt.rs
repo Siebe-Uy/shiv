@@ -31,9 +31,15 @@ pub(super) fn fov_studio<S: 'static>(
     };
     let deg = fov_degrees(current);
     let cur_idx = stops.iter().position(|s| s == current).unwrap_or(0);
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "discrete FOV stop count fits well within f32 mantissa"
+    )]
     let max_idx = stops.len().saturating_sub(1) as f32;
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "discrete FOV stop index fits well within f32 mantissa"
+    )]
     let cur_idx_f = cur_idx as f32;
 
     let slider = el().key("fov-slider-box").child(
@@ -241,7 +247,6 @@ fn fov_preset_btn<S: 'static>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn receipt_manifest_column(manifest: &[ManifestEntry], p: &Palette) -> El {
     let mut manifest_list = col().w_full().gap(6.0);
     for item in manifest {
@@ -277,7 +282,6 @@ fn receipt_manifest_column(manifest: &[ManifestEntry], p: &Palette) -> El {
         .child(manifest_list)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn receipt_actions_column<S: 'static>(
     state: &CompLockState,
     perf: &PerfState,
@@ -379,7 +383,6 @@ fn receipt_actions_column<S: 'static>(
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn receipt_rail<S: 'static>(
     state: &CompLockState,
     perf: &PerfState,

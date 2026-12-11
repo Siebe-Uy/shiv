@@ -657,6 +657,7 @@ pub(crate) fn tabs_panel<S: 'static>(
         .gap(12.0)
         .padding(18.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(tab_bar)

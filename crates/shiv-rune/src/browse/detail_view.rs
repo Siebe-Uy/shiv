@@ -359,6 +359,7 @@ fn detail_meta_card<S: 'static>(
         .padding(16.0)
         .gap(8.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(pills)
@@ -476,7 +477,7 @@ fn picker_file_row<S: 'static>(
             p.surface_raised
         })
         .on_press(move |s: &mut S| {
-            if let Some(m) = &mut write(s).download_picker {
+            if let Some(m) = write(s).download_picker_mut() {
                 m.toggle(idx);
             }
         })
@@ -484,7 +485,7 @@ fn picker_file_row<S: 'static>(
             el().key(format!("dl-check-{idx}")).child(
                 Checkbox::new(checked)
                     .on_toggle(move |s: &mut S| {
-                        if let Some(m) = &mut write(s).download_picker {
+                        if let Some(m) = write(s).download_picker_mut() {
                             m.toggle(idx);
                         }
                     })
@@ -559,7 +560,7 @@ fn picker_summary_bar<S: 'static>(
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press(move |s: &mut S| {
-                        if let Some(m) = &mut write(s).download_picker {
+                        if let Some(m) = write(s).download_picker_mut() {
                             if all_selected {
                                 m.clear_selection();
                             } else {
@@ -586,7 +587,7 @@ fn picker_mode_bar<S: 'static>(
         SegmentedControl::new(&mode_labels, Some(mode_idx))
             .fit()
             .on_pick(move |s: &mut S, i, _| {
-                if let Some(m) = &mut write(s).download_picker {
+                if let Some(m) = write(s).download_picker_mut() {
                     m.mode = if i == 1 {
                         PickerInstallMode::Replace
                     } else {
@@ -605,7 +606,7 @@ pub(crate) fn download_picker_modal<S: 'static>(
     kit: &Kit,
     hooks: Hooks<S>,
 ) -> Option<El> {
-    let picker = state.download_picker.as_ref()?;
+    let picker = state.download_picker()?;
     let write = hooks.write;
     let mod_dto = state.find_mod(&picker.mod_id).cloned()?;
 
@@ -686,7 +687,7 @@ pub(crate) fn download_picker_modal<S: 'static>(
             Button::new(i18n::cancel())
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| write(s).download_picker = None)
+                .on_press(move |s: &mut S| write(s).close_modal())
                 .build(kit),
             el().key("download-picker-install")
                 .child(install_btn.build(kit)),
@@ -694,10 +695,10 @@ pub(crate) fn download_picker_modal<S: 'static>(
 
     Some(ui_kit::modal_backdrop(
         "download-picker-dlg",
-        580.0,
+        ui_kit::DialogSize::Large,
         p,
         card,
-        Some(Box::new(move |s: &mut S| write(s).download_picker = None)),
+        Some(Box::new(move |s: &mut S| write(s).close_modal())),
     ))
 }
 
@@ -710,7 +711,7 @@ pub(crate) fn registries_modal<S: 'static>(
     write: fn(&mut S) -> &mut BrowseState,
     sources_hooks: SourcesHooks<S>,
 ) -> Option<El> {
-    if !state.registries_modal_open {
+    if !state.is_registries_open() {
         return None;
     }
 
@@ -753,7 +754,7 @@ pub(crate) fn registries_modal<S: 'static>(
                             .variant(ButtonVariant::Ghost)
                             .control_size(ControlSize::Regular)
                             .icon(&icons::CLOSE)
-                            .on_press(move |s: &mut S| write(s).registries_modal_open = false)
+                            .on_press(move |s: &mut S| write(s).close_modal())
                             .build(kit),
                     ),
                 ),
@@ -772,11 +773,11 @@ pub(crate) fn registries_modal<S: 'static>(
 
     Some(ui_kit::modal_backdrop(
         "browse-registries-dlg",
-        720.0,
+        ui_kit::DialogSize::Large,
         p,
         card,
         Some(Box::new(move |s: &mut S| {
-            write(s).registries_modal_open = false;
+            write(s).close_modal();
         })),
     ))
 }

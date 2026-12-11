@@ -222,6 +222,9 @@ pub(crate) struct RowMeta {
     pub(crate) date_label: Option<Box<str>>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RowMeta>() <= 56);
+
 /// Shared catalog + custom-source backing vector and prebuilt index, built on a worker thread.
 #[derive(Clone, Debug)]
 pub(crate) struct CatalogBundle {
@@ -364,8 +367,17 @@ pub(crate) fn build_catalog_bundle(
     }
 }
 
+/// Mutually exclusive Browse modal overlays.
+pub(crate) enum BrowseModal {
+    DownloadPicker(Box<DownloadPickerModal>),
+    Registries,
+}
+
 /// Complete Browse & Mod Detail state.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent filter flags (gamebanana_enabled, favorites_only, nsfw_only, hide_outdated, show_nsfw)"
+)]
 pub(crate) struct BrowseState {
     pub(crate) bundle: CatalogBundle,
     pub(crate) registry_listings: BTreeMap<String, (AddedSource, NativeListing)>,
@@ -401,8 +413,7 @@ pub(crate) struct BrowseState {
     pub(crate) installed_ids: BTreeSet<String>,
     pub(crate) installed_files_by_id: BTreeMap<String, BTreeSet<String>>,
     pub(crate) active_installs: BTreeMap<String, ActiveInstall>,
-    pub(crate) download_picker: Option<DownloadPickerModal>,
-    pub(crate) registries_modal_open: bool,
+    pub(crate) modal: Option<BrowseModal>,
     pub(crate) pending_source_update: Option<(String, String, String)>,
     pub(crate) banner: Option<(Tone, String)>,
     pub(crate) thumbs: ThumbPool,
@@ -455,8 +466,7 @@ impl BrowseState {
             installed_ids: BTreeSet::new(),
             installed_files_by_id: BTreeMap::new(),
             active_installs: BTreeMap::new(),
-            download_picker: None,
-            registries_modal_open: false,
+            modal: None,
             pending_source_update: None,
             banner: None,
             thumbs: ThumbPool::new(),
@@ -533,6 +543,42 @@ impl BrowseState {
         self.open_menu = None;
         self.hero_search.text.clear();
         self.category_search.text.clear();
+    }
+
+    pub(crate) const fn has_modal(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    pub(crate) fn open_registries(&mut self) {
+        self.close_menus();
+        self.modal = Some(BrowseModal::Registries);
+    }
+
+    pub(crate) const fn is_registries_open(&self) -> bool {
+        matches!(self.modal, Some(BrowseModal::Registries))
+    }
+
+    pub(crate) fn open_download_picker(&mut self, picker: DownloadPickerModal) {
+        self.close_menus();
+        self.modal = Some(BrowseModal::DownloadPicker(Box::new(picker)));
+    }
+
+    pub(crate) fn download_picker(&self) -> Option<&DownloadPickerModal> {
+        match &self.modal {
+            Some(BrowseModal::DownloadPicker(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn download_picker_mut(&mut self) -> Option<&mut DownloadPickerModal> {
+        match &mut self.modal {
+            Some(BrowseModal::DownloadPicker(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn close_modal(&mut self) {
+        self.modal = None;
     }
 
     pub(crate) fn toggle_menu(&mut self, menu: BrowseMenu) {
@@ -1169,10 +1215,12 @@ pub(crate) fn native_listing_to_mod_dto(source: &AddedSource, listing: &NativeLi
 }
 
 /// Renders either Browse catalog or selected Mod Detail.
+#[allow(clippy::too_many_arguments, reason = "screen view snapshot inputs")]
 pub(crate) fn view<S: 'static>(
     state: &BrowseState,
     game_running: bool,
     stage_width: f32,
+    window_size: (f32, f32),
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
@@ -1192,6 +1240,7 @@ pub(crate) fn view<S: 'static>(
         .child(list_view::catalog_header(
             state,
             stage_width,
+            window_size,
             p,
             kit,
             hooks,

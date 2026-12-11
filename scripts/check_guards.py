@@ -66,6 +66,9 @@ RUNE_MODULES_UNDER_GUARD = {
     "samples",
     "settings",
     "shell",
+    "state_hooks",
+    "state_settings",
+    "state_sources",
     "theme",
     "thumbs_pool",
     "ui_kit",
@@ -212,6 +215,7 @@ UI_LITERAL_TARGETS: tuple[tuple[str, int, bool], ...] = (
     ("ui_kit::page_header(", 0, False),
     ("ui_kit::page_header(", 1, False),
     ("ui_kit::InputSpec::new(", 2, False),
+    ("ui_kit::InputSpec::new_opt(", 2, False),
     ("section_box(", 0, True),
     ("meta_pair(", 0, True),
 )
@@ -228,6 +232,36 @@ BRAND_ALLOWLIST = {
 TECHNICAL_ACRONYMS = {"FOV"}
 UI_LITERAL_SKIP_FILES = {"src/i18n.rs", "src/icons.rs", "src/probe.rs", "src/samples.rs"}
 TEST_ATTR_RE = re.compile(r"#\[\s*(?:test|cfg\s*\(\s*test\s*\))\s*\]")
+
+RUNE_REV_RE = re.compile(
+    r'git\s*=\s*"https://github\.com/anomalyco/rune(?:\.git)?"[^}\n]*?rev\s*=\s*"([0-9a-fA-F]{7,40})"'
+)
+TAILNET_RE = re.compile(r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.ts\.net\b", re.IGNORECASE)
+CGNAT_IPV4_RE = re.compile(
+    r"(?<![.\d])100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![.\d]|/10\b)"
+)
+HOME_PATH_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_.-])/(?:home|Users)/|\b[A-Za-z]:(?:/|\\+)[Uu]sers(?:/|\\+))([A-Za-z0-9_][A-Za-z0-9._-]*)(?![A-Za-z0-9._$%{-])"
+)
+ALLOWED_HOME_USERS = {
+    "demo",
+    "user",
+    "player",
+    "runner",
+    "shared",
+    "public",
+    "default",
+    "runneradmin",
+    "u",
+}
+FILE_SIZE_LIMIT = 1500
+FILE_SIZE_RATCHET: dict[str, int] = {
+    "crates/shiv-core/src/complock.rs": 3820,
+    "crates/shiv-core/src/install.rs": 3200,
+    "crates/shiv-core/src/perf.rs": 1550,
+    "crates/shiv-core/src/profiles.rs": 1520,
+    "crates/shiv-rune/src/i18n.rs": 3950,
+}
 
 
 @dataclass
@@ -870,6 +904,87 @@ def check_no_ui_tests(rune_dir: Path) -> list[str]:
     return errors
 
 
+def check_rune_rev_pin(root: Path) -> list[str]:
+    manifests = [root / "Cargo.toml", *sorted((root / "crates").glob("*/Cargo.toml"))]
+    found: list[tuple[str, str]] = []
+    for path in manifests:
+        if not path.is_file():
+            continue
+        rel = str(path.relative_to(root))
+        for m in RUNE_REV_RE.finditer(path.read_text(encoding="utf-8")):
+            found.append((rel, m.group(1)))
+    if not found:
+        return ["Cargo.toml: no pinned anomalyco/rune git rev found"]
+    revs = sorted({rev for _, rev in found})
+    if len(revs) > 1:
+        details = ", ".join(f"{rel}={rev}" for rel, rev in found)
+        return [f"mismatched anomalyco/rune rev pins ({len(revs)} distinct): {details}"]
+    return []
+
+
+def private_strings_in_text(rel: str, raw: str, *, strip_cfg_test: bool = False) -> list[str]:
+    text = raw.split("#[cfg(test)]", 1)[0] if strip_cfg_test else raw
+    errors: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for m in TAILNET_RE.finditer(line):
+            host = m.group(0)
+            if not host.lower().endswith(".example.ts.net") and host.lower() != "example.ts.net":
+                errors.append(f"{rel}:{lineno}: private tailnet hostname `{host}`")
+        for m in CGNAT_IPV4_RE.finditer(line):
+            errors.append(f"{rel}:{lineno}: private CGNAT/Tailscale IP `{m.group(0)}`")
+        for m in HOME_PATH_RE.finditer(line):
+            user = m.group(1)
+            if user.lower() not in ALLOWED_HOME_USERS:
+                errors.append(
+                    f"{rel}:{lineno}: personal home path `{m.group(0)}` (use generic placeholder such as `/home/player`)"
+                )
+    return errors
+
+
+def check_private_strings(root: Path) -> list[str]:
+    errors: list[str] = []
+    for crate in ("shiv-rune", "shiv-app", "shiv-core", "shiv-api"):
+        src_dir = root / "crates" / crate / "src"
+        if not src_dir.is_dir():
+            continue
+        for path in sorted(src_dir.rglob("*.rs")):
+            rel = str(path.relative_to(root))
+            errors.extend(
+                private_strings_in_text(rel, path.read_text(encoding="utf-8"), strip_cfg_test=True)
+            )
+    scripts_dir = root / "scripts"
+    if scripts_dir.is_dir():
+        for path in sorted(scripts_dir.rglob("*")):
+            if not path.is_file() or path.name == "check_guards.py" or path.name.startswith("test_"):
+                continue
+            if path.suffix not in (".py", ".sh", ".ps1", ".mjs", ".js", ".ts", ".json", ""):
+                continue
+            try:
+                content = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            rel = str(path.relative_to(root))
+            errors.extend(private_strings_in_text(rel, content, strip_cfg_test=False))
+    return errors
+
+
+def check_file_sizes(root: Path) -> list[str]:
+    errors: list[str] = []
+    for crate in ("shiv-rune", "shiv-app", "shiv-core", "shiv-api"):
+        src_dir = root / "crates" / crate / "src"
+        if not src_dir.is_dir():
+            continue
+        for path in sorted(src_dir.rglob("*.rs")):
+            rel = str(path.relative_to(root))
+            line_count = len(path.read_text(encoding="utf-8").splitlines())
+            limit = FILE_SIZE_RATCHET.get(rel, FILE_SIZE_LIMIT)
+            if line_count > limit:
+                errors.append(
+                    f"{rel}: {line_count} lines exceeds limit {limit} (split module or ratchet explicitly)"
+                )
+    return errors
+
+
 def main() -> int:
     rune_dir = ROOT / "crates/shiv-rune"
     app_dir = ROOT / "crates/shiv-app"
@@ -885,6 +1000,9 @@ def main() -> int:
             hardcoded_ui_strings(str(path.relative_to(ROOT)), path.read_text(encoding="utf-8"))
         )
     errors.extend(check_no_ui_tests(rune_dir))
+    errors.extend(check_rune_rev_pin(ROOT))
+    errors.extend(check_private_strings(ROOT))
+    errors.extend(check_file_sizes(ROOT))
 
     if errors:
         print("guardrails check failed:", file=sys.stderr)

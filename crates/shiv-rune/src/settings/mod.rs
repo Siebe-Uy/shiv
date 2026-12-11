@@ -1,37 +1,109 @@
-//! Settings screen: unified Appearance & Visibility (theme, mode, 8 languages, nav layout,
-//! start section dropdown, 7 hideable section toggles), Updates, Game folder, Steam & Trackers.
+//! Settings screen: master-detail section rail with search, calm hairline-divided cards,
+//! and anchored frosted popovers (including the searchable theme selector).
 
 mod appearance;
 mod discord;
+mod kit;
 mod sources;
 mod system;
+pub(crate) mod theme_picker;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use rune::tok::{TextStyle, type_};
-use rune::{El, ScrollSpec, TextEdit, col, row, text};
-use rune_kit::{Kit, ScrollBar};
+use rune::tok::TextStyle;
+use rune::{Cursor, El, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
+use rune_kit::{Kit, ScrollBar as _, TextInput};
 use shiv_api::SourceDescriptor;
 use shiv_app::rpc::RpcStatus;
 use shiv_core::registry::{AddedSource, SourceDescriptorUpdate};
 use shiv_core::settings::{AppSettings, HeroPortraitStyle, NavLayout, StartupScreen};
 use shiv_core::steam_user::{SteamAccount, TrackerSite};
 
+use self::kit::{
+    HEADER_H, HELPER, INSET, NAV_WIDTH, PAGE_HEADER, PAGE_INSET, ROW_LABEL, ROW_LABEL_MED,
+    search_box, selection_colors, tint,
+};
 use crate::i18n::{self, LangPref};
+use crate::icons;
 use crate::prefs::UiPrefs;
 use crate::theme::{ColorMode, FontChoice, Palette, SystemThemeCtx, ThemeId};
 use crate::ui_kit;
 use crate::updater::UpdaterState;
 
 pub(super) const KICKER: TextStyle = TextStyle::new(10.5, 700.0).mono().tracking(0.8);
-pub(super) const PAGE_TITLE: TextStyle = TextStyle::new(22.0, 700.0);
 pub(super) const CARD_TITLE: TextStyle = TextStyle::new(14.5, 650.0);
 pub(super) const MICRO_MONO: TextStyle = TextStyle::new(10.5, 600.0).mono();
 pub(super) const SOURCES_GUIDE_URL: &str =
     "https://github.com/baxter-society/shiv/blob/main/docs/mod-sources.md";
 pub(super) const SOURCES_DOCS_URL: &str =
     "https://github.com/baxter-society/shiv/blob/main/docs/dmm-source-v1.md";
+
+/// Primary Settings sidebar sections in display order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SettingsSection {
+    #[default]
+    Appearance,
+    Navigation,
+    Game,
+    Integrations,
+    Updates,
+}
+
+impl SettingsSection {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Navigation,
+        Self::Game,
+        Self::Integrations,
+        Self::Updates,
+    ];
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Appearance => "appearance",
+            Self::Navigation => "navigation",
+            Self::Game => "game",
+            Self::Integrations => "integrations",
+            Self::Updates => "updates",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => i18n::settings_nav_appearance(),
+            Self::Navigation => i18n::settings_nav_navigation(),
+            Self::Game => i18n::settings_nav_game(),
+            Self::Integrations => i18n::settings_nav_integrations(),
+            Self::Updates => i18n::settings_nav_updates(),
+        }
+    }
+
+    const fn icon(self) -> &'static Icon {
+        match self {
+            Self::Appearance => &icons::APPEARANCE,
+            Self::Navigation => &icons::LAYOUT_NAV,
+            Self::Game => &icons::FOLDER,
+            Self::Integrations => &icons::PLUG,
+            Self::Updates => &icons::UPDATE_ARROW,
+        }
+    }
+
+    const fn starts_group(self) -> bool {
+        matches!(self, Self::Game | Self::Updates)
+    }
+}
+
+/// Mutually exclusive anchored Settings choice popovers (the Theme picker has its own explicit
+/// state machine in [`theme_picker::ThemePickerState`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsPopover {
+    Font,
+    Language,
+    StartupScreen,
+    RpcPortrait,
+    RpcProfile,
+}
 
 /// Optional shell/navigation sections that can be hidden in Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,14 +118,15 @@ pub(crate) enum HiddenSection {
 }
 
 /// Interactive state for the Settings page and Browse custom registry manager.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent UI busy, copied, and URI registration flags"
+)]
 pub(crate) struct SettingsUiState {
-    pub(crate) startup_dropdown_open: bool,
-    pub(crate) lang_dropdown_open: bool,
-    pub(crate) font_dropdown_open: bool,
-    pub(crate) theme_filter: TextEdit,
-    pub(crate) rpc_portrait_dropdown_open: bool,
-    pub(crate) rpc_profile_dropdown_open: bool,
+    pub(crate) active_section: SettingsSection,
+    pub(crate) search: TextEdit,
+    pub(crate) open_popover: Option<SettingsPopover>,
+    pub(crate) theme_picker: theme_picker::ThemePickerState,
     pub(crate) rpc_status: RpcStatus,
     pub(crate) rpc_steam_launch_cmd: String,
     pub(crate) rpc_cmd_copied: bool,
@@ -79,12 +152,10 @@ pub(crate) struct SettingsUiState {
 impl SettingsUiState {
     pub(crate) fn new(app: &AppSettings) -> Self {
         Self {
-            startup_dropdown_open: false,
-            lang_dropdown_open: false,
-            font_dropdown_open: false,
-            theme_filter: TextEdit::new(""),
-            rpc_portrait_dropdown_open: false,
-            rpc_profile_dropdown_open: false,
+            active_section: SettingsSection::Appearance,
+            search: TextEdit::new(""),
+            open_popover: None,
+            theme_picker: theme_picker::ThemePickerState::Closed,
             rpc_status: if app.discord_rpc.enabled {
                 RpcStatus::Idle
             } else {
@@ -113,21 +184,21 @@ impl SettingsUiState {
     }
 
     pub(crate) fn seed_showcase(&mut self) {
-        self.startup_dropdown_open = false;
-        self.lang_dropdown_open = false;
-        self.rpc_portrait_dropdown_open = false;
-        self.rpc_profile_dropdown_open = false;
+        self.active_section = SettingsSection::Appearance;
+        self.search = TextEdit::new("");
+        self.open_popover = None;
+        self.theme_picker = theme_picker::ThemePickerState::Closed;
         self.rpc_status = RpcStatus::Disabled;
         self.rpc_steam_launch_cmd = "shiv --launch-with-command -- %command%".into();
         self.rpc_cmd_copied = false;
         self.detected_game_path = Some(PathBuf::from(
-            "/home/luxus/.local/share/Steam/steamapps/common/Deadlock",
+            "/home/player/.local/share/Steam/steamapps/common/Deadlock",
         ));
         self.game_path_error = None;
         self.steam_accounts = vec![SteamAccount {
             account_id: 123_456_789,
-            persona_name: "Luxus".into(),
-            account_name: "luxus".into(),
+            persona_name: "Player".into(),
+            account_name: "player".into(),
             most_recent: true,
             auto_login: true,
             timestamp: 0,
@@ -150,19 +221,22 @@ impl SettingsUiState {
 
 /// Typed host callbacks for all Settings controls.
 pub(crate) struct Hooks<S: 'static> {
-    pub(crate) mode: fn(&mut S, ColorMode, &mut rune::Tx),
-    pub(crate) font: fn(&mut S, FontChoice, &mut rune::Tx),
-    pub(crate) toggle_font_dropdown: fn(&mut S),
-    pub(crate) close_font_dropdown: fn(&mut S),
-    pub(crate) theme: fn(&mut S, ThemeId),
-    pub(crate) theme_filter_edit: fn(&mut S) -> &mut TextEdit,
-    pub(crate) clear_theme_filter: fn(&mut S),
+    pub(crate) select_section: fn(&mut S, SettingsSection),
+    pub(crate) search_edit: fn(&mut S) -> &mut TextEdit,
+    pub(crate) clear_search: fn(&mut S),
+    pub(crate) toggle_popover: fn(&mut S, SettingsPopover),
+    pub(crate) close_popover: fn(&mut S),
+    pub(crate) mode: fn(&mut S, ColorMode, &mut Tx),
+    pub(crate) font: fn(&mut S, FontChoice, &mut Tx),
+    pub(crate) toggle_theme_picker: fn(&mut S, &mut Tx),
+    pub(crate) theme_query_edit: fn(&mut S) -> Option<&mut TextEdit>,
+    pub(crate) theme_query_changed: fn(&mut S, &mut Tx),
+    pub(crate) theme_clear_query: fn(&mut S, &mut Tx),
+    pub(crate) theme_hover: fn(&mut S, ThemeId, &mut Tx),
+    pub(crate) theme_commit: fn(&mut S, ThemeId, &mut Tx),
+    pub(crate) close_theme_picker: fn(&mut S),
     pub(crate) lang: fn(&mut S, LangPref),
-    pub(crate) toggle_lang_dropdown: fn(&mut S),
-    pub(crate) close_lang_dropdown: fn(&mut S),
     pub(crate) startup_screen: fn(&mut S, StartupScreen),
-    pub(crate) toggle_startup_dropdown: fn(&mut S),
-    pub(crate) close_startup_dropdown: fn(&mut S),
     pub(crate) show_nsfw_default: fn(&mut S, bool),
     pub(crate) nav_layout: fn(&mut S, NavLayout),
     pub(crate) toggle_compact: fn(&mut S),
@@ -189,11 +263,7 @@ pub(crate) struct Hooks<S: 'static> {
     pub(crate) rpc_show_hero_image: fn(&mut S, bool),
     pub(crate) rpc_show_match_timer: fn(&mut S, bool),
     pub(crate) rpc_portrait_style: fn(&mut S, HeroPortraitStyle),
-    pub(crate) toggle_rpc_portrait_dropdown: fn(&mut S),
-    pub(crate) close_rpc_portrait_dropdown: fn(&mut S),
     pub(crate) rpc_profile_site: fn(&mut S, Option<TrackerSite>),
-    pub(crate) toggle_rpc_profile_dropdown: fn(&mut S),
-    pub(crate) close_rpc_profile_dropdown: fn(&mut S),
     pub(crate) copy_rpc_steam_cmd: fn(&mut S),
 }
 
@@ -237,67 +307,481 @@ pub(crate) struct ViewCtx<'a> {
     pub(crate) updater: &'a UpdaterState,
     pub(crate) sys_theme: SystemThemeCtx<'a>,
     pub(crate) stage_width: f32,
+    pub(crate) window_size: (f32, f32),
     pub(crate) registries_count: usize,
     pub(crate) cache_counts: (usize, usize),
 }
 
-/// Renders the scrollable, responsive Settings view (`Appearance`, `Navigation & Visibility`, `System`).
+struct SearchHit {
+    section: SettingsSection,
+    label: &'static str,
+    is_page: bool,
+}
+
+struct SearchEntry {
+    section: SettingsSection,
+    label: fn() -> &'static str,
+    keywords: &'static str,
+    is_page: bool,
+}
+
+const fn entry(
+    section: SettingsSection,
+    label: fn() -> &'static str,
+    keywords: &'static str,
+    is_page: bool,
+) -> SearchEntry {
+    SearchEntry {
+        section,
+        label,
+        keywords,
+        is_page,
+    }
+}
+
+const SEARCH_ENTRIES: &[SearchEntry] = &[
+    entry(
+        SettingsSection::Appearance,
+        i18n::settings_nav_appearance,
+        "appearance theme dark light color mode omarchy palette font language",
+        true,
+    ),
+    entry(
+        SettingsSection::Appearance,
+        i18n::settings_label_color_mode,
+        "dark light system color mode appearance",
+        false,
+    ),
+    entry(
+        SettingsSection::Appearance,
+        i18n::settings_label_theme,
+        "theme palette swatch brass complock deadchaps statlocker jade omarchy catppuccin nord dracula tokyo",
+        false,
+    ),
+    entry(
+        SettingsSection::Appearance,
+        i18n::settings_label_font,
+        "font typography inter geist plex jetbrains commit mono",
+        false,
+    ),
+    entry(
+        SettingsSection::Appearance,
+        i18n::settings_label_language,
+        "language locale i18n translation auto",
+        false,
+    ),
+    entry(
+        SettingsSection::Navigation,
+        i18n::settings_nav_navigation,
+        "navigation sidebar topbar layout compact startup nsfw visibility sections trackers",
+        true,
+    ),
+    entry(
+        SettingsSection::Navigation,
+        i18n::settings_label_nav_layout,
+        "sidebar top bar layout compact icon rail",
+        false,
+    ),
+    entry(
+        SettingsSection::Navigation,
+        i18n::settings_startup_screen,
+        "startup start section default nsfw",
+        false,
+    ),
+    entry(
+        SettingsSection::Navigation,
+        i18n::settings_label_visible_sections,
+        "hide show crosshair complock gameinfo repair profiles activity trackers",
+        false,
+    ),
+    entry(
+        SettingsSection::Navigation,
+        i18n::settings_label_tracker_links,
+        "deadlock labs deadchaps statlocker deadlock api tracker",
+        false,
+    ),
+    entry(
+        SettingsSection::Game,
+        i18n::settings_nav_game,
+        "game deadlock folder path launch auto-fix close browser 1-click uri links mod sources registries",
+        true,
+    ),
+    entry(
+        SettingsSection::Game,
+        i18n::settings_label_game_folder,
+        "deadlock path folder override browse detect",
+        false,
+    ),
+    entry(
+        SettingsSection::Game,
+        i18n::settings_label_launch_behavior,
+        "launch auto-fix repair close automatically",
+        false,
+    ),
+    entry(
+        SettingsSection::Game,
+        i18n::settings_label_browser_links,
+        "1-click uri protocol handler gamebanana dlmm grimoire",
+        false,
+    ),
+    entry(
+        SettingsSection::Game,
+        i18n::settings_label_mod_sources,
+        "mod sources registries custom dmm-source gamebanana",
+        false,
+    ),
+    entry(
+        SettingsSection::Integrations,
+        i18n::settings_nav_integrations,
+        "integrations steam account id discord rich presence rpc portrait timer condebug",
+        true,
+    ),
+    entry(
+        SettingsSection::Integrations,
+        i18n::settings_label_steam_account,
+        "steam account id3 id64 rescan override tracker",
+        false,
+    ),
+    entry(
+        SettingsSection::Integrations,
+        i18n::settings_label_discord_rpc,
+        "discord rich presence rpc hero portrait timer launch command condebug",
+        false,
+    ),
+    entry(
+        SettingsSection::Updates,
+        i18n::settings_nav_updates,
+        "updates version release upgrade check runtime memory gpu cache",
+        true,
+    ),
+    entry(
+        SettingsSection::Updates,
+        i18n::settings_label_updates,
+        "version release check auto update download restart",
+        false,
+    ),
+    entry(
+        SettingsSection::Updates,
+        i18n::settings_label_runtime,
+        "runtime memory renderer gpu textures cache",
+        false,
+    ),
+];
+
+fn settings_search_hits(query: &str) -> Vec<SearchHit> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let matches_all = |haystack: &str| {
+        let lower = haystack.to_ascii_lowercase();
+        words.iter().all(|w| lower.contains(w))
+    };
+
+    SEARCH_ENTRIES
+        .iter()
+        .filter_map(|item| {
+            let label = (item.label)();
+            let hit = matches_all(label)
+                || matches_all(item.section.title())
+                || matches_all(&format!(
+                    "{label} {} {}",
+                    item.section.title(),
+                    item.keywords
+                ));
+            hit.then_some(SearchHit {
+                section: item.section,
+                label,
+                is_page: item.is_page,
+            })
+        })
+        .collect()
+}
+
+fn section_tile(sec: SettingsSection, active: bool, p: &Palette) -> El {
+    let (fill, fg) = if active {
+        (selection_colors(p).0, p.accent)
+    } else {
+        (tint(p, 0.07), p.text_muted)
+    };
+    el().size(22.0, 22.0)
+        .radius(6.0)
+        .continuous_corners()
+        .fill(fill)
+        .center()
+        .child(icon(sec.icon(), 14.0).color(fg))
+}
+
+fn search_field<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
+    let (p, kit, ui) = (ctx.p, ctx.kit, ctx.ui);
+    let clear_cb = hooks.clear_search;
+    let mut input = TextInput::new(&ui.search)
+        .plain()
+        .height(30.0)
+        .width(None)
+        .text_style(ROW_LABEL)
+        .leading_icon(&icons::SEARCH)
+        .leading_icon_size(14.0)
+        .placeholder(i18n::settings_search_placeholder())
+        .label(i18n::settings_search_placeholder())
+        .on_edit(hooks.search_edit);
+    if !ui.search.text.is_empty() {
+        input = input
+            .clear_button()
+            .on_action(move |s: &mut S, _| clear_cb(s));
+    }
+    let hits = settings_search_hits(&ui.search.text);
+    if let Some(first) = hits.first() {
+        let target = first.section;
+        let select = hooks.select_section;
+        input = input.on_submit(move |s: &mut S, _| select(s, target));
+    }
+    search_box(
+        "settings-search-box",
+        30.0,
+        p,
+        input.build(kit).key("settings-search"),
+    )
+}
+
+fn settings_sidebar<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
+    let query = ctx.ui.search.text.trim();
+    let list_body = if query.is_empty() {
+        section_list(ctx, hooks)
+    } else {
+        search_results_list(query, ctx, hooks)
+    };
+
+    col()
+        .key("settings-sidebar")
+        .w(NAV_WIDTH)
+        .h_full()
+        .px(10.0)
+        .pt((HEADER_H - 30.0) * 0.5)
+        .pb(12.0)
+        .gap(12.0)
+        .child(search_field(ctx, hooks))
+        .child(
+            col()
+                .key("settings-sections-scroll")
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .scroll_edge_fade(10.0)
+                .child(list_body),
+        )
+}
+
+fn section_list<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
+    let p = ctx.p;
+    let on_select = hooks.select_section;
+    let mut list = col().key("settings-sections").role("tablist").gap(2.0);
+    for sec in SettingsSection::ALL {
+        let selected = ctx.ui.active_section == sec;
+        let mut item = row()
+            .key(format!("settings-section-{}", sec.key()))
+            .role("tab")
+            .label(sec.title())
+            .w_full()
+            .h(32.0)
+            .px(6.0)
+            .gap(9.0)
+            .center_y()
+            .radius(8.0)
+            .continuous_corners()
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut S| on_select(s, sec))
+            .child(section_tile(sec, selected, p))
+            .child(
+                text(sec.title())
+                    .font(if selected { ROW_LABEL_MED } else { ROW_LABEL })
+                    .color(if selected { p.text } else { p.text_muted })
+                    .truncate(),
+            );
+        if sec.starts_group() {
+            item = item.mt(10.0);
+        }
+        item = if selected {
+            item.fill(tint(p, 0.09))
+        } else {
+            item.hover(tint(p, 0.05))
+        };
+        list = list.child(item);
+    }
+    list
+}
+
+fn search_results_list<S: 'static>(query: &str, ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
+    let p = ctx.p;
+    let hits = settings_search_hits(query);
+    if hits.is_empty() {
+        return text(i18n::settings_search_no_hits())
+            .key("settings-no-hits")
+            .font(HELPER)
+            .color(p.text_muted)
+            .px(6.0)
+            .pt(6.0);
+    }
+    let on_select = hooks.select_section;
+    let mut list = col().key("settings-hits").w_full().gap(2.0);
+    for (idx, hit) in hits.into_iter().enumerate() {
+        let sec = hit.section;
+        let mut words = col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .child(text(hit.label).font(ROW_LABEL).color(p.text).truncate());
+        if !hit.is_page {
+            words = words.child(
+                text(sec.title())
+                    .font(HELPER)
+                    .color(p.text_muted)
+                    .truncate(),
+            );
+        }
+        let item = row()
+            .key(format!("settings-hit-{idx}"))
+            .role("button")
+            .label(hit.label)
+            .w_full()
+            .min_h(if hit.is_page { 32.0 } else { 42.0 })
+            .px(6.0)
+            .py(4.0)
+            .gap(9.0)
+            .center_y()
+            .radius(8.0)
+            .continuous_corners()
+            .cursor(Cursor::Pointer)
+            .hover(tint(p, 0.06))
+            .press(tint(p, 0.10))
+            .on_press(move |s: &mut S| on_select(s, sec))
+            .child(section_tile(sec, false, p))
+            .child(words);
+        list = list.child(item);
+    }
+    list
+}
+
+fn narrow_section_bar<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
+    let p = ctx.p;
+    let on_select = hooks.select_section;
+    let mut tabs = row().w_full().gap(4.0).center_y();
+    for sec in SettingsSection::ALL {
+        let selected = ctx.ui.active_section == sec;
+        let mut btn = row()
+            .key(format!("settings-tab-{}", sec.key()))
+            .role("tab")
+            .label(sec.title())
+            .h(30.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(8.0)
+            .continuous_corners()
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut S| on_select(s, sec))
+            .child(icon(sec.icon(), 14.0).color(if selected { p.accent } else { p.text_muted }))
+            .child(
+                text(sec.title())
+                    .font(if selected { ROW_LABEL_MED } else { ROW_LABEL })
+                    .color(if selected { p.text } else { p.text_muted }),
+            );
+        btn = if selected {
+            btn.fill(tint(p, 0.09))
+        } else {
+            btn.hover(tint(p, 0.05))
+        };
+        tabs = tabs.child(btn);
+    }
+    col()
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(8.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], tint(p, 0.08))
+        .child(tabs)
+}
+
+fn active_page<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>, select_layer: &mut Vec<El>) -> El {
+    match ctx.ui.active_section {
+        SettingsSection::Appearance => appearance::appearance_page(ctx, hooks, select_layer),
+        SettingsSection::Navigation => appearance::navigation_page(ctx, hooks, select_layer),
+        SettingsSection::Game => system::game_page(ctx, hooks),
+        SettingsSection::Integrations => discord::integrations_page(ctx, hooks, select_layer),
+        SettingsSection::Updates => system::updates_page(ctx, hooks),
+    }
+}
+
+/// Renders the Settings screen with a left section rail and a calm single-column active page.
 pub(crate) fn view<S: 'static>(
     ctx: &ViewCtx<'_>,
     hooks: &Hooks<S>,
     select_layer: &mut Vec<El>,
 ) -> El {
     let p = ctx.p;
-    let wide = ctx.stage_width >= 920.0;
+    let active = ctx.ui.active_section;
+    let page_body = active_page(ctx, hooks, select_layer);
 
-    let header = col()
+    let scroller = col()
+        .key(format!("settings-scroll-{}", active.key()))
+        .grow(1.0)
+        .min_h(0.0)
         .w_full()
-        .gap(4.0)
-        .child(text(i18n::settings_title()).font(PAGE_TITLE).color(p.text))
-        .child(
-            text(i18n::settings_subtitle())
-                .font(type_::BODY)
-                .color(p.text_muted)
-                .w_full()
-                .wrap(),
-        );
-
-    let appearance = appearance::appearance_card(ctx, hooks, select_layer);
-    let nav_vis = appearance::navigation_visibility_card(ctx, hooks, select_layer);
-    let system = system::system_section(ctx, hooks, wide, select_layer);
-
-    let mut content = col()
-        .w_full()
-        .max_w(1480.0)
-        .padding(24.0)
-        .gap(20.0)
-        .child(header);
-
-    if wide {
-        content = content.child(
-            row()
-                .key("settings-bento-top")
-                .w_full()
-                .gap(18.0)
-                .child(col().grow(1.15).min_w(0.0).shrink().child(appearance))
-                .child(col().grow(1.0).min_w(0.0).shrink().child(nav_vis)),
-        );
-    } else {
-        content = content.child(appearance).child(nav_vis);
-    }
-
-    content = content.child(system);
-
-    col()
-        .key("settings-scroll")
-        .w_full()
-        .h_full()
-        .center_y()
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(content)
-        .scroll_bar_styled(ui_kit::scrollbar_style(p, ctx.kit))
+        .scroll_edge_fade(16.0)
+        .child(
+            col()
+                .w_full()
+                .max_w(740.0)
+                .px(PAGE_INSET)
+                .pt(4.0)
+                .pb(28.0)
+                .child(page_body),
+        )
+        .scroll_bar_styled(ui_kit::scrollbar_style(p, ctx.kit));
+
+    let header = row()
+        .key("settings-header")
+        .w_full()
+        .h(HEADER_H)
+        .px(PAGE_INSET + INSET)
+        .center_y()
+        .child(
+            text(active.title())
+                .key("settings-title")
+                .font(PAGE_HEADER)
+                .color(p.text),
+        );
+
+    let right_pane = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(header)
+        .child(scroller);
+
+    if ctx.stage_width >= 680.0 {
+        row()
+            .key("settings-frame")
+            .w_full()
+            .h_full()
+            .child(settings_sidebar(ctx, hooks))
+            .child(el().w(1.0).h_full().fill(tint(p, 0.08)))
+            .child(right_pane)
+    } else {
+        col()
+            .key("settings-frame")
+            .w_full()
+            .h_full()
+            .child(narrow_section_bar(ctx, hooks))
+            .child(right_pane)
+    }
 }
 
 pub(crate) use sources::{registries_manager_body, source_update_modal};

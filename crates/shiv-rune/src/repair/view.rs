@@ -605,6 +605,7 @@ fn mod_card<S: 'static>(
         .padding(14.0)
         .gap(8.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(if selected { p.accent_soft } else { p.surface })
         .border(
             if selected { 1.5 } else { 1.0 },
@@ -705,6 +706,7 @@ fn compat_bulk_bar<S: 'static>(
         .gap(8.0)
         .center_y()
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.accent_soft)
         .border(1.0, p.accent.alpha(0.5))
         .child(ui_kit::pill(
@@ -961,6 +963,7 @@ fn folder_health_card<S: 'static>(
         .padding(14.0)
         .gap(8.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(
@@ -1189,6 +1192,7 @@ fn backups_section<S: 'static>(
         .padding(14.0)
         .gap(8.0)
         .radius(radius::MD)
+        .continuous_corners()
         .fill(p.surface)
         .border(1.0, p.border)
         .child(
@@ -1476,7 +1480,7 @@ pub(crate) fn dialog_view<S: 'static>(
 
     Some(ui_kit::modal_backdrop(
         "repair-confirm-modal",
-        440.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
         Some(Box::new(move |s: &mut S| write(s).confirm = None)),

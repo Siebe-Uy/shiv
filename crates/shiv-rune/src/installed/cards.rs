@@ -382,7 +382,7 @@ fn grid_card_cover<S: 'static>(
                     p.warn,
                 ))
                 .on_press(move |s: &mut S| {
-                    write(s).conflicts_modal_open = true;
+                    write(s).open_conflicts_modal();
                 }),
         );
         has_bottom = true;
@@ -629,7 +629,7 @@ fn list_row_center<S: 'static>(
                     p.warn,
                 ))
                 .on_press(move |s: &mut S| {
-                    write(s).conflicts_modal_open = true;
+                    write(s).open_conflicts_modal();
                 }),
         );
     }

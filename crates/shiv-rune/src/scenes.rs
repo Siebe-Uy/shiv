@@ -14,7 +14,7 @@ use crate::os_theme::{self, OmarchyTheme};
 use crate::prefs::UiPrefs;
 use crate::samples::render_mod_thumb;
 use crate::theme::{ColorMode, FontChoice, ThemeId};
-use crate::{Screen, State};
+use crate::{BootPhase, Screen, State};
 
 pub(crate) type SceneEntry = (&'static str, fn(&mut State));
 
@@ -44,6 +44,7 @@ pub(crate) fn scene_table() -> &'static [SceneEntry] {
         ("settings-dark", load_settings_dark),
         ("settings-brass", load_settings_brass),
         ("settings-system", load_settings_system),
+        ("settings-theme-picker", load_settings_theme_picker),
         ("browse-registries", load_browse_registries),
         ("sidebar-collapsed", load_sidebar_collapsed),
         ("topbar", load_topbar),
@@ -52,7 +53,7 @@ pub(crate) fn scene_table() -> &'static [SceneEntry] {
 }
 
 pub(crate) fn seed_all_showcase_base(s: &mut State, prefs: UiPrefs, screen: Screen) {
-    s.is_sample = true;
+    s.boot = BootPhase::Sample;
     s.screen = screen;
     s.apply_scene_prefs(prefs);
     s.app_settings = AppSettings::default();
@@ -376,9 +377,19 @@ pub(crate) fn load_settings_system(s: &mut State) {
     s.omarchy_theme = showcase_omarchy();
 }
 
+pub(crate) fn load_settings_theme_picker(s: &mut State) {
+    load_settings_brass(s);
+    let _ =
+        s.settings_ui
+            .theme_picker
+            .step(crate::settings::theme_picker::ThemePickerEvent::Opened {
+                committed: s.prefs.theme,
+            });
+}
+
 pub(crate) fn load_browse_registries(s: &mut State) {
     load_browse_dark(s);
-    s.browse.registries_modal_open = true;
+    s.browse.open_registries();
 }
 
 pub(crate) fn seed_browse_samples(browse: &mut BrowseState) {

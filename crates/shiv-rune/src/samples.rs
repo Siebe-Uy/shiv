@@ -146,11 +146,20 @@ pub(crate) fn render_mod_thumb(width: u32, height: u32, idx: usize) -> Vec<u8> {
 }
 
 fn norm(px: u32, py: u32, width: u32, height: u32) -> (f32, f32) {
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "synthetic preview coordinates <= 640px fit exactly in f32"
+    )]
     let wf = width.max(1) as f32;
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "synthetic preview coordinates <= 360px fit exactly in f32"
+    )]
     let hf = height.max(1) as f32;
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "synthetic preview pixel coordinates <= 640 fit exactly in f32"
+    )]
     ((px as f32) / wf, (py as f32) / hf)
 }
 
@@ -260,7 +269,11 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     let val = (f32::from(a) + (f32::from(b) - f32::from(a)) * clamped)
         .round()
         .clamp(0.0, 255.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded and clamped to 0.0..=255.0 RGBA channel range"
+    )]
     {
         val as u8
     }

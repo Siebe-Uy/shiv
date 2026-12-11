@@ -59,7 +59,11 @@ pub fn fov_degrees(value: &str) -> u32 {
     let deg = (2.0 * (0.75 * fov_ratio(value)).atan().to_degrees())
         .round()
         .clamp(60.0, 180.0);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded and clamped to 60.0..=180.0"
+    )]
     {
         deg as u32
     }
@@ -69,7 +73,10 @@ pub fn fov_degrees(value: &str) -> u32 {
 #[must_use]
 pub fn fov_zoom_scale(value: &str, src_at: f64) -> f32 {
     let scale = src_at / fov_ratio(value);
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "zoom scale clamped to 1.0..=2.2 only needs f32 precision for UI"
+    )]
     (scale.clamp(1.0, 2.2) as f32)
 }
 
@@ -77,7 +84,10 @@ pub fn fov_zoom_scale(value: &str, src_at: f64) -> f32 {
 #[must_use]
 pub fn fov_stock_box_ratio(value: &str) -> f32 {
     let ratio = STOCK_ASPECT / fov_ratio(value);
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "aspect ratio clamped to 0.45..=1.0 only needs f32 precision for UI"
+    )]
     (ratio.clamp(0.45, 1.0) as f32)
 }
 

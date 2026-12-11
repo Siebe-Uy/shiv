@@ -511,7 +511,7 @@ pub(crate) fn source_update_modal<S: 'static>(
 
     Some(ui_kit::modal_backdrop(
         "source-origin-review-modal",
-        520.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
         Some(Box::new(move |s: &mut S| keep(s))),

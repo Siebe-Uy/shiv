@@ -63,7 +63,10 @@ pub(crate) struct ProgressState {
 }
 
 /// Complete state for the Mod Repair screen (compatibility, conflicts/overlaps, folder health & backups).
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent scan/busy/review/undo/package status flags"
+)]
 pub(crate) struct RepairState {
     pub(crate) scanning: bool,
     pub(crate) busy: bool,

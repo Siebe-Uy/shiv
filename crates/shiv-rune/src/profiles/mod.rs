@@ -51,6 +51,8 @@ pub(crate) struct EditProfileModal {
     pub(crate) profile_id: Option<String>,
     pub(crate) clone_from_id: Option<String>,
     pub(crate) switch_after: bool,
+    pub(crate) name_input: TextEdit,
+    pub(crate) desc_input: TextEdit,
     pub(crate) error: Option<String>,
 }
 
@@ -78,6 +80,9 @@ pub(crate) struct SharePreview {
 
 pub(crate) struct ImportModal {
     pub(crate) tab: ImportTab,
+    pub(crate) share_code_input: TextEdit,
+    pub(crate) name_input: TextEdit,
+    pub(crate) desc_input: TextEdit,
     pub(crate) bundle_path: Option<PathBuf>,
     pub(crate) bundle_preview: Option<BundlePreview>,
     pub(crate) bundle_dest: BundleDest,
@@ -124,8 +129,23 @@ impl ShareCodeModal {
     }
 }
 
+/// Mutually exclusive Profiles modal dialogs.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "stored inside Option<Box<ProfileModal>> so idle state pays 8 bytes and open modals avoid double-boxing"
+)]
+pub(crate) enum ProfileModal {
+    Edit(EditProfileModal),
+    Delete(DeleteProfileModal),
+    Import(ImportModal),
+    Share(ShareCodeModal),
+}
+
 /// Interactive state for Mod Profiles and Sidebar/TopBar quick-switchers.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent runtime capability, setup, busy, and topbar picker flags"
+)]
 pub(crate) struct ProfilesState {
     pub(crate) supported: bool,
     pub(crate) set_up: bool,
@@ -135,17 +155,9 @@ pub(crate) struct ProfilesState {
     pub(crate) search: TextEdit,
     pub(crate) expanded_ids: BTreeSet<String>,
     pub(crate) drawer_tabs: BTreeMap<String, DrawerTab>,
-    pub(crate) delete_modal: Option<DeleteProfileModal>,
     pub(crate) banner: Option<(Tone, String)>,
     pub(crate) picker_open: bool,
-    pub(crate) edit_name_input: TextEdit,
-    pub(crate) edit_desc_input: TextEdit,
-    pub(crate) import_share_code_input: TextEdit,
-    pub(crate) import_name_input: TextEdit,
-    pub(crate) import_desc_input: TextEdit,
-    pub(crate) edit_modal: Option<EditProfileModal>,
-    pub(crate) import_modal: Option<ImportModal>,
-    pub(crate) share_modal: Option<ShareCodeModal>,
+    pub(crate) modal: Option<Box<ProfileModal>>,
 }
 
 impl ProfilesState {
@@ -159,36 +171,61 @@ impl ProfilesState {
             search: TextEdit::new(""),
             expanded_ids: BTreeSet::new(),
             drawer_tabs: BTreeMap::new(),
-            delete_modal: None,
             banner: None,
             picker_open: false,
-            edit_name_input: TextEdit::new(""),
-            edit_desc_input: TextEdit::new(""),
-            import_share_code_input: TextEdit::new(""),
-            import_name_input: TextEdit::new(""),
-            import_desc_input: TextEdit::new(""),
-            edit_modal: None,
-            import_modal: None,
-            share_modal: None,
+            modal: None,
         }
     }
 
-    pub(crate) fn has_modal(&self) -> bool {
-        self.edit_modal.is_some()
-            || self.delete_modal.is_some()
-            || self.import_modal.is_some()
-            || self.share_modal.is_some()
+    pub(crate) const fn has_modal(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    pub(crate) fn edit_modal_mut(&mut self) -> Option<&mut EditProfileModal> {
+        match self.modal.as_deref_mut() {
+            Some(ProfileModal::Edit(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn import_modal(&self) -> Option<&ImportModal> {
+        match self.modal.as_deref() {
+            Some(ProfileModal::Import(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn import_modal_mut(&mut self) -> Option<&mut ImportModal> {
+        match self.modal.as_deref_mut() {
+            Some(ProfileModal::Import(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn share_modal(&self) -> Option<&ShareCodeModal> {
+        match self.modal.as_deref() {
+            Some(ProfileModal::Share(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn share_modal_mut(&mut self) -> Option<&mut ShareCodeModal> {
+        match self.modal.as_deref_mut() {
+            Some(ProfileModal::Share(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn close_modal(&mut self) {
+        if let Some(ProfileModal::Import(m)) = self.modal.as_deref() {
+            m.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.modal = None;
     }
 
     pub(crate) fn close_modals(&mut self) {
         self.picker_open = false;
-        self.edit_modal = None;
-        self.delete_modal = None;
-        if let Some(m) = &self.import_modal {
-            m.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.import_modal = None;
-        self.share_modal = None;
+        self.close_modal();
     }
 
     pub(crate) fn active_row(&self) -> Option<&ProfileRow> {
@@ -256,30 +293,33 @@ impl ProfilesState {
     }
 
     pub(crate) fn open_create_modal(&mut self) {
-        self.picker_open = false;
-        self.edit_name_input = TextEdit::new("");
-        self.edit_desc_input = TextEdit::new("");
-        self.edit_modal = Some(EditProfileModal {
+        self.close_modals();
+        self.modal = Some(Box::new(ProfileModal::Edit(EditProfileModal {
             profile_id: None,
             clone_from_id: None,
             switch_after: false,
+            name_input: TextEdit::new(""),
+            desc_input: TextEdit::new(""),
             error: None,
-        });
+        })));
     }
 
     pub(crate) fn open_edit_modal(&mut self, id: &str) {
         let Some(row) = self.rows.iter().find(|r| r.profile.id == id) else {
             return;
         };
-        self.picker_open = false;
-        self.edit_name_input = TextEdit::new(&row.profile.name);
-        self.edit_desc_input = TextEdit::new(row.profile.description.as_deref().unwrap_or(""));
-        self.edit_modal = Some(EditProfileModal {
-            profile_id: Some(row.profile.id.clone()),
+        let pid = row.profile.id.clone();
+        let name = row.profile.name.clone();
+        let desc = row.profile.description.clone().unwrap_or_default();
+        self.close_modals();
+        self.modal = Some(Box::new(ProfileModal::Edit(EditProfileModal {
+            profile_id: Some(pid),
             clone_from_id: None,
             switch_after: false,
+            name_input: TextEdit::new(&name),
+            desc_input: TextEdit::new(&desc),
             error: None,
-        });
+        })));
     }
 
     pub(crate) fn open_delete_modal(&mut self, id: &str) {
@@ -289,22 +329,23 @@ impl ProfilesState {
         if row.profile.id == self.active_id {
             return;
         }
-        self.picker_open = false;
-        self.delete_modal = Some(DeleteProfileModal {
+        let del = DeleteProfileModal {
             id: row.profile.id.clone(),
             name: row.profile.name.clone(),
             total_mods: row.summary.total_mods,
             total_bytes: row.summary.total_bytes,
-        });
+        };
+        self.close_modals();
+        self.modal = Some(Box::new(ProfileModal::Delete(del)));
     }
 
     pub(crate) fn open_import_modal(&mut self) {
-        self.picker_open = false;
-        self.import_share_code_input = TextEdit::new("");
-        self.import_name_input = TextEdit::new("");
-        self.import_desc_input = TextEdit::new("");
-        self.import_modal = Some(ImportModal {
+        self.close_modals();
+        self.modal = Some(Box::new(ProfileModal::Import(ImportModal {
             tab: ImportTab::Bundle,
+            share_code_input: TextEdit::new(""),
+            name_input: TextEdit::new(""),
+            desc_input: TextEdit::new(""),
             bundle_path: None,
             bundle_preview: None,
             bundle_dest: BundleDest::NewProfile,
@@ -316,13 +357,14 @@ impl ProfilesState {
             progress: None,
             cancel: Arc::new(AtomicBool::new(false)),
             error: None,
-        });
+        })));
     }
 
     pub(crate) fn open_share_modal(&mut self, id: &str, catalog: &[ModDto]) {
         let Some(row) = self.rows.iter().find(|r| r.profile.id == id) else {
             return;
         };
+        let profile_name = row.profile.name.clone();
         let mut shareable_items = Vec::new();
         let mut excluded_names = Vec::new();
 
@@ -345,9 +387,9 @@ impl ProfilesState {
         }
         let selected_indices: BTreeSet<usize> = (0..shareable_items.len()).collect();
 
-        self.picker_open = false;
-        self.share_modal = Some(ShareCodeModal {
-            profile_name: row.profile.name.clone(),
+        self.close_modals();
+        self.modal = Some(Box::new(ProfileModal::Share(ShareCodeModal {
+            profile_name,
             shareable_items,
             selected_indices,
             excluded_names,
@@ -355,7 +397,7 @@ impl ProfilesState {
             generated_code: None,
             copied: false,
             error: None,
-        });
+        })));
     }
 
     pub(crate) fn next_copy_name(&self, base_name: &str) -> String {

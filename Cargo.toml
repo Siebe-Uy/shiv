@@ -8,6 +8,11 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+[profile.dev-fast]
+inherits = "dev"
+debug = 0
+codegen-units = 64
+
 [profile.release]
 lto = true
 opt-level = "s"
@@ -16,6 +21,11 @@ codegen-units = 1
 # instead of killing the app.
 panic = "unwind"
 strip = true
+
+[profile.release-quick]
+inherits = "release"
+lto = false
+codegen-units = 16
 
 # Keep hot runtime, archive/codec, hashing, and benchmarked paths at opt-level 3
 # while large UI, shader, and text-shaping crates optimize for size.
@@ -82,8 +92,8 @@ opt-level = 2
 opt-level = 2
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "343de1872edca5e27576384737151039c238a810" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "343de1872edca5e27576384737151039c238a810" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "343de1872edca5e27576384737151039c238a810" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "343de1872edca5e27576384737151039c238a810" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "343de1872edca5e27576384737151039c238a810" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "5d48844e8e048d4b4cad8ee33a32f59c6a7d9d3c" }

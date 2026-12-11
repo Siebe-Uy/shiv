@@ -15,8 +15,8 @@ use super::worker::{
     scan_detected_managers, submit_edit_modal,
 };
 use super::{
-    BundleDest, DeleteProfileModal, EditProfileModal, Hooks, ImportModal, ImportTab, ProfilesState,
-    ShareCodeModal,
+    BundleDest, DeleteProfileModal, EditProfileModal, Hooks, ImportModal, ImportTab, ProfileModal,
+    ProfilesState, ShareCodeModal,
 };
 use crate::i18n;
 use crate::icons;
@@ -58,7 +58,7 @@ fn clone_source_picker<S: 'static>(
                 )
                 .child(text(meta).font(MICRO_MONO).color(p.text_subtle))
                 .on_press(move |s: &mut S| {
-                    if let Some(m) = write(s).edit_modal.as_mut() {
+                    if let Some(m) = write(s).edit_modal_mut() {
                         m.clone_from_id = Some(id.clone());
                     }
                 }),
@@ -102,7 +102,7 @@ fn create_mode_controls<S: 'static>(
         SegmentedControl::new(&labels, Some(idx))
             .fit()
             .on_pick(move |s: &mut S, i, _tx| {
-                if let Some(m) = write(s).edit_modal.as_mut() {
+                if let Some(m) = write(s).edit_modal_mut() {
                     m.clone_from_id = if i == 1 { default_clone.clone() } else { None };
                 }
             })
@@ -122,7 +122,7 @@ fn create_mode_controls<S: 'static>(
             Switch::new(switch_after)
                 .label(i18n::profiles_create_switch_after())
                 .on_toggle(move |s: &mut S| {
-                    if let Some(m) = write(s).edit_modal.as_mut() {
+                    if let Some(m) = write(s).edit_modal_mut() {
                         m.switch_after = !switch_after;
                     }
                 })
@@ -133,12 +133,12 @@ fn create_mode_controls<S: 'static>(
 
 fn edit_modal_view<S: 'static>(
     state: &ProfilesState,
+    modal: &EditProfileModal,
     locked: bool,
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
-) -> Option<El> {
-    let modal = state.edit_modal.as_ref()?;
+) -> El {
     let write = hooks.write;
     let is_edit = modal.profile_id.is_some();
     let title = if is_edit {
@@ -146,19 +146,19 @@ fn edit_modal_view<S: 'static>(
     } else {
         i18n::profiles_edit_modal_create()
     };
-    let name_input = ui_kit::InputSpec::new(
+    let name_input = ui_kit::InputSpec::new_opt(
         "profile-edit-name",
-        &state.edit_name_input,
+        &modal.name_input,
         i18n::profiles_name_placeholder(),
-        move |s: &mut S| &mut write(s).edit_name_input,
+        move |s: &mut S| write(s).edit_modal_mut().map(|m| &mut m.name_input),
     )
     .on_submit(move |s: &mut S, _| submit_edit_modal(s, hooks))
     .build(p, kit);
-    let desc_input = ui_kit::InputSpec::new(
+    let desc_input = ui_kit::InputSpec::new_opt(
         "profile-edit-desc",
-        &state.edit_desc_input,
+        &modal.desc_input,
         i18n::profiles_description_placeholder(),
-        move |s: &mut S| &mut write(s).edit_desc_input,
+        move |s: &mut S| write(s).edit_modal_mut().map(|m| &mut m.desc_input),
     )
     .on_submit(move |s: &mut S, _| submit_edit_modal(s, hooks))
     .build(p, kit);
@@ -191,18 +191,18 @@ fn edit_modal_view<S: 'static>(
         Button::new(i18n::cancel())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| write(s).edit_modal = None)
+            .on_press(move |s: &mut S| write(s).close_modal())
             .build(kit),
         el().key("profile-edit-submit").child(save_btn.build(kit)),
     ]));
 
-    Some(ui_kit::modal_backdrop(
+    ui_kit::modal_backdrop(
         "profile-edit-modal",
-        480.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
-        Some(Box::new(move |s: &mut S| write(s).edit_modal = None)),
-    ))
+        Some(Box::new(move |s: &mut S| write(s).close_modal())),
+    )
 }
 
 fn delete_modal_view<S: 'static>(
@@ -257,17 +257,17 @@ fn delete_modal_view<S: 'static>(
             Button::new(i18n::cancel())
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| write(s).delete_modal = None)
+                .on_press(move |s: &mut S| write(s).close_modal())
                 .build(kit),
             el().key("profile-delete-confirm").child(del_btn.build(kit)),
         ]));
 
     ui_kit::modal_backdrop(
         "profile-delete-modal",
-        460.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
-        Some(Box::new(move |s: &mut S| write(s).delete_modal = None)),
+        Some(Box::new(move |s: &mut S| write(s).close_modal())),
     )
 }
 
@@ -329,7 +329,7 @@ fn bundle_preview_card<S: 'static>(
                 Switch::new(apply_val)
                     .label(i18n::profiles_import_bundle_apply_crosshair())
                     .on_toggle(move |s: &mut S| {
-                        if let Some(m) = write(s).import_modal.as_mut() {
+                        if let Some(m) = write(s).import_modal_mut() {
                             m.apply_crosshair = !apply_val;
                         }
                     })
@@ -341,7 +341,6 @@ fn bundle_preview_card<S: 'static>(
 }
 
 fn import_bundle_body<S: 'static>(
-    state: &ProfilesState,
     modal: &ImportModal,
     locked: bool,
     p: &Palette,
@@ -377,7 +376,7 @@ fn import_bundle_body<S: 'static>(
         SegmentedControl::new(&dest_labels, Some(dest_idx))
             .fit()
             .on_pick(move |s: &mut S, i, _tx| {
-                if let Some(m) = write(s).import_modal.as_mut() {
+                if let Some(m) = write(s).import_modal_mut() {
                     m.bundle_dest = if i == 0 {
                         BundleDest::NewProfile
                     } else {
@@ -389,18 +388,18 @@ fn import_bundle_body<S: 'static>(
     );
 
     if modal.bundle_dest == BundleDest::NewProfile {
-        let name_in = ui_kit::InputSpec::new(
+        let name_in = ui_kit::InputSpec::new_opt(
             "prof-import-bundle-name",
-            &state.import_name_input,
+            &modal.name_input,
             i18n::profiles_name_placeholder(),
-            move |s: &mut S| &mut write(s).import_name_input,
+            move |s: &mut S| write(s).import_modal_mut().map(|m| &mut m.name_input),
         )
         .build(p, kit);
-        let desc_in = ui_kit::InputSpec::new(
+        let desc_in = ui_kit::InputSpec::new_opt(
             "prof-import-bundle-desc",
-            &state.import_desc_input,
+            &modal.desc_input,
             i18n::profiles_description_placeholder(),
-            move |s: &mut S| &mut write(s).import_desc_input,
+            move |s: &mut S| write(s).import_modal_mut().map(|m| &mut m.desc_input),
         )
         .build(p, kit);
         body = body.child(name_in).child(desc_in);
@@ -409,7 +408,7 @@ fn import_bundle_body<S: 'static>(
 }
 
 fn share_preview_panel<S: 'static>(
-    state: &ProfilesState,
+    modal: &ImportModal,
     prev: &super::SharePreview,
     p: &Palette,
     kit: &Kit,
@@ -460,18 +459,18 @@ fn share_preview_panel<S: 'static>(
             .wrap(),
         );
     }
-    let name_in = ui_kit::InputSpec::new(
+    let name_in = ui_kit::InputSpec::new_opt(
         "prof-import-share-name",
-        &state.import_name_input,
+        &modal.name_input,
         i18n::profiles_name_placeholder(),
-        move |s: &mut S| &mut write(s).import_name_input,
+        move |s: &mut S| write(s).import_modal_mut().map(|m| &mut m.name_input),
     )
     .build(p, kit);
-    let desc_in = ui_kit::InputSpec::new(
+    let desc_in = ui_kit::InputSpec::new_opt(
         "prof-import-share-desc",
-        &state.import_desc_input,
+        &modal.desc_input,
         i18n::profiles_description_placeholder(),
-        move |s: &mut S| &mut write(s).import_desc_input,
+        move |s: &mut S| write(s).import_modal_mut().map(|m| &mut m.desc_input),
     )
     .build(p, kit);
     col()
@@ -483,7 +482,6 @@ fn share_preview_panel<S: 'static>(
 }
 
 fn import_share_body<S: 'static>(
-    state: &ProfilesState,
     modal: &ImportModal,
     locked: bool,
     p: &Palette,
@@ -491,14 +489,18 @@ fn import_share_body<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let write = hooks.write;
-    let code_in = ui_kit::InputSpec::new(
+    let code_in = ui_kit::InputSpec::new_opt(
         "prof-import-share-code",
-        &state.import_share_code_input,
+        &modal.share_code_input,
         i18n::profiles_share_code_placeholder(),
-        move |s: &mut S| &mut write(s).import_share_code_input,
+        move |s: &mut S| write(s).import_modal_mut().map(|m| &mut m.share_code_input),
     )
     .clear_button(true)
-    .on_clear(move |s: &mut S, _| write(s).import_share_code_input.text.clear())
+    .on_clear(move |s: &mut S, _| {
+        if let Some(m) = write(s).import_modal_mut() {
+            m.share_code_input.text.clear();
+        }
+    })
     .on_submit(move |s: &mut S, _| fetch_share_code(s, hooks))
     .build(p, kit);
 
@@ -527,7 +529,7 @@ fn import_share_body<S: 'static>(
     );
 
     if let Some(prev) = &modal.share_preview {
-        body = body.child(share_preview_panel(state, prev, p, kit, write));
+        body = body.child(share_preview_panel(modal, prev, p, kit, write));
     }
 
     if let Some((done, total, current)) = &modal.progress {
@@ -543,7 +545,10 @@ fn import_share_body<S: 'static>(
     body
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "progress bar ratio only needs approximate f32 fraction"
+)]
 fn share_progress_frac(done: usize, total: usize) -> Option<f32> {
     (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0))
 }
@@ -645,13 +650,12 @@ fn import_detect_body<S: 'static>(
 }
 
 fn import_modal_view<S: 'static>(
-    state: &ProfilesState,
+    modal: &ImportModal,
     game_running: bool,
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
-) -> Option<El> {
-    let modal = state.import_modal.as_ref()?;
+) -> El {
     let write = hooks.write;
     let locked = modal.busy || game_running;
 
@@ -669,7 +673,7 @@ fn import_modal_view<S: 'static>(
         .fit()
         .on_pick(move |s: &mut S, i, _tx| {
             let mut scan = false;
-            if let Some(m) = write(s).import_modal.as_mut()
+            if let Some(m) = write(s).import_modal_mut()
                 && !m.busy
             {
                 m.tab = match i {
@@ -689,8 +693,8 @@ fn import_modal_view<S: 'static>(
         .build(kit);
 
     let body = match modal.tab {
-        ImportTab::Bundle => import_bundle_body(state, modal, locked, p, kit, hooks),
-        ImportTab::ShareCode => import_share_body(state, modal, locked, p, kit, hooks),
+        ImportTab::Bundle => import_bundle_body(modal, locked, p, kit, hooks),
+        ImportTab::ShareCode => import_share_body(modal, locked, p, kit, hooks),
         ImportTab::Detect => import_detect_body(modal, locked, p, kit, hooks),
     };
 
@@ -742,17 +746,17 @@ fn import_modal_view<S: 'static>(
     }
     card = card.child(ui_kit::modal_footer(footer_btns));
 
-    Some(ui_kit::modal_backdrop(
+    ui_kit::modal_backdrop(
         "profile-import-modal",
-        540.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
         Some(Box::new(move |s: &mut S| {
-            if !write(s).import_modal.as_ref().is_some_and(|m| m.busy) {
+            if !write(s).import_modal().is_some_and(|m| m.busy) {
                 write(s).close_modals();
             }
         })),
-    ))
+    )
 }
 
 fn share_excluded_box(excluded: &[String], p: &Palette, kit: &Kit) -> El {
@@ -818,7 +822,7 @@ fn share_checklist<S: 'static>(
                     false,
                     p,
                     move |s: &mut S| {
-                        if let Some(m) = write(s).share_modal.as_mut()
+                        if let Some(m) = write(s).share_modal_mut()
                             && !m.busy
                             && m.generated_code.is_none()
                         {
@@ -835,7 +839,7 @@ fn share_checklist<S: 'static>(
                         .truncate(),
                 )
                 .on_press(move |s: &mut S| {
-                    if let Some(m) = write(s).share_modal.as_mut()
+                    if let Some(m) = write(s).share_modal_mut()
                         && !m.busy
                         && m.generated_code.is_none()
                     {
@@ -963,7 +967,7 @@ fn share_modal_view<S: 'static>(
         Button::new(i18n::close_label())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| write(s).share_modal = None)
+            .on_press(move |s: &mut S| write(s).close_modal())
             .build(kit),
     ];
     if !modal.shareable_items.is_empty() && modal.generated_code.is_none() {
@@ -985,10 +989,10 @@ fn share_modal_view<S: 'static>(
 
     ui_kit::modal_backdrop(
         "profile-share-modal",
-        520.0,
+        ui_kit::DialogSize::Normal,
         p,
         card,
-        Some(Box::new(move |s: &mut S| write(s).share_modal = None)),
+        Some(Box::new(move |s: &mut S| write(s).close_modal())),
     )
 }
 
@@ -1001,17 +1005,10 @@ pub(crate) fn modal_view<S: 'static>(
     hooks: Hooks<S>,
 ) -> Option<El> {
     let locked = state.busy || game_running;
-    if let Some(ov) = edit_modal_view(state, locked, p, kit, hooks) {
-        return Some(ov);
+    match state.modal.as_deref()? {
+        ProfileModal::Edit(m) => Some(edit_modal_view(state, m, locked, p, kit, hooks)),
+        ProfileModal::Delete(m) => Some(delete_modal_view(m, locked, p, kit, hooks)),
+        ProfileModal::Import(m) => Some(import_modal_view(m, game_running, p, kit, hooks)),
+        ProfileModal::Share(m) => Some(share_modal_view(m, p, kit, hooks)),
     }
-    if let Some(m) = &state.delete_modal {
-        return Some(delete_modal_view(m, locked, p, kit, hooks));
-    }
-    if let Some(ov) = import_modal_view(state, game_running, p, kit, hooks) {
-        return Some(ov);
-    }
-    state
-        .share_modal
-        .as_ref()
-        .map(|m| share_modal_view(m, p, kit, hooks))
 }

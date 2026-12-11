@@ -389,3 +389,52 @@ pub(crate) static REORDER: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M5.25 3.25V12.75M2.75 5.75L5.25 3.25L7.75 5.75M10.75 12.75V3.25M8.25 10.25L10.75 12.75L13.25 10.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+
+/// Up-and-down chevron badge icon for Settings popup buttons.
+pub(crate) static UPDOWN: Icon = Icon {
+    name: "shiv-updown",
+    view: 20.0,
+    body: r#"<path d="m7 8 3-3 3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="m7 12 3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Appearance swatch/circle icon for Settings navigation.
+pub(crate) static APPEARANCE: Icon = Icon {
+    name: "shiv-settings-appearance",
+    view: 20.0,
+    body: r#"<circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 3.5A6.5 6.5 0 0 1 10 16.5Z" fill="currentColor"/>"#,
+};
+
+/// Window layout icon for Settings navigation.
+pub(crate) static LAYOUT_NAV: Icon = Icon {
+    name: "shiv-settings-layout",
+    view: 20.0,
+    body: r#"<rect x="3" y="4" width="14" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3 8h14" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 8v8" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
+};
+
+/// Sidebar layout glyph for segmented control.
+pub(crate) static SIDEBAR_LAYOUT: Icon = Icon {
+    name: "shiv-layout-sidebar",
+    view: 20.0,
+    body: r#"<rect x="3" y="4" width="14" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4v12" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
+};
+
+/// Top bar layout glyph for segmented control.
+pub(crate) static TOPBAR_LAYOUT: Icon = Icon {
+    name: "shiv-layout-topbar",
+    view: 20.0,
+    body: r#"<rect x="3" y="4" width="14" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3 8h14" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
+};
+
+/// Plug icon for Settings Integrations navigation.
+pub(crate) static PLUG: Icon = Icon {
+    name: "shiv-settings-integrations",
+    view: 20.0,
+    body: r#"<path d="M7.5 3.5V7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M12.5 3.5V7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M5.5 7h9v2.5a4.5 4.5 0 0 1-9 0Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 14v2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
+/// Download-to-line icon for Settings Updates navigation.
+pub(crate) static UPDATE_ARROW: Icon = Icon {
+    name: "shiv-settings-updates",
+    view: 20.0,
+    body: r#"<path d="M10 3.5V12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="m6.5 8.5 3.5 3.5 3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 15.5h11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
