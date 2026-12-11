@@ -127,6 +127,7 @@
   "settings.game.detected": "已检测到: {{path}}",
   "settings.game.not_found": "未自动检测到 Deadlock 安装目录。",
   "settings.game.override_placeholder": "自定义 Deadlock 目录路径（留空则自动检测）...",
+  "settings.game.override_hint": "指向 Deadlock 文件夹（例如 .../steamapps/common/Deadlock）。选择 game、citadel、addons 或 common 也会自动识别。",
   "settings.game.apply": "应用",
   "settings.game.reset": "自动检测",
   "settings.section.trackers": "Steam 资料与战绩追踪",

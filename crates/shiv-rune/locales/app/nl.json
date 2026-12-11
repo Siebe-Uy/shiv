@@ -127,6 +127,7 @@
   "settings.game.detected": "Gevonden: {{path}}",
   "settings.game.not_found": "Deadlock-installatie niet automatisch gevonden.",
   "settings.game.override_placeholder": "Aangepast Deadlock-pad (leeg = automatisch)...",
+  "settings.game.override_hint": "Verwijs naar je Deadlock-map (bijv. .../steamapps/common/Deadlock). Kiezen voor game, citadel, addons of common wordt automatisch herkend.",
   "settings.game.apply": "Toepassen",
   "settings.game.reset": "Auto-detectie",
   "settings.section.trackers": "STEAM-PROFIEL & TRACKERLINKS",

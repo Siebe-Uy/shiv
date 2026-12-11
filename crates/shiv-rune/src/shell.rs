@@ -652,7 +652,12 @@ fn sidebar(
         .h_full()
         .clip_rounded(0.0)
         .px(if collapsed { 10.0 } else { 14.0 })
-        .py(14.0)
+        .pt(if cfg!(target_os = "macos") {
+            36.0
+        } else {
+            14.0
+        })
+        .pb(14.0)
         .gap(12.0)
         .fill(p.sidebar)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
@@ -1063,7 +1068,12 @@ fn top_bar(
         .key("topbar")
         .w_full()
         .h(52.0)
-        .px(12.0)
+        .pl(if cfg!(target_os = "macos") {
+            80.0
+        } else {
+            12.0
+        })
+        .pr(12.0)
         .gap(10.0)
         .center_y()
         .fill(p.sidebar)

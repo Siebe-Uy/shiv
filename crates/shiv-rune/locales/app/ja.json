@@ -127,6 +127,7 @@
   "settings.game.detected": "検出パス: {{path}}",
   "settings.game.not_found": "Deadlock インストール先を自動検出できませんでした。",
   "settings.game.override_placeholder": "Deadlock フォルダを手動指定（空欄で自動検出）...",
+  "settings.game.override_hint": "Deadlock フォルダ（例: .../steamapps/common/Deadlock）を指定してください。game、citadel、addons、または common を選択しても自動検出されます。",
   "settings.game.apply": "適用",
   "settings.game.reset": "自動検出",
   "settings.section.trackers": "Steam プロフィールとトラッカー",

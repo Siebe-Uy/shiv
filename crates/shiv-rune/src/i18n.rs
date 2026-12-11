@@ -553,6 +553,10 @@ pub(crate) fn game_override_placeholder() -> &'static str {
     tr(k!("settings.game.override_placeholder"))
 }
 
+pub(crate) fn game_override_hint() -> &'static str {
+    tr(k!("settings.game.override_hint"))
+}
+
 pub(crate) fn game_apply() -> &'static str {
     tr(k!("settings.game.apply"))
 }
