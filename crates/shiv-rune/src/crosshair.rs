@@ -4,7 +4,8 @@ use std::sync::OnceLock;
 
 use rune::tok::{radius, type_};
 use rune::{
-    AppHandle, Color, Cursor, El, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, spacer, text,
+    AppHandle, Color, Cursor, Curve, El, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, spacer,
+    text,
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, ScrollBar, SegmentedControl, Slider, Switch,
@@ -84,6 +85,46 @@ impl CrosshairBackdrop {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CrosshairZoom {
+    X1,
+    #[default]
+    X2,
+    X4,
+    X6,
+}
+
+impl CrosshairZoom {
+    const ALL: [Self; 4] = [Self::X1, Self::X2, Self::X4, Self::X6];
+
+    const fn factor(self) -> f32 {
+        match self {
+            Self::X1 => 1.0,
+            Self::X2 => 2.0,
+            Self::X4 => 4.0,
+            Self::X6 => 6.0,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::X1 => "1\u{00d7}",
+            Self::X2 => "2\u{00d7}",
+            Self::X4 => "4\u{00d7}",
+            Self::X6 => "6\u{00d7}",
+        }
+    }
+
+    const fn factor_str(self) -> &'static str {
+        match self {
+            Self::X1 => "1",
+            Self::X2 => "2",
+            Self::X4 => "4",
+            Self::X6 => "6",
+        }
+    }
+}
+
 fn decode_backdrop_webp(bytes: &[u8]) -> Pixels {
     if let Ok(img) = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP) {
         let rgba = img.to_rgba8();
@@ -118,6 +159,7 @@ pub(crate) struct CrosshairState {
     pub(crate) dirty: bool,
     pub(crate) busy: bool,
     pub(crate) backdrop: CrosshairBackdrop,
+    pub(crate) zoom: CrosshairZoom,
     pub(crate) themed_warning: bool,
     pub(crate) hud_installed: bool,
     pub(crate) steam_account_label: Option<String>,
@@ -138,6 +180,7 @@ impl CrosshairState {
             dirty: false,
             busy: false,
             backdrop: CrosshairBackdrop::Street,
+            zoom: CrosshairZoom::default(),
             themed_warning: false,
             hud_installed: false,
             steam_account_label: None,
@@ -456,7 +499,6 @@ fn preview_column<S: 'static>(
     write: fn(&mut S) -> &mut CrosshairState,
 ) -> El {
     let preview_size = 340.0;
-    let zoom = (preview_size / 80.0_f32).floor().clamp(2.0, 8.0);
     let fg = Color {
         r: f32::from(state.config.color.r) / 255.0,
         g: f32::from(state.config.color.g) / 255.0,
@@ -464,8 +506,19 @@ fn preview_column<S: 'static>(
         a: 1.0,
     };
 
-    let reticle_box =
-        draw_reticle_preview(&state.config, preview_size, zoom, state.backdrop, fg, p);
+    let reticle_box = draw_reticle_preview(
+        &state.config,
+        preview_size,
+        state.zoom,
+        state.backdrop,
+        fg,
+        p,
+    );
+    let zoom_labels = CrosshairZoom::ALL.map(CrosshairZoom::label);
+    let zoom_idx = CrosshairZoom::ALL
+        .iter()
+        .position(|&z| z == state.zoom)
+        .unwrap_or(0);
     let backdrop_labels: Vec<&'static str> = CrosshairBackdrop::ALL
         .into_iter()
         .map(CrosshairBackdrop::label)
@@ -499,16 +552,34 @@ fn preview_column<S: 'static>(
                 )
                 .child(spacer())
                 .child(
-                    el().key("xh-backdrop-toggle").child(
-                        SegmentedControl::new(&backdrop_labels, Some(backdrop_idx))
-                            .fit()
-                            .on_pick(move |s: &mut S, i, _| {
-                                if let Some(&picked) = CrosshairBackdrop::ALL.get(i) {
-                                    write(s).backdrop = picked;
-                                }
-                            })
-                            .build(kit),
-                    ),
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .wrap()
+                        .child(
+                            el().key("xh-zoom-toggle").child(
+                                SegmentedControl::new(&zoom_labels, Some(zoom_idx))
+                                    .fit()
+                                    .on_pick(move |s: &mut S, i, _| {
+                                        if let Some(&picked) = CrosshairZoom::ALL.get(i) {
+                                            write(s).zoom = picked;
+                                        }
+                                    })
+                                    .build(kit),
+                            ),
+                        )
+                        .child(
+                            el().key("xh-backdrop-toggle").child(
+                                SegmentedControl::new(&backdrop_labels, Some(backdrop_idx))
+                                    .fit()
+                                    .on_pick(move |s: &mut S, i, _| {
+                                        if let Some(&picked) = CrosshairBackdrop::ALL.get(i) {
+                                            write(s).backdrop = picked;
+                                        }
+                                    })
+                                    .build(kit),
+                            ),
+                        ),
                 ),
         )
         .child(preview_commands_card(state, p, kit, write))
@@ -581,11 +652,12 @@ fn preview_commands_card<S: 'static>(
 fn draw_reticle_preview(
     cfg: &CrosshairConfig,
     box_h: f32,
-    zoom: f32,
+    zoom: CrosshairZoom,
     backdrop_kind: CrosshairBackdrop,
     fg: Color,
     p: &Palette,
 ) -> El {
+    let zoom_f = zoom.factor();
     let backdrop_fill = if backdrop_kind == CrosshairBackdrop::Light {
         Color {
             r: 0.86,
@@ -604,17 +676,20 @@ fn draw_reticle_preview(
     let mut inner = el().w_full().h_full().fill(backdrop_fill).center();
     if let Some(px) = backdrop_pixels(backdrop_kind) {
         inner = inner.child(
-            el().absolute(0.0, 0.0)
+            el().key("xh-backdrop-img")
+                .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
-                .pixels_fit(px, SurfaceFit::Fill),
+                .pixels_fit(px, SurfaceFit::Fill)
+                .scale(zoom_f)
+                .scale_motion(Curve::Instant),
         );
     }
 
     let pip_fg = fg.alpha(cfg.pip_opacity.clamp(0.0, 1.0));
-    let pip_w = (cfg.width * zoom).max(0.0);
-    let pip_h = (cfg.height * zoom).max(0.0);
-    let gap = cfg.gap_px() * zoom;
+    let pip_w = (cfg.width * zoom_f).max(0.0);
+    let pip_h = (cfg.height * zoom_f).max(0.0);
+    let gap = cfg.gap_px() * zoom_f;
 
     let stage_size = 320.0;
     let cx = stage_size * 0.5;
@@ -640,15 +715,15 @@ fn draw_reticle_preview(
         }
     }
 
-    let dot_size = (2.0 * zoom).max(2.0);
+    let dot_size = (2.0 * zoom_f).max(2.0);
     if cfg.dot_outline_opacity > 0.01 {
-        let out_size = dot_size + zoom * 1.5;
+        let out_size = dot_size + zoom_f * 1.5;
         reticle = reticle.child(
             el().absolute(cx - out_size * 0.5, cy - out_size * 0.5)
                 .size(out_size, out_size)
                 .radius(out_size * 0.5)
                 .border(
-                    (1.5 * (zoom / 3.0)).max(1.0),
+                    (1.5 * (zoom_f / 3.0)).max(1.0),
                     Color::BLACK.alpha(cfg.dot_outline_opacity.clamp(0.0, 1.0)),
                 ),
         );
@@ -670,7 +745,7 @@ fn draw_reticle_preview(
             .fill(p.sunken.alpha(0.78))
             .border(1.0, p.border)
             .child(
-                text(i18n::crosshair_zoom(&format!("{zoom:.0}")))
+                text(i18n::crosshair_zoom(zoom.factor_str()))
                     .font(MICRO_MONO)
                     .color(p.text_muted),
             ),
