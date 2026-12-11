@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+## [0.27.1](https://github.com/baxter-society/shiv/compare/v0.27.0...v0.27.1) - 2026-12-11
+
+### Fixes
+- *(ui)* set minimum window size and add icon-only/responsive topbar
+- *(ui)* polish sidebar width/height responsiveness and collapsed indicators
 ## [0.27.0](https://github.com/baxter-society/shiv/compare/v0.26.0...v0.27.0) - 2026-12-11
 
 ### Features
