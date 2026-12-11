@@ -5,6 +5,7 @@ use core::fmt::Display;
 use rune_i18n::{I18n, Key, LocaleInfo, PluralKey, system_languages};
 use shiv_api::SortKey;
 use shiv_core::activity::ActivityKind;
+use shiv_core::autoexec::PresetCategoryId;
 use shiv_core::health::FindingKind;
 use shiv_core::perf::Tier;
 use shiv_core::settings::NavLayout;
@@ -833,10 +834,6 @@ pub(crate) fn installed_title() -> &'static str {
 
 pub(crate) fn crosshair_title() -> &'static str {
     tr(k!("crosshair.title"))
-}
-
-pub(crate) fn performance_title() -> &'static str {
-    tr(k!("performance.title"))
 }
 
 pub(crate) fn activity_title() -> &'static str {
@@ -3762,28 +3759,12 @@ pub(crate) fn repair_conflicts_filter_diag(count: usize) -> String {
     fmt(k!("repair.conflicts.filter_diag"), &[("count", &count)])
 }
 
-pub(crate) fn repair_conflicts_vanilla_label() -> &'static str {
-    tr(k!("repair.conflicts.vanilla_label"))
-}
-
 pub(crate) fn repair_conflicts_pending_count(count: usize) -> String {
     I18N.plural_format(p_k!("repair.conflicts.pending_count"), count as u64, &[])
 }
 
-pub(crate) fn repair_conflicts_manage_order() -> &'static str {
-    tr(k!("repair.conflicts.manage_order"))
-}
-
 pub(crate) fn repair_conflicts_disable_shadowed(name: &str) -> String {
     fmt(k!("repair.conflicts.disable_shadowed"), &[("name", &name)])
-}
-
-pub(crate) fn repair_conflicts_empty_filtered() -> &'static str {
-    tr(k!("repair.conflicts.empty_filtered"))
-}
-
-pub(crate) fn repair_health_fix_all_btn() -> &'static str {
-    tr(k!("repair.health.fix_all_btn"))
 }
 
 pub(crate) fn repair_health_fixed_all_banner(count: usize) -> String {
@@ -3794,42 +3775,156 @@ pub(crate) fn repair_backup_show_files(count: usize) -> String {
     I18N.plural_format(p_k!("repair.backup.show_files"), count as u64, &[])
 }
 
-pub(crate) fn repair_backup_hide_files() -> &'static str {
-    tr(k!("repair.backup.hide_files"))
-}
-
-pub(crate) fn back_to_installed() -> &'static str {
-    tr(k!("detail.back_to_installed"))
-}
-
-pub(crate) fn detail_fps_avg() -> &'static str {
-    tr(k!("detail.fps_avg"))
-}
-
-pub(crate) fn detail_fps_low() -> &'static str {
-    tr(k!("detail.fps_low"))
-}
-
 pub(crate) fn complock_build_version(ver: &str) -> String {
     fmt(k!("complock.build_version"), &[("ver", &ver)])
-}
-
-pub(crate) fn complock_open_studio() -> &'static str {
-    tr(k!("complock.open_studio"))
 }
 
 pub(crate) fn profiles_gameinfo_badge(preset: &str) -> String {
     fmt(k!("profiles.gameinfo_badge"), &[("preset", &preset)])
 }
 
-pub(crate) fn profiles_gameinfo_custom() -> &'static str {
-    tr(k!("profiles.gameinfo_custom"))
+tr_fns! {
+    repair_conflicts_vanilla_label => "repair.conflicts.vanilla_label",
+    repair_conflicts_manage_order => "repair.conflicts.manage_order",
+    repair_conflicts_empty_filtered => "repair.conflicts.empty_filtered",
+    repair_health_fix_all_btn => "repair.health.fix_all_btn",
+    repair_backup_hide_files => "repair.backup.hide_files",
+    back_to_installed => "detail.back_to_installed",
+    detail_fps_avg => "detail.fps_avg",
+    detail_fps_low => "detail.fps_low",
+    complock_open_studio => "complock.open_studio",
+    profiles_gameinfo_custom => "profiles.gameinfo_custom",
+    profiles_gameinfo_differs => "profiles.gameinfo_differs",
+    launch_options => "launch.options",
+    config_subtitle => "config.subtitle",
+    config_tab_gameinfo => "config.tab.gameinfo",
+    config_tab_autoexec => "config.tab.autoexec",
+    config_tab_launch_options => "config.tab.launch_options",
+    config_tab_group => "config.tab.group",
+    config_refresh => "config.refresh",
+    autoexec_status_active => "autoexec.status.active",
+    autoexec_status_missing => "autoexec.status.missing",
+    autoexec_game_path_missing => "autoexec.status.game_path_missing",
+    autoexec_saved => "autoexec.status.saved",
+    autoexec_unsaved => "autoexec.status.unsaved",
+    autoexec_presets_title => "autoexec.presets.title",
+    autoexec_presets_subtitle => "autoexec.presets.subtitle",
+    autoexec_search_placeholder => "autoexec.presets.search_placeholder",
+    autoexec_no_results => "autoexec.presets.no_results",
+    autoexec_no_results_hint => "autoexec.presets.no_results_hint",
+    autoexec_clear => "autoexec.commands.clear",
+    autoexec_copy => "autoexec.commands.copy",
+    autoexec_copied => "autoexec.commands.copied",
+    autoexec_save => "autoexec.commands.save",
+    autoexec_add => "autoexec.commands.add",
+    autoexec_custom_placeholder => "autoexec.commands.custom_placeholder",
+    autoexec_empty_title => "autoexec.commands.empty_title",
+    autoexec_empty_desc => "autoexec.commands.empty_desc",
+    autoexec_manual_title => "autoexec.commands.manual_title",
+    autoexec_manual_desc => "autoexec.commands.manual_desc",
+    autoexec_clear_title => "autoexec.confirm.clear_title",
+    launch_options_title => "launch_options.title",
+    launch_options_subtitle => "launch_options.subtitle",
+    launch_options_placeholder => "launch_options.placeholder",
+    launch_options_add_exec => "launch_options.add_exec_autoexec",
+    launch_options_saved => "launch_options.saved",
+    launch_options_written => "launch_options.written_to_steam",
+    launch_options_steam_missing => "launch_options.steam_missing",
+    launch_options_in_steam => "launch_options.in_steam_now",
+    launch_options_empty_value => "launch_options.empty_value",
+    launch_options_in_sync => "launch_options.in_sync",
+    launch_options_will_overwrite => "launch_options.will_overwrite",
+    launch_options_write_now => "launch_options.write_now",
+    launch_options_writing => "launch_options.writing",
+    launch_options_steam_running => "launch_options.steam_running",
 }
 
-pub(crate) fn profiles_gameinfo_differs() -> &'static str {
-    tr(k!("profiles.gameinfo_differs"))
+pub(crate) fn autoexec_presets_count(shown: usize, total: usize) -> String {
+    fmt(
+        k!("autoexec.presets.count"),
+        &[("shown", &shown), ("total", &total)],
+    )
 }
 
-pub(crate) fn launch_options() -> &'static str {
-    tr(k!("launch.options"))
+pub(crate) fn autoexec_commands_title(count: usize) -> String {
+    fmt(k!("autoexec.commands.title"), &[("count", &count)])
+}
+
+pub(crate) fn autoexec_confirm_clear_body(count: usize) -> String {
+    fmt(k!("autoexec.confirm.clear_body"), &[("count", &count)])
+}
+
+pub(crate) fn autoexec_save_error(err: &str) -> String {
+    fmt(k!("autoexec.status.save_failed"), &[("err", &err)])
+}
+
+pub(crate) fn launch_options_account(id: u32) -> String {
+    fmt(k!("launch_options.account"), &[("id", &id)])
+}
+
+pub(crate) fn autoexec_category_name(cat: PresetCategoryId) -> &'static str {
+    match cat {
+        PresetCategoryId::Performance => tr(k!("autoexec.cat.performance")),
+        PresetCategoryId::Network => tr(k!("autoexec.cat.network")),
+        PresetCategoryId::Hud => tr(k!("autoexec.cat.hud")),
+        PresetCategoryId::Minimap => tr(k!("autoexec.cat.minimap")),
+        PresetCategoryId::Matchmaking => tr(k!("autoexec.cat.matchmaking")),
+        PresetCategoryId::Mouse => tr(k!("autoexec.cat.mouse")),
+    }
+}
+
+pub(crate) fn autoexec_preset_name(id: &str) -> &'static str {
+    match id {
+        "uncapFps" => tr(k!("autoexec.preset.uncapFps.name")),
+        "capFps144" => tr(k!("autoexec.preset.capFps144.name")),
+        "capFps240" => tr(k!("autoexec.preset.capFps240.name")),
+        "lowLatencyNvidia" => tr(k!("autoexec.preset.lowLatencyNvidia.name")),
+        "engineLowLatency" => tr(k!("autoexec.preset.engineLowLatency.name")),
+        "maxNetworkRate" => tr(k!("autoexec.preset.maxNetworkRate.name")),
+        "newHealthBars" => tr(k!("autoexec.preset.newHealthBars.name")),
+        "hideHud" => tr(k!("autoexec.preset.hideHud.name")),
+        "showHud" => tr(k!("autoexec.preset.showHud.name")),
+        "disablePostMatchSurvey" => tr(k!("autoexec.preset.disablePostMatchSurvey.name")),
+        "offscreenDamageIndicator" => tr(k!("autoexec.preset.offscreenDamageIndicator.name")),
+        "fasterMinimap" => tr(k!("autoexec.preset.fasterMinimap.name")),
+        "largerClickRadius" => tr(k!("autoexec.preset.largerClickRadius.name")),
+        "largerPlayerIcons" => tr(k!("autoexec.preset.largerPlayerIcons.name")),
+        "largerLocalPlayerIcon" => tr(k!("autoexec.preset.largerLocalPlayerIcon.name")),
+        "thickerZiplines" => tr(k!("autoexec.preset.thickerZiplines.name")),
+        "soloQueueOnly" => tr(k!("autoexec.preset.soloQueueOnly.name")),
+        "naRegion" => tr(k!("autoexec.preset.naRegion.name")),
+        "euRegion" => tr(k!("autoexec.preset.euRegion.name")),
+        "asiaRegion" => tr(k!("autoexec.preset.asiaRegion.name")),
+        "autoRegion" => tr(k!("autoexec.preset.autoRegion.name")),
+        "adsSensitivity" => tr(k!("autoexec.preset.adsSensitivity.name")),
+        _ => "",
+    }
+}
+
+pub(crate) fn autoexec_preset_desc(id: &str) -> &'static str {
+    match id {
+        "uncapFps" => tr(k!("autoexec.preset.uncapFps.desc")),
+        "capFps144" => tr(k!("autoexec.preset.capFps144.desc")),
+        "capFps240" => tr(k!("autoexec.preset.capFps240.desc")),
+        "lowLatencyNvidia" => tr(k!("autoexec.preset.lowLatencyNvidia.desc")),
+        "engineLowLatency" => tr(k!("autoexec.preset.engineLowLatency.desc")),
+        "maxNetworkRate" => tr(k!("autoexec.preset.maxNetworkRate.desc")),
+        "newHealthBars" => tr(k!("autoexec.preset.newHealthBars.desc")),
+        "hideHud" => tr(k!("autoexec.preset.hideHud.desc")),
+        "showHud" => tr(k!("autoexec.preset.showHud.desc")),
+        "disablePostMatchSurvey" => tr(k!("autoexec.preset.disablePostMatchSurvey.desc")),
+        "offscreenDamageIndicator" => tr(k!("autoexec.preset.offscreenDamageIndicator.desc")),
+        "fasterMinimap" => tr(k!("autoexec.preset.fasterMinimap.desc")),
+        "largerClickRadius" => tr(k!("autoexec.preset.largerClickRadius.desc")),
+        "largerPlayerIcons" => tr(k!("autoexec.preset.largerPlayerIcons.desc")),
+        "largerLocalPlayerIcon" => tr(k!("autoexec.preset.largerLocalPlayerIcon.desc")),
+        "thickerZiplines" => tr(k!("autoexec.preset.thickerZiplines.desc")),
+        "soloQueueOnly" => tr(k!("autoexec.preset.soloQueueOnly.desc")),
+        "naRegion" => tr(k!("autoexec.preset.naRegion.desc")),
+        "euRegion" => tr(k!("autoexec.preset.euRegion.desc")),
+        "asiaRegion" => tr(k!("autoexec.preset.asiaRegion.desc")),
+        "autoRegion" => tr(k!("autoexec.preset.autoRegion.desc")),
+        "adsSensitivity" => tr(k!("autoexec.preset.adsSensitivity.desc")),
+        _ => "",
+    }
 }

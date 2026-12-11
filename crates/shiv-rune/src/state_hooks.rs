@@ -10,8 +10,8 @@ use shiv_core::activity::ActivityKind;
 use crate::probe::ActiveProbe;
 use crate::settings::theme_picker::{NavDir as ThemeNavDir, ThemePickerEvent};
 use crate::{
-    Screen, State, activity, browse, clipboard, complock, conflict, crosshair, i18n, installed,
-    launch, performance, profiles, repair,
+    Screen, State, activity, browse, clipboard, complock, config, conflict, crosshair, i18n,
+    installed, launch, performance, profiles, repair,
 };
 
 pub(crate) fn browse_hooks() -> browse::Hooks<State> {
@@ -91,6 +91,18 @@ pub(crate) fn perf_hooks() -> performance::Hooks<State> {
     }
 }
 
+pub(crate) fn config_hooks() -> config::Hooks<State> {
+    config::Hooks {
+        write: |s| &mut s.config,
+        handle_of: |s| s.handle.clone(),
+        account_override: |s| {
+            let detected = s.settings_ui.steam_accounts.first().map(|a| a.account_id);
+            s.app_settings.resolved_account_id(detected)
+        },
+        save_launch_options: State::set_steam_launch_options,
+    }
+}
+
 pub(crate) fn crosshair_hooks() -> crosshair::Hooks<State> {
     crosshair::Hooks {
         write: |s| &mut s.crosshair,
@@ -164,6 +176,14 @@ pub(crate) fn launch_hooks() -> launch::Hooks<State> {
             launch::check_health(s, true, launch_hooks());
         },
         use_condebug: |s| s.app_settings.discord_rpc.enabled,
+        steam_launch_options: |s| {
+            let detected = s.settings_ui.steam_accounts.first().map(|a| a.account_id);
+            (
+                s.app_settings.steam_launch_options.clone(),
+                s.app_settings.steam_launch_options_managed,
+                s.app_settings.resolved_account_id(detected),
+            )
+        },
     }
 }
 
@@ -311,6 +331,10 @@ pub(crate) fn on_key_capture_event(st: &mut State, ev: &rune::KeyEvent, tx: &mut
         }
         if st.repair.confirm.is_some() {
             st.repair.confirm = None;
+            return true;
+        }
+        if st.config.has_modal() {
+            st.config.autoexec.clear_confirm_open = false;
             return true;
         }
         if st.installed.close_active_modal() {

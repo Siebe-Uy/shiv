@@ -401,6 +401,16 @@ impl State {
         }
     }
 
+    pub(crate) fn set_steam_launch_options(&mut self, options: String, managed: bool) {
+        if self.app_settings.steam_launch_options != options
+            || self.app_settings.steam_launch_options_managed != managed
+        {
+            self.app_settings.steam_launch_options = options;
+            self.app_settings.steam_launch_options_managed = managed;
+            self.save_app_settings();
+        }
+    }
+
     pub(crate) fn toggle_uri_handler(&mut self) {
         if self.boot.is_sample() || self.settings_ui.uri_busy {
             return;

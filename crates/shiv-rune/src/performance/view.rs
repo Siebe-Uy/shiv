@@ -382,17 +382,10 @@ pub(crate) fn pending_footer<S: 'static>(
     Some(box_el.child(pending_actions_row(state, game_running, p, kit, hooks)))
 }
 
-/// Renders the `Gameinfo.gi` (`Screen::Performance`) screen: tier presets, ranked `ConVar` search, and inspector editor.
-pub(crate) fn view<S: 'static>(
-    state: &PerfState,
-    game_running: bool,
-    p: &Palette,
-    kit: &Kit,
-    hooks: Hooks<S>,
-) -> El {
+/// Tier preset action buttons shown in the `Gameinfo.gi` header.
+pub(crate) fn presets_bar<S: 'static>(state: &PerfState, kit: &Kit, hooks: Hooks<S>) -> El {
     let write = hooks.write;
     let locked = state.presets_locked();
-
     let mut presets = row().gap(8.0).center_y();
     for tier in Tier::ALL {
         let mut btn = Button::new(i18n::perf_tier_label(tier))
@@ -407,7 +400,19 @@ pub(crate) fn view<S: 'static>(
                 .child(btn.build(kit)),
         );
     }
+    presets
+}
 
+/// Reusable `Gameinfo.gi` tab body: status banners, search, `ConVar` inspector, and pending footer.
+pub(crate) fn tab_content<S: 'static>(
+    state: &PerfState,
+    game_running: bool,
+    p: &Palette,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let locked = state.presets_locked();
     let search_bar = ui_kit::InputSpec::new(
         "perf-search",
         &state.search,
@@ -418,60 +423,54 @@ pub(crate) fn view<S: 'static>(
     .on_clear(move |s: &mut S, _| write(s).search.text.clear())
     .build(p, kit);
 
-    let mut page = col().key("gameinfo-root").w_full().h_full().child(
-        col()
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .min_h(0.0)
-            .padding(22.0)
-            .gap(14.0)
-            .child(ui_kit::page_header(
-                i18n::performance_title(),
-                Some(i18n::performance_subtitle()),
+    let body = col()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .px(22.0)
+        .pb(22.0)
+        .gap(14.0)
+        .child_if(locked, || {
+            ui_kit::banner::<S>(
+                "perf-presets-locked",
+                Tone::Info,
+                i18n::performance_complock_locked_title(),
+                Some(i18n::performance_complock_locked_body().into()),
+                None,
+                None,
                 p,
-                presets,
-            ))
-            .child_if(locked, || {
-                ui_kit::banner::<S>(
-                    "perf-presets-locked",
-                    Tone::Info,
-                    i18n::performance_complock_locked_title(),
-                    Some(i18n::performance_complock_locked_body().into()),
-                    None,
-                    None,
-                    p,
-                    kit,
-                )
-            })
-            .child_opt(state.catalog_phase.error().map(|err| {
-                ui_kit::banner(
-                    "perf-cat-err",
-                    Tone::Warn,
-                    i18n::performance_catalog_offline(),
-                    Some(err.to_owned()),
-                    Some((
-                        i18n::retry(),
-                        Box::new(move |s: &mut S| refresh_disk_state(s, true, hooks)),
-                    )),
-                    None,
-                    p,
-                    kit,
-                )
-            }))
-            .child(search_bar)
-            .child(
-                row()
-                    .w_full()
-                    .grow(1.0)
-                    .shrink()
-                    .min_h(0.0)
-                    .gap(16.0)
-                    .child(convar_list(state, p, kit, hooks))
-                    .child(editor_panel(state, p, kit, write)),
-            ),
-    );
+                kit,
+            )
+        })
+        .child_opt(state.catalog_phase.error().map(|err| {
+            ui_kit::banner(
+                "perf-cat-err",
+                Tone::Warn,
+                i18n::performance_catalog_offline(),
+                Some(err.to_owned()),
+                Some((
+                    i18n::retry(),
+                    Box::new(move |s: &mut S| refresh_disk_state(s, true, hooks)),
+                )),
+                None,
+                p,
+                kit,
+            )
+        }))
+        .child(search_bar)
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .gap(16.0)
+                .child(convar_list(state, p, kit, hooks))
+                .child(editor_panel(state, p, kit, write)),
+        );
 
+    let mut page = col().w_full().grow(1.0).shrink().min_h(0.0).child(body);
     if let Some(footer) = pending_footer(state, game_running, p, kit, hooks) {
         page = page.child(footer);
     }

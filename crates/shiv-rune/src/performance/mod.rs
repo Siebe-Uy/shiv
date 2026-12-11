@@ -539,7 +539,7 @@ impl<S: 'static> Clone for Hooks<S> {
 
 impl<S: 'static> Copy for Hooks<S> {}
 
-pub(crate) use view::{PackSource, pack_action_button, pending_footer, view};
+pub(crate) use view::{PackSource, pack_action_button, pending_footer, presets_bar, tab_content};
 pub(crate) use worker::{
     PackInstallRequest, install_pack, refresh_disk_state, remove_all_complock, restore_gameinfo,
 };

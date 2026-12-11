@@ -22,6 +22,8 @@ pub enum StartupScreen {
     Crosshair,
     Complock,
     Performance,
+    #[serde(alias = "config")]
+    // Note: keep wire name `performance` for `settings.json` compatibility.
     Repair,
     Profiles,
     Activity,
@@ -46,7 +48,7 @@ impl StartupScreen {
             Self::Installed => "Installed",
             Self::Crosshair => "Crosshair",
             Self::Complock => "CompLock",
-            Self::Performance => "Gameinfo.gi",
+            Self::Performance => "Config",
             Self::Repair => "Repair",
             Self::Profiles => "Profiles",
             Self::Activity => "Activity",
@@ -224,6 +226,8 @@ pub struct AppSettings {
     pub last_seen_version: Option<String>,
     pub favorite_mods: BTreeSet<String>,
     pub discord_rpc: DiscordRpcSettings,
+    pub steam_launch_options: String,
+    pub steam_launch_options_managed: bool,
 }
 
 impl Default for AppSettings {
@@ -243,6 +247,8 @@ impl Default for AppSettings {
             last_seen_version: None,
             favorite_mods: BTreeSet::new(),
             discord_rpc: DiscordRpcSettings::default(),
+            steam_launch_options: String::new(),
+            steam_launch_options_managed: false,
         }
     }
 }
@@ -412,6 +418,8 @@ mod tests {
                 hero_portrait_style: HeroPortraitStyle::Critical,
                 profile_button_site: Some(TrackerSite::Deadchaps),
             },
+            steam_launch_options: "-high -nojoy +exec autoexec".into(),
+            steam_launch_options_managed: true,
         };
         save_to(&path, &custom).unwrap();
         assert_eq!(load_from(&path), custom);
@@ -425,6 +433,8 @@ mod tests {
         assert!(!all_false.discord_rpc.enabled);
         assert!(all_false.discord_rpc.show_hero_image);
         assert_eq!(all_false.discord_rpc.profile_button_site, None);
+        assert_eq!(all_false.steam_launch_options, "");
+        assert!(!all_false.steam_launch_options_managed);
         save_to(&path, &all_false).unwrap();
         assert_eq!(load_from(&path), all_false);
 
@@ -437,6 +447,8 @@ mod tests {
         assert!(!legacy.close_on_launch);
         assert_eq!(legacy.dismissed_update_tag, None);
         assert_eq!(legacy.nav_layout, NavLayout::Sidebar);
+        assert_eq!(legacy.steam_launch_options, "");
+        assert!(!legacy.steam_launch_options_managed);
     }
 
     #[test]

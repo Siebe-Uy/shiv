@@ -236,8 +236,22 @@ fn run_launch(profile: Option<&str>, vanilla: bool, no_fix: bool) -> Result<(), 
             println!("Switched profile to {target_id}");
         }
     }
+    let sync_opts = || {
+        let detected = shiv_core::steam_user::discover_accounts()
+            .first()
+            .map(|a| a.account_id);
+        let preferred_account = app_settings.resolved_account_id(detected);
+        if let Err(err) = shiv_core::launch_options::sync_before_launch(
+            &app_settings.steam_launch_options,
+            app_settings.steam_launch_options_managed,
+            preferred_account,
+        ) {
+            eprintln!("warning: could not sync Steam LaunchOptions: {err}");
+        }
+    };
     if vanilla {
         vanilla::enable(&paths).map_err(|e| e.to_string())?;
+        sync_opts();
         if let Err(err) = launch_game(&paths) {
             let _ = vanilla::restore(&paths);
             return Err(err.to_string());
@@ -272,6 +286,7 @@ fn run_launch(profile: Option<&str>, vanilla: bool, no_fix: bool) -> Result<(), 
             println!("Auto-repaired {} mod(s).", fixed.fixed.len());
         }
     }
+    sync_opts();
     launch_game(&paths).map_err(|e| e.to_string())?;
     println!("Launched Deadlock.");
     Ok(())
