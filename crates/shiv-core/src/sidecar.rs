@@ -120,6 +120,9 @@ pub struct Sidecar {
     pub position_locked: Option<bool>,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Sidecar>() <= 352);
+
 /// One installed VPK as it lay on disk: the bytes of the dir VPK and its
 /// chunks together, and the latest modification time among them, in
 /// nanoseconds since the Unix epoch. Renames (enable, disable, load order)
@@ -325,8 +328,10 @@ fn path_for(addons: &Path, mod_id: &str) -> PathBuf {
     addons.join(DIR).join(format!("{mod_id}.json"))
 }
 
+const MAX_SIDECAR_BYTES: usize = 512 * 1024;
+
 fn read_file(path: &Path) -> Result<Option<Sidecar>, SidecarError> {
-    let bytes = match fs::read(path) {
+    let bytes = match crate::fs_util::read_regular_bytes_limited(path, MAX_SIDECAR_BYTES) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {

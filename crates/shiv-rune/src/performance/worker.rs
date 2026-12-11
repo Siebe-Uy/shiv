@@ -223,8 +223,8 @@ pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hook
     };
     let pack = (hooks.pack_store)(s).current();
     let st = write(s);
-    if load_catalog && !st.loading_catalog && st.catalog.is_none() {
-        st.loading_catalog = true;
+    if load_catalog && !st.catalog_phase.is_loading() && st.catalog_phase.catalog().is_none() {
+        st.catalog_phase = super::CatalogPhase::Loading;
     }
 
     let net_handle = handle.clone();
@@ -260,21 +260,28 @@ pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hook
                     };
                     net_handle.update(move |app, _| {
                         let p = write(app);
-                        p.loading_catalog = false;
                         match parsed {
                             Ok(cat) => apply_catalog_to_state(p, cat),
-                            Err(err) if !has_cached => p.catalog_error = Some(err),
-                            Err(_) => {}
+                            Err(err) if !has_cached => {
+                                p.catalog_phase = super::CatalogPhase::Error(err);
+                            }
+                            Err(_) => {
+                                if p.catalog_phase.is_loading() {
+                                    p.catalog_phase = super::CatalogPhase::Unloaded;
+                                }
+                            }
                         }
                     });
                 }
                 Ok(None) => {
                     net_handle.update(move |app, _| {
                         let p = write(app);
-                        p.loading_catalog = false;
                         if !has_cached {
-                            p.catalog_error =
-                                Some(i18n::performance_catalog_not_cached().to_owned());
+                            p.catalog_phase = super::CatalogPhase::Error(
+                                i18n::performance_catalog_not_cached().to_owned(),
+                            );
+                        } else if p.catalog_phase.is_loading() {
+                            p.catalog_phase = super::CatalogPhase::Unloaded;
                         }
                     });
                 }
@@ -282,9 +289,10 @@ pub(crate) fn refresh_disk_state<S: 'static>(s: &mut S, load_catalog: bool, hook
                     let msg = err.to_string();
                     net_handle.update(move |app, _| {
                         let p = write(app);
-                        p.loading_catalog = false;
                         if !has_cached {
-                            p.catalog_error = Some(msg);
+                            p.catalog_phase = super::CatalogPhase::Error(msg);
+                        } else if p.catalog_phase.is_loading() {
+                            p.catalog_phase = super::CatalogPhase::Unloaded;
                         }
                     });
                 }
@@ -300,18 +308,21 @@ fn apply_disk_payload(p: &mut super::PerfState, payload: DiskScan) {
     p.builder_hpbars_restore_id = payload.addons.hp_restore_id;
     p.builder_hitsound = payload.addons.hitsound_on;
     p.builder_hitsound_restore_id = payload.addons.hitsound_restore_id;
-    p.complock_active_on_disk = payload.complock_disk;
-    p.complock_gameinfo_outdated = payload.complock_gameinfo_outdated;
+    p.complock_disk = if payload.complock_disk {
+        super::ComplockDiskState::Active {
+            outdated: payload.complock_gameinfo_outdated,
+        }
+    } else {
+        super::ComplockDiskState::Inactive
+    };
     p.has_gameinfo_backup = payload.has_backup;
     p.set_current_entries(payload.current);
 }
 
 fn apply_catalog_to_state(p: &mut super::PerfState, cat: Catalog) {
-    p.loading_catalog = false;
     p.set_catalog(Some(cat));
-    p.catalog_error = None;
     if p.selected_convar.is_none()
-        && let Some(first) = p.catalog.as_ref().and_then(|c| c.convars().first())
+        && let Some(first) = p.catalog_phase.catalog().and_then(|c| c.convars().first())
     {
         let name = first.name.clone();
         p.select_convar(name);
@@ -637,7 +648,8 @@ fn apply_pack_install_result<S: 'static>(
                     enabled: true,
                 },
             );
-            if p.pending.is_empty() && (!p.complock_active_on_disk || p.complock_gameinfo_outdated)
+            if p.pending.is_empty()
+                && (!p.complock_disk.is_active() || p.complock_disk.is_outdated())
             {
                 p.stage_complock_profile(pack_done, &req_done.auto_stage_fov);
                 if !p.pending.is_empty() {
@@ -738,15 +750,14 @@ pub(crate) fn install_pack<S: 'static>(
 pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let write_act = hooks.write_activity;
-    if write(s).applying || write(s).pending.is_empty() {
+    if write(s).apply_phase.is_applying() || write(s).pending.is_empty() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
     let st = write(s);
-    st.applying = true;
-    st.apply_banner = None;
+    st.apply_phase = super::ApplyPhase::Applying;
     let entries = st.pending.clone();
     let preset_hint = st.staged_preset;
     let count = entries.len();
@@ -766,17 +777,16 @@ pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.applying = false;
                 match res {
                     Ok(Ok(())) => {
                         p.clear_pending();
                         p.review_open = false;
                         p.switch_notice = None;
-                        p.apply_banner = Some((
-                            Tone::Ok,
-                            i18n::performance_applied_gameinfo(count),
-                            Some(i18n::performance_backup_saved().into()),
-                        ));
+                        p.apply_phase = super::ApplyPhase::Banner {
+                            tone: Tone::Ok,
+                            title: i18n::performance_applied_gameinfo(count),
+                            sub: Some(i18n::performance_backup_saved().into()),
+                        };
                         write_act(app).record_entry(
                             shiv_core::activity::ActivityKind::SettingsApplied,
                             "gameinfo.gi",
@@ -791,11 +801,11 @@ pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         refresh_disk_state(app, false, hooks);
                     }
                     Ok(Err(err)) | Err(err) => {
-                        p.apply_banner = Some((
-                            Tone::Danger,
-                            i18n::performance_err_apply_gameinfo().into(),
-                            Some(err),
-                        ));
+                        p.apply_phase = super::ApplyPhase::Banner {
+                            tone: Tone::Danger,
+                            title: i18n::performance_err_apply_gameinfo().into(),
+                            sub: Some(err),
+                        };
                     }
                 }
             });
@@ -807,15 +817,14 @@ pub(crate) fn apply_pending<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let write_act = hooks.write_activity;
-    if write(s).applying {
+    if write(s).apply_phase.is_applying() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
     let st = write(s);
-    st.applying = true;
-    st.apply_banner = None;
+    st.apply_phase = super::ApplyPhase::Applying;
     let on_changed = hooks.on_installed_changed;
 
     spawn_worker(
@@ -837,17 +846,16 @@ pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.applying = false;
                 match res {
                     Ok(Ok(true)) => {
                         p.clear_pending();
                         p.review_open = false;
                         p.switch_notice = None;
-                        p.apply_banner = Some((
-                            Tone::Ok,
-                            i18n::performance_restored_gameinfo().into(),
-                            Some(i18n::performance_restored_gameinfo_body().into()),
-                        ));
+                        p.apply_phase = super::ApplyPhase::Banner {
+                            tone: Tone::Ok,
+                            title: i18n::performance_restored_gameinfo().into(),
+                            sub: Some(i18n::performance_restored_gameinfo_body().into()),
+                        };
                         write_act(app).record_entry(
                             shiv_core::activity::ActivityKind::Restored,
                             "gameinfo.gi",
@@ -862,18 +870,18 @@ pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         refresh_disk_state(app, false, hooks);
                     }
                     Ok(Ok(false)) => {
-                        p.apply_banner = Some((
-                            Tone::Warn,
-                            i18n::performance_err_no_gameinfo_backup().into(),
-                            Some(i18n::performance_err_no_gameinfo_backup_hint().into()),
-                        ));
+                        p.apply_phase = super::ApplyPhase::Banner {
+                            tone: Tone::Warn,
+                            title: i18n::performance_err_no_gameinfo_backup().into(),
+                            sub: Some(i18n::performance_err_no_gameinfo_backup_hint().into()),
+                        };
                     }
                     Ok(Err(err)) | Err(err) => {
-                        p.apply_banner = Some((
-                            Tone::Danger,
-                            i18n::performance_err_restore_gameinfo().into(),
-                            Some(err),
-                        ));
+                        p.apply_phase = super::ApplyPhase::Banner {
+                            tone: Tone::Danger,
+                            title: i18n::performance_err_restore_gameinfo().into(),
+                            sub: Some(err),
+                        };
                     }
                 }
             });
@@ -885,16 +893,15 @@ pub(crate) fn restore_gameinfo<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let write_act = hooks.write_activity;
-    if write(s).applying {
+    if write(s).apply_phase.is_applying() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
     let st = write(s);
-    st.applying = true;
+    st.apply_phase = super::ApplyPhase::Applying;
     st.remove_complock_confirm = false;
-    st.apply_banner = None;
     let on_changed = hooks.on_installed_changed;
 
     spawn_worker(
@@ -926,7 +933,6 @@ pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.applying = false;
                 match res {
                     Ok(Ok((removed, restored))) => {
                         p.clear_pending();
@@ -937,11 +943,11 @@ pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                             (n, true) => i18n::performance_removed_packs_and_gameinfo(n),
                             (n, false) => i18n::performance_removed_packs(n),
                         };
-                        p.apply_banner = Some((
-                            Tone::Ok,
-                            i18n::performance_complock_removed().into(),
-                            Some(detail.clone()),
-                        ));
+                        p.apply_phase = super::ApplyPhase::Banner {
+                            tone: Tone::Ok,
+                            title: i18n::performance_complock_removed().into(),
+                            sub: Some(detail.clone()),
+                        };
                         write_act(app).record_entry(
                             shiv_core::activity::ActivityKind::Removed,
                             "CompLock",
@@ -956,11 +962,11 @@ pub(crate) fn remove_all_complock<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                         refresh_disk_state(app, false, hooks);
                     }
                     Ok(Err(err)) | Err(err) => {
-                        p.apply_banner = Some((
-                            Tone::Danger,
-                            i18n::performance_err_remove_complock().into(),
-                            Some(err),
-                        ));
+                        p.apply_phase = super::ApplyPhase::Banner {
+                            tone: Tone::Danger,
+                            title: i18n::performance_err_remove_complock().into(),
+                            sub: Some(err),
+                        };
                     }
                 }
             });

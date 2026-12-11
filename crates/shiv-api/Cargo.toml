@@ -30,3 +30,6 @@ criterion = { version = "0.8", default-features = false, features = [
 [[bench]]
 name = "catalog"
 harness = false
+
+[lints]
+workspace = true

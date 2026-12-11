@@ -51,7 +51,7 @@ fn active_screen_content(
     match s.screen {
         Screen::Browse => browse::view(
             &s.browse,
-            s.launch.running,
+            s.launch.is_running(),
             stage_width,
             window_size,
             p,
@@ -62,35 +62,43 @@ fn active_screen_content(
         Screen::Installed => installed::view(
             &s.installed,
             s.browse.view_mode,
-            s.launch.running,
+            s.launch.is_running(),
             stage_width,
             p,
             kit,
             installed_hooks(),
         ),
-        Screen::Crosshair => {
-            crosshair::view(&s.crosshair, s.launch.running, p, kit, crosshair_hooks())
-        }
+        Screen::Crosshair => crosshair::view(
+            &s.crosshair,
+            s.launch.is_running(),
+            p,
+            kit,
+            crosshair_hooks(),
+        ),
         Screen::CompLock => complock::view(
             &s.complock,
             &s.perf,
-            s.launch.running,
+            s.launch.is_running(),
             stage_width,
             p,
             kit,
             complock_hooks(),
             perf_hooks(),
         ),
-        Screen::Performance => performance::view(&s.perf, s.launch.running, p, kit, perf_hooks()),
+        Screen::Performance => {
+            performance::view(&s.perf, s.launch.is_running(), p, kit, perf_hooks())
+        }
         Screen::Repair => repair::view(
             &s.repair,
             s.app_settings.auto_fix_mods,
-            s.launch.running,
+            s.launch.is_running(),
             p,
             kit,
             repair_hooks(),
         ),
-        Screen::Profiles => profiles::view(&s.profiles, s.launch.running, p, kit, profiles_hooks()),
+        Screen::Profiles => {
+            profiles::view(&s.profiles, s.launch.is_running(), p, kit, profiles_hooks())
+        }
         Screen::Activity => activity::view(&s.activity, p, kit, activity_hooks()),
         Screen::Settings => settings::view(
             &settings::ViewCtx {
@@ -193,7 +201,7 @@ fn active_overlay(
     if let Some(modal) = &s.pending_builder_upload {
         return Some(complock::builder_confirm_dialog(
             modal,
-            s.launch.running,
+            s.launch.is_running(),
             p,
             kit,
             State::confirm_builder_upload,
@@ -203,13 +211,17 @@ fn active_overlay(
     if let Some(dlg) = settings::source_update_modal(&s.settings_ui, p, kit, sources_hooks()) {
         return Some(dlg);
     }
-    if let Some(ov) =
-        installed::overlay_view(&s.installed, s.launch.running, p, kit, installed_hooks())
-    {
+    if let Some(ov) = installed::overlay_view(
+        &s.installed,
+        s.launch.is_running(),
+        p,
+        kit,
+        installed_hooks(),
+    ) {
         return Some(ov);
     }
     if let Some(modal) =
-        profiles::modal_view(&s.profiles, s.launch.running, p, kit, profiles_hooks())
+        profiles::modal_view(&s.profiles, s.launch.is_running(), p, kit, profiles_hooks())
     {
         return Some(modal);
     }
@@ -223,7 +235,7 @@ fn active_overlay(
         };
         if let Some(picker) = profiles::picker_overlay(
             &s.profiles,
-            s.launch.running,
+            s.launch.is_running(),
             anchor_key,
             win_size,
             p,
@@ -283,7 +295,7 @@ fn nav_presentation(
                 show_profile_switcher.then(|| s.profiles.active_name().unwrap_or("-")),
                 trackers_len,
                 s.launch.problem_count() > 0,
-                s.launch.waiting,
+                s.launch.is_waiting(),
             );
             !s.prefs.sidebar_collapsed && win_w < needed
         }
@@ -676,7 +688,7 @@ fn sidebar(
         } else {
             bar = bar.child(profiles::quick_switcher(
                 &s.profiles,
-                s.launch.running,
+                s.launch.is_running(),
                 p,
                 profiles_hooks(),
             ));

@@ -1,12 +1,13 @@
 //! Background thumbnail/preview fetch pool and bounded Rune atlas LRU cache.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use rune::{Pixels, Waker};
+use rustc_hash::{FxHashMap, FxHashSet};
 use shiv_app::runtime::{release_freed_memory, spawn_worker};
 use shiv_app::thumbs::{Cache, PixelBuffer, RgbaImage, Shape, obscured_rgba_any};
 
@@ -25,7 +26,7 @@ pub(crate) const PIXEL_CACHE_CAP: usize = 128;
 #[derive(Default)]
 struct ThumbQueue {
     pending: VecDeque<String>,
-    need_blur: HashSet<String>,
+    need_blur: FxHashSet<String>,
     in_flight: Vec<String>,
     completed: VecDeque<(String, RgbaImage, Option<RgbaImage>)>,
     closed: bool,
@@ -243,7 +244,7 @@ fn thumb_worker(cache: &Cache<RgbaImage>, shared: &(Mutex<ThumbQueue>, Condvar))
 
 /// UI-thread true-LRU of `rune::Pixels` handles so Rune's `ImageAtlas` reuses slots
 /// across frames without re-uploading unchanged thumbnails.
-static THUMB_PIXELS_GAUGE: procwatch::Gauge = procwatch::Gauge::new("shiv.thumb_pixels");
+static THUMB_PIXELS_GAUGE: procwatch::Gauge = procwatch::Gauge::heap("shiv.thumb_pixels");
 
 fn rgba_byte_len(width: u32, height: u32) -> usize {
     (width as usize)
@@ -256,7 +257,7 @@ type ThumbPixelEntry = (Cell<u64>, Pixels, Option<Pixels>, usize, usize);
 pub(crate) struct ThumbPixels {
     cap: usize,
     clock: Cell<u64>,
-    entries: HashMap<String, ThumbPixelEntry>,
+    entries: FxHashMap<String, ThumbPixelEntry>,
     tracked_bytes: usize,
 }
 
@@ -265,7 +266,7 @@ impl ThumbPixels {
         Self {
             cap: cap.max(1),
             clock: Cell::new(0),
-            entries: HashMap::new(),
+            entries: FxHashMap::default(),
             tracked_bytes: 0,
         }
     }
@@ -319,7 +320,7 @@ impl ThumbPixels {
             };
             let (bw, bh) = (img.width(), img.height());
             let bytes = rgba_byte_len(bw, bh);
-            *blurred = Some(Pixels::from_rgba(bw, bh, img.into_rgba()));
+            *blurred = Some(Pixels::from_shared(bw, bh, img.into_shared()));
             *blur_bytes = bytes;
             bytes
         };
@@ -345,15 +346,25 @@ impl ThumbPixels {
     }
 
     pub(crate) fn insert_rgba(&mut self, url: String, width: u32, height: u32, rgba: Vec<u8>) {
-        self.insert_with_blur(url, width, height, rgba, None);
+        self.insert_shared_with_blur(url, width, height, Arc::from(rgba.into_boxed_slice()), None);
     }
 
-    pub(crate) fn insert_with_blur(
+    pub(crate) fn insert_shared_rgba(
         &mut self,
         url: String,
         width: u32,
         height: u32,
-        rgba: Vec<u8>,
+        rgba: Arc<[u8]>,
+    ) {
+        self.insert_shared_with_blur(url, width, height, rgba, None);
+    }
+
+    pub(crate) fn insert_shared_with_blur(
+        &mut self,
+        url: String,
+        width: u32,
+        height: u32,
+        rgba: Arc<[u8]>,
         blurred_img: Option<RgbaImage>,
     ) {
         let stamp = self.tick_clock();
@@ -362,7 +373,7 @@ impl ThumbPixels {
         let bpx = blurred_img.map(|img| {
             let (bw, bh) = (img.width(), img.height());
             blur_bytes = rgba_byte_len(bw, bh);
-            Pixels::from_rgba(bw, bh, img.into_rgba())
+            Pixels::from_shared(bw, bh, img.into_shared())
         });
         if let Some((used_at, existing, existing_blur, old_px, old_blur)) =
             self.entries.get_mut(&url)
@@ -370,7 +381,7 @@ impl ThumbPixels {
             let mut old_total = *old_px;
             let mut new_total = px_bytes;
             used_at.set(stamp);
-            existing.set(width, height, rgba);
+            existing.set_shared(width, height, rgba);
             *old_px = px_bytes;
             if bpx.is_some() {
                 old_total += *old_blur;
@@ -381,7 +392,7 @@ impl ThumbPixels {
             self.adjust_tracked(old_total, new_total);
             return;
         }
-        let px = Pixels::from_rgba(width, height, rgba);
+        let px = Pixels::from_shared(width, height, rgba);
         self.entries
             .insert(url, (Cell::new(stamp), px, bpx, px_bytes, blur_bytes));
         self.adjust_tracked(0, px_bytes + blur_bytes);

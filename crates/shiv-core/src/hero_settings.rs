@@ -256,7 +256,7 @@ impl<'a> HeroSettings<'a> {
                 }
                 Some(_) => return Err(Invalid),
                 None => {
-                    let _ = write!(additions, "{newline}\t\t{key} = {value}");
+                    write!(additions, "{newline}\t\t{key} = {value}").ok();
                 }
             }
         }

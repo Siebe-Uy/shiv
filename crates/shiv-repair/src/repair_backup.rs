@@ -372,12 +372,16 @@ pub fn latest_backup_set(directory: &Path) -> Result<Option<PathBuf>, Error> {
     };
     let mut candidates = Vec::new();
     for entry in entries {
-        let path = entry?.path();
-        let is_backup = path
+        let entry = entry?;
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let is_backup = entry
             .file_name()
-            .and_then(|name| name.to_str())
+            .to_str()
             .is_some_and(|name| name.starts_with(REPAIR_BACKUP_PREFIX));
-        if is_backup && path.is_dir() {
+        if is_backup {
             candidates.push(path);
         }
     }
@@ -451,19 +455,17 @@ pub fn list_backup_sets(directory: &Path) -> Result<Vec<BackupSummary>, Error> {
     };
     let mut items = Vec::new();
     for entry in entries {
-        let path = entry?.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
         if !name.starts_with(REPAIR_BACKUP_PREFIX) {
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
+        let path = entry.path();
         let Ok(index) = read_index(&path) else {
             continue;
         };
@@ -520,11 +522,12 @@ pub fn prune_backups(directory: &Path, keep: usize) -> Result<(), Error> {
     };
     let mut active = Vec::new();
     for entry in entries {
-        let path = entry?.path();
-        if !path.is_dir() {
+        let entry = entry?;
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        let path = entry.path();
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
         if name.starts_with("restored-") {
@@ -772,5 +775,35 @@ mod tests {
 
         delete_backup_set(&backups, &b1_name).unwrap();
         assert!(list_backup_sets(&backups).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_backup_dirs_are_ignored_by_list_latest_and_prune() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("pak01_dir.vpk"), b"12345").unwrap();
+
+        let outside = root.path().join("outside");
+        let b_out = create_backup_set(&outside, &[(&a, "pak01_dir.vpk")], &[]).unwrap();
+
+        let backups = root.path().join("backups");
+        fs::create_dir_all(&backups).unwrap();
+        std::os::unix::fs::symlink(
+            &b_out,
+            backups.join("addons-backup-repair-20260101T000001Z"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&b_out, backups.join("restored-20260101T000001Z")).unwrap();
+
+        assert!(list_backup_sets(&backups).unwrap().is_empty());
+        assert!(latest_backup_set(&backups).unwrap().is_none());
+
+        prune_backups(&backups, 0).unwrap();
+        assert!(
+            b_out.exists(),
+            "target of symlinked backup must not be pruned"
+        );
     }
 }

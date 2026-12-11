@@ -259,7 +259,8 @@ fn pending_actions_row<S: 'static>(
 ) -> El {
     let write = hooks.write;
     let count = state.pending.len();
-    let mut apply_btn = Button::new(if state.applying {
+    let applying = state.apply_phase.is_applying();
+    let mut apply_btn = Button::new(if applying {
         i18n::performance_applying().to_owned()
     } else {
         i18n::performance_apply_changes(count)
@@ -267,7 +268,7 @@ fn pending_actions_row<S: 'static>(
     .variant(ButtonVariant::Submit)
     .control_size(ControlSize::Regular)
     .on_press(move |s: &mut S| apply_pending(s, hooks));
-    if game_running || state.applying {
+    if game_running || applying {
         apply_btn = apply_btn.state(rune_kit::State::Disabled);
     }
 
@@ -327,7 +328,10 @@ pub(crate) fn pending_footer<S: 'static>(
     kit: &Kit,
     hooks: Hooks<S>,
 ) -> Option<El> {
-    if state.pending.is_empty() && state.apply_banner.is_none() && state.switch_notice.is_none() {
+    if state.pending.is_empty()
+        && state.apply_phase.banner().is_none()
+        && state.switch_notice.is_none()
+    {
         return None;
     }
     let write = hooks.write;
@@ -352,14 +356,16 @@ pub(crate) fn pending_footer<S: 'static>(
             kit,
         ));
     }
-    if let Some((tone, title, sub)) = &state.apply_banner {
+    if let Some((tone, title, sub)) = state.apply_phase.banner() {
         box_el = box_el.child(ui_kit::banner(
             "perf-apply-banner",
-            *tone,
-            title.clone(),
-            sub.clone(),
+            tone,
+            title.to_owned(),
+            sub.map(ToOwned::to_owned),
             None,
-            Some(Box::new(move |s: &mut S| write(s).apply_banner = None)),
+            Some(Box::new(move |s: &mut S| {
+                write(s).apply_phase.clear_banner();
+            })),
             p,
             kit,
         ));
@@ -393,7 +399,7 @@ pub(crate) fn view<S: 'static>(
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| write(s).apply_tier_preset(tier));
-        if locked || state.catalog.is_none() {
+        if locked || state.catalog_phase.catalog().is_none() {
             btn = btn.state(rune_kit::State::Disabled);
         }
         presets = presets.child(
@@ -438,7 +444,7 @@ pub(crate) fn view<S: 'static>(
                     kit,
                 )
             })
-            .child_opt(state.catalog_error.as_deref().map(|err| {
+            .child_opt(state.catalog_phase.error().map(|err| {
                 ui_kit::banner(
                     "perf-cat-err",
                     Tone::Warn,
@@ -657,8 +663,9 @@ fn editor_panel<S: 'static>(
     };
 
     let path = vec!["ConVars".to_owned(), name.to_owned()];
-    let meta = state.catalog.as_ref().and_then(|c| c.convar(name));
-    let denied = state.catalog.as_ref().and_then(|c| c.denied_reason(&path));
+    let cat = state.catalog_phase.catalog();
+    let meta = cat.and_then(|c| c.convar(name));
+    let denied = cat.and_then(|c| c.denied_reason(&path));
     let (current, pending) = state.convar_state(name);
     let eff = pending.flatten().or(current);
 

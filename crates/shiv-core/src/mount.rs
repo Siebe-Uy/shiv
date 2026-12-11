@@ -110,7 +110,7 @@ pub fn with_shard_mounts(text: &str, shards: &[u32]) -> io::Result<Option<String
         out.push_str(&text[..start]);
         for (key, path) in &entries {
             out.push_str(indent);
-            let _ = write!(out, "{key:<20}{path}");
+            write!(out, "{key:<20}{path}").ok();
             out.push_str(newline);
         }
         out.push_str(&text[start..]);

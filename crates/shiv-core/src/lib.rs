@@ -12,7 +12,7 @@ pub mod alloc_count;
 pub mod complock;
 pub mod crosshair;
 pub mod drift;
-mod fs_util;
+pub mod fs_util;
 pub mod game;
 pub mod health;
 mod hero_settings;

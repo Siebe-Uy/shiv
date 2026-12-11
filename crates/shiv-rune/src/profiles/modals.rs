@@ -1004,7 +1004,7 @@ pub(crate) fn modal_view<S: 'static>(
     kit: &Kit,
     hooks: Hooks<S>,
 ) -> Option<El> {
-    let locked = state.busy || game_running;
+    let locked = state.availability.is_busy() || game_running;
     match state.modal.as_deref()? {
         ProfileModal::Edit(m) => Some(edit_modal_view(state, m, locked, p, kit, hooks)),
         ProfileModal::Delete(m) => Some(delete_modal_view(m, locked, p, kit, hooks)),

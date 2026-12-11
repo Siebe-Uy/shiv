@@ -44,7 +44,7 @@ fn load_rows_blocking(paths: &GamePaths) -> Result<(String, Vec<ProfileRow>), St
 
 pub(crate) fn refresh<S: 'static>(s: &mut S, auto_load_if_setup: bool, hooks: Hooks<S>) {
     let write = hooks.write;
-    if !write(s).supported {
+    if !write(s).availability.is_supported() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
@@ -63,10 +63,10 @@ pub(crate) fn refresh<S: 'static>(s: &mut S, auto_load_if_setup: bool, hooks: Ho
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.busy = false;
+                p.availability.set_busy(false);
                 match res {
                     Ok(Ok(Some((active, rows)))) => {
-                        p.set_up = true;
+                        p.availability.mark_ready();
                         p.active_id = active;
                         p.rows = rows;
                         if p.rows.len() <= 1 {
@@ -74,7 +74,7 @@ pub(crate) fn refresh<S: 'static>(s: &mut S, auto_load_if_setup: bool, hooks: Ho
                         }
                     }
                     Ok(Ok(None)) => {
-                        p.set_up = false;
+                        p.availability.mark_not_set_up();
                         p.picker_open = false;
                     }
                     Ok(Err(err)) | Err(err) => p.banner = Some((Tone::Danger, err)),
@@ -86,17 +86,17 @@ pub(crate) fn refresh<S: 'static>(s: &mut S, auto_load_if_setup: bool, hooks: Ho
 
 pub(crate) fn enable_profiles<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).busy {
+    if write(s).availability.is_busy() {
         return;
     }
-    write(s).busy = true;
+    write(s).availability.set_busy(true);
     refresh(s, false, hooks);
 }
 
 pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     let st = write(s);
-    if st.busy {
+    if st.availability.is_busy() {
         return;
     }
     let Some(modal) = st.edit_modal_mut() else {
@@ -115,7 +115,7 @@ pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         return;
     };
     let on_switched = hooks.on_switched;
-    write(s).busy = true;
+    write(s).availability.set_busy(true);
 
     spawn_worker(
         "shiv-rune-profile-save",
@@ -152,7 +152,7 @@ pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.busy = false;
+                p.availability.set_busy(false);
                 match res {
                     Ok(Ok((msg, switched))) => {
                         p.close_modal();
@@ -183,7 +183,7 @@ pub(crate) fn toggle_profile_mod<S: 'static>(
     hooks: Hooks<S>,
 ) {
     let write = hooks.write;
-    if write(s).busy {
+    if write(s).availability.is_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
@@ -191,7 +191,7 @@ pub(crate) fn toggle_profile_mod<S: 'static>(
     };
     let is_active = write(s).active_id == profile_id;
     let on_switched = hooks.on_switched;
-    write(s).busy = true;
+    write(s).availability.set_busy(true);
 
     spawn_worker(
         "shiv-rune-profile-toggle-mod",
@@ -206,7 +206,7 @@ pub(crate) fn toggle_profile_mod<S: 'static>(
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.busy = false;
+                p.availability.set_busy(false);
                 match res {
                     Ok(Ok(())) => {
                         refresh(app, true, hooks);
@@ -225,7 +225,7 @@ pub(crate) fn toggle_profile_mod<S: 'static>(
 
 pub(crate) fn switch_profile<S: 'static>(s: &mut S, id: String, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).busy || write(s).active_id == id {
+    if write(s).availability.is_busy() || write(s).active_id == id {
         write(s).picker_open = false;
         return;
     }
@@ -233,7 +233,7 @@ pub(crate) fn switch_profile<S: 'static>(s: &mut S, id: String, hooks: Hooks<S>)
         return;
     };
     let st = write(s);
-    st.busy = true;
+    st.availability.set_busy(true);
     st.picker_open = false;
     if matches!(st.modal.as_deref(), Some(ProfileModal::Delete(_))) {
         st.close_modal();
@@ -257,7 +257,7 @@ pub(crate) fn switch_profile<S: 'static>(s: &mut S, id: String, hooks: Hooks<S>)
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.busy = false;
+                p.availability.set_busy(false);
                 match res {
                     Ok(Ok(())) => {
                         p.banner = Some((Tone::Ok, i18n::profiles_switched_banner(&target_name)));
@@ -280,14 +280,14 @@ pub(crate) fn duplicate_profile<S: 'static>(
     hooks: Hooks<S>,
 ) {
     let write = hooks.write;
-    if write(s).busy {
+    if write(s).availability.is_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
     let copy_name = write(s).next_copy_name(source_name);
-    write(s).busy = true;
+    write(s).availability.set_busy(true);
 
     spawn_worker(
         "shiv-rune-profile-duplicate",
@@ -303,7 +303,7 @@ pub(crate) fn duplicate_profile<S: 'static>(
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.busy = false;
+                p.availability.set_busy(false);
                 match res {
                     Ok(Ok(name)) => {
                         p.banner = Some((Tone::Ok, i18n::profiles_duplicated_banner(&name)));
@@ -320,14 +320,14 @@ pub(crate) fn duplicate_profile<S: 'static>(
 
 pub(crate) fn delete_profile<S: 'static>(s: &mut S, id: String, name: String, hooks: Hooks<S>) {
     let write = hooks.write;
-    if write(s).busy {
+    if write(s).availability.is_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
     let st = write(s);
-    st.busy = true;
+    st.availability.set_busy(true);
     st.close_modal();
 
     spawn_worker(
@@ -342,7 +342,7 @@ pub(crate) fn delete_profile<S: 'static>(s: &mut S, id: String, name: String, ho
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.busy = false;
+                p.availability.set_busy(false);
                 match res {
                     Ok(Ok(())) => {
                         p.banner = Some((Tone::Ok, i18n::profiles_deleted_banner(&name)));
@@ -391,14 +391,14 @@ pub(crate) fn export_profile_bundle<S: 'static>(
     hooks: Hooks<S>,
 ) {
     let write = hooks.write;
-    if write(s).busy {
+    if write(s).availability.is_busy() {
         return;
     }
     let Some(handle) = (hooks.handle_of)(s) else {
         return;
     };
     let catalog = (hooks.catalog_snapshot)(s);
-    write(s).busy = true;
+    write(s).availability.set_busy(true);
 
     spawn_worker(
         "shiv-rune-profile-export",
@@ -463,7 +463,7 @@ pub(crate) fn export_profile_bundle<S: 'static>(
         move |res| {
             handle.update(move |app, _| {
                 let p = write(app);
-                p.busy = false;
+                p.availability.set_busy(false);
                 match res {
                     Ok(Ok(Some((count, path)))) => {
                         p.banner = Some((

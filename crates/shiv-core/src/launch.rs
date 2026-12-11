@@ -28,20 +28,47 @@ pub const STEAM_URI_CONDEBUG: &str = "steam://run/1422450//-condebug";
 const OPENER_WAIT: Duration = Duration::from_secs(10);
 const OPENER_POLL: Duration = Duration::from_millis(50);
 
+#[derive(Debug)]
+pub struct LaunchSpawnError {
+    pub program: String,
+    pub source: io::Error,
+}
+
+#[derive(Debug)]
+pub struct LaunchOpenerError {
+    pub program: String,
+    pub status: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchError {
     #[error("Deadlock was not found at {0}")]
     GameMissing(PathBuf),
-    #[error("could not run {program}: {source}")]
-    Spawn {
-        program: String,
-        #[source]
-        source: io::Error,
-    },
-    #[error("{program} could not open the Steam link ({status}); is Steam installed?")]
-    OpenerFailed { program: String, status: String },
+    #[error("could not run {}: {}", .0.program, .0.source)]
+    Spawn(Box<LaunchSpawnError>),
+    #[error("{} could not open the Steam link ({}); is Steam installed?", .0.program, .0.status)]
+    OpenerFailed(Box<LaunchOpenerError>),
     #[error("the launch was cancelled")]
     Cancelled,
+}
+
+#[cfg(all(target_pointer_width = "64", not(windows)))]
+const _: () = assert!(std::mem::size_of::<LaunchError>() <= 32);
+#[cfg(all(target_pointer_width = "64", windows))]
+const _: () = assert!(std::mem::size_of::<LaunchError>() <= 40);
+
+impl LaunchError {
+    #[cold]
+    #[inline(never)]
+    fn spawn(program: String, source: io::Error) -> Self {
+        Self::Spawn(Box::new(LaunchSpawnError { program, source }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn opener_failed(program: String, status: String) -> Self {
+        Self::OpenerFailed(Box::new(LaunchOpenerError { program, status }))
+    }
 }
 
 /// What the opener did within [`OPENER_WAIT`].
@@ -138,15 +165,12 @@ fn launch_with_command(
     }
     let program = cmd.get_program().to_string_lossy().into_owned();
     match run(cmd) {
-        Err(source) => Err(LaunchError::Spawn { program, source }),
+        Err(source) => Err(LaunchError::spawn(program, source)),
         Ok(OpenerOutcome::Cancelled) => Err(LaunchError::Cancelled),
         Ok(OpenerOutcome::Exited(status))
             if !status.success() && platform::opener_exit_status_is_meaningful() =>
         {
-            Err(LaunchError::OpenerFailed {
-                program,
-                status: status.to_string(),
-            })
+            Err(LaunchError::opener_failed(program, status.to_string()))
         }
         Ok(_) => Ok(()),
     }
@@ -259,7 +283,7 @@ mod tests {
     fn opener_failure_is_reported() {
         let (_dir, paths) = game();
         let err = launch_with(&paths, |_| Ok(OpenerOutcome::Exited(exit(4)))).unwrap_err();
-        assert!(matches!(err, LaunchError::OpenerFailed { .. }), "{err}");
+        assert!(matches!(err, LaunchError::OpenerFailed(_)), "{err}");
         assert!(err.to_string().contains("could not open the Steam link"));
         assert!(err.to_string().contains('4'), "{err}");
     }
@@ -302,7 +326,7 @@ mod tests {
         let (_dir, paths) = game();
         let err =
             launch_with(&paths, |_| Err(io::Error::from(io::ErrorKind::NotFound))).unwrap_err();
-        assert!(matches!(err, LaunchError::Spawn { .. }), "{err}");
+        assert!(matches!(err, LaunchError::Spawn(_)), "{err}");
         assert!(err.to_string().starts_with("could not run "));
     }
 

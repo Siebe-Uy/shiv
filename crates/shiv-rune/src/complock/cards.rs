@@ -310,7 +310,7 @@ pub(super) fn gameinfo_card<S: 'static>(
     let pack_arc = Arc::clone(&state.pack);
     let fov_val = state.fov_value.clone();
     let stage_btn = el().key("cl-stage-gameinfo").child(
-        Button::new(if perf.complock_active_on_disk {
+        Button::new(if perf.complock_disk.is_active() {
             i18n::complock_restage_gameinfo()
         } else {
             i18n::complock_stage_gameinfo()
@@ -324,12 +324,12 @@ pub(super) fn gameinfo_card<S: 'static>(
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Regular)
         .on_press(move |s: &mut S| performance::restore_gameinfo(s, perf_hooks));
-    if !perf.has_gameinfo_backup || game_running || perf.applying {
+    if !perf.has_gameinfo_backup || game_running || perf.apply_phase.is_applying() {
         undo_btn = undo_btn.state(rune_kit::State::Disabled);
     }
 
     let mut actions = row().gap(6.0).center_y().wrap();
-    if perf.complock_gameinfo_outdated {
+    if perf.complock_disk.is_outdated() {
         actions = actions.child(ui_kit::pill(
             i18n::installed_badge_update_available(),
             p.warn_soft,

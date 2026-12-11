@@ -36,7 +36,7 @@ fn encode_id_component(raw: &str) -> String {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => out.push(char::from(byte)),
             b'_' => out.push_str("__"),
             _ => {
-                let _ = write!(out, "_{byte:02x}");
+                write!(out, "_{byte:02x}").ok();
             }
         }
     }

@@ -2,7 +2,7 @@
 //! `.modprofile` files, and local DMM / Grimoire installation discovery.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
@@ -35,6 +35,11 @@ pub enum MigrateError {
         source: io::Error,
     },
 }
+
+#[cfg(all(target_pointer_width = "64", not(windows)))]
+const _: () = assert!(std::mem::size_of::<MigrateError>() <= 40);
+#[cfg(all(target_pointer_width = "64", windows))]
+const _: () = assert!(std::mem::size_of::<MigrateError>() <= 48);
 
 /// One mod entry parsed from a Grimoire `mp1:` share code or `.modprofile` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +119,7 @@ pub fn decode_mp1_code(code: &str) -> Result<Mp1Profile, MigrateError> {
 /// Returns [`MigrateError::Io`] on read failure or the validation errors of
 /// [`decode_mp1_code`].
 pub fn read_modprofile_file(path: &Path) -> Result<Mp1Profile, MigrateError> {
-    let file = File::open(path).map_err(|source| MigrateError::Io {
+    let file = crate::fs_util::open_regular_untrusted(path).map_err(|source| MigrateError::Io {
         path: path.to_path_buf(),
         source,
     })?;

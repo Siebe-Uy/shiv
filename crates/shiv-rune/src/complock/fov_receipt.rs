@@ -323,10 +323,11 @@ fn receipt_actions_column<S: 'static>(
     let pw = perf_hooks.write;
     let pack_stage = Arc::clone(&state.pack);
     let fov_stage = state.fov_value.clone();
+    let applying = perf.apply_phase.is_applying();
     let has_any_complock = !perf.installed_packs.is_empty()
         || perf.builder_hpbars.is_some()
         || perf.builder_hitsound
-        || perf.complock_active_on_disk
+        || perf.complock_disk.is_active()
         || perf.has_gameinfo_backup;
 
     let mut actions = col().w_full().gap(8.0).child(
@@ -344,7 +345,7 @@ fn receipt_actions_column<S: 'static>(
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut S| performance::restore_gameinfo(s, perf_hooks));
-        if game_running || perf.applying {
+        if game_running || applying {
             undo_btn = undo_btn.state(rune_kit::State::Disabled);
         }
         actions = actions.child(
@@ -360,7 +361,7 @@ fn receipt_actions_column<S: 'static>(
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| performance::remove_all_complock(s, perf_hooks));
-            if game_running || perf.applying {
+            if game_running || applying {
                 confirm_btn = confirm_btn.state(rune_kit::State::Disabled);
             }
             actions = actions.child(
@@ -382,7 +383,7 @@ fn receipt_actions_column<S: 'static>(
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut S| pw(s).remove_complock_confirm = true);
-            if game_running || perf.applying {
+            if game_running || applying {
                 rm_btn = rm_btn.state(rune_kit::State::Disabled);
             }
             actions = actions.child(

@@ -56,3 +56,5 @@ image = { version = "0.25", default-features = false, optional = true, features 
   "tiff",
   "webp",
 ] }
+
+[lints]

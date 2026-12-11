@@ -142,14 +142,51 @@ pub(crate) enum ProfileModal {
 }
 
 /// Interactive state for Mod Profiles and Sidebar/TopBar quick-switchers.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent runtime capability, setup, busy, and topbar picker flags"
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfilesAvailability {
+    Unsupported,
+    NotSetUp { busy: bool },
+    Ready { busy: bool },
+}
+
+impl ProfilesAvailability {
+    pub(crate) const fn is_supported(self) -> bool {
+        !matches!(self, Self::Unsupported)
+    }
+
+    pub(crate) const fn is_set_up(self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+
+    pub(crate) const fn is_busy(self) -> bool {
+        matches!(
+            self,
+            Self::NotSetUp { busy: true } | Self::Ready { busy: true }
+        )
+    }
+
+    pub(crate) const fn set_busy(&mut self, next: bool) {
+        match self {
+            Self::Unsupported => {}
+            Self::NotSetUp { busy } | Self::Ready { busy } => *busy = next,
+        }
+    }
+
+    pub(crate) const fn mark_ready(&mut self) {
+        if !matches!(self, Self::Unsupported) {
+            *self = Self::Ready { busy: false };
+        }
+    }
+
+    pub(crate) const fn mark_not_set_up(&mut self) {
+        if !matches!(self, Self::Unsupported) {
+            *self = Self::NotSetUp { busy: false };
+        }
+    }
+}
+
 pub(crate) struct ProfilesState {
-    pub(crate) supported: bool,
-    pub(crate) set_up: bool,
-    pub(crate) busy: bool,
+    pub(crate) availability: ProfilesAvailability,
     pub(crate) active_id: String,
     pub(crate) rows: Vec<ProfileRow>,
     pub(crate) search: TextEdit,
@@ -163,9 +200,11 @@ pub(crate) struct ProfilesState {
 impl ProfilesState {
     pub(crate) fn new() -> Self {
         Self {
-            supported: profiles::supported(),
-            set_up: false,
-            busy: false,
+            availability: if profiles::supported() {
+                ProfilesAvailability::NotSetUp { busy: false }
+            } else {
+                ProfilesAvailability::Unsupported
+            },
             active_id: String::new(),
             rows: Vec::new(),
             search: TextEdit::new(""),
@@ -429,8 +468,7 @@ impl ProfilesState {
     }
 
     pub(crate) fn seed_showcase(&mut self) {
-        self.supported = true;
-        self.set_up = true;
+        self.availability = ProfilesAvailability::Ready { busy: false };
         self.active_id = "default".into();
         self.search.text.clear();
         self.expanded_ids.clear();

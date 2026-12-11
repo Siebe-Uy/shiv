@@ -550,7 +550,7 @@ fn restore_original_rejects_unparsable_or_unmountable_backup_without_writing() {
     let (_d_bad, bad_paths) = fixture(GAMEINFO);
     fs::write(perf::original_backup_path(&bad_paths), "\"GameInfo\"\n{\n").unwrap();
     let err = perf::restore_original(&bad_paths).unwrap_err();
-    assert!(matches!(err, PerfError::Unparsable { .. }), "{err:?}");
+    assert!(matches!(err, PerfError::Unparsable(_)), "{err:?}");
     assert_eq!(read(&bad_paths.gameinfo), GAMEINFO);
     assert!(!backup(&bad_paths).exists());
 
@@ -558,7 +558,7 @@ fn restore_original_rejects_unparsable_or_unmountable_backup_without_writing() {
     let no_anchor_backup = "\"GameInfo\"\n{\n\tConVars\n\t{\n\t\t\"r_ssao\"\t\t\"1\"\n\t}\n}\n";
     fs::write(perf::original_backup_path(&nomount_paths), no_anchor_backup).unwrap();
     let err = perf::restore_original(&nomount_paths).unwrap_err();
-    assert!(matches!(err, PerfError::Unparsable { .. }), "{err:?}");
+    assert!(matches!(err, PerfError::Unparsable(_)), "{err:?}");
     assert_eq!(read(&nomount_paths.gameinfo), GAMEINFO);
     assert!(!backup(&nomount_paths).exists());
 }

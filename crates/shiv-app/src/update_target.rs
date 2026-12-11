@@ -183,6 +183,28 @@ pub fn swap_binary_with_retries(staged: &Path, exe_path: &Path) -> io::Result<()
     Ok(())
 }
 
+/// Worker body: copies a verified installer binary into `temp_dir` and spawns it.
+///
+/// # Errors
+/// Returns an I/O error if copying or spawning the installer fails.
+pub fn launch_installer(staged: &Path, asset_name: &str) -> io::Result<()> {
+    let keep = std::env::temp_dir().join(asset_name);
+    fs::copy(staged, &keep)?;
+    std::process::Command::new(&keep).spawn()?;
+    Ok(())
+}
+
+/// Worker body: spawns the newly swapped executable with `--after-update`.
+///
+/// # Errors
+/// Returns an I/O error if launching the updated binary fails.
+pub fn launch_updated_exe(exe: &Path) -> io::Result<()> {
+    std::process::Command::new(exe)
+        .arg("--after-update")
+        .spawn()?;
+    Ok(())
+}
+
 /// Release asset downloadable for `target`, or `None` when managed externally.
 #[must_use]
 pub fn asset_for(target: &Target) -> Option<Asset> {

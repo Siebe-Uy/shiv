@@ -49,7 +49,7 @@ commented-out code, and untracked `TODO`s are forbidden. Keep inline comments
 strictly to 1–2 lines explaining non-obvious **why** (OS/allocator/protocol
 quirks, `SAFETY` invariants, ordering hazards). Doc comments (`///`) state
 contracts on public items and on private items only when an automated guard
-reads them (e.g., `/// Worker body` in `crates/shiv-rune/tests/guards.rs`).
+reads them (e.g., `/// Worker body` in `scripts/check_guards.py`).
 
 ## Error messages name the actual cause
 
@@ -85,6 +85,11 @@ every byte untouched. Pinned by
 - **Streams & bounds:** Downloads and release/CompLock metadata enforce hard byte
   caps (`take(MAX + 1)`), retry `EINTR`, and bounded writers rather than reading
   unbounded streams into memory.
+- **Untrusted local regular-file reads (`open_regular_untrusted`):** `migrate`,
+  `sidecar`, `complock` pack cache, `perf`, and `shiv-app` catalog caches open
+  via `fs_util::open_regular_untrusted` (`O_NOFOLLOW | O_NONBLOCK` on Unix,
+  `FILE_FLAG_OPEN_REPARSE_POINT` + regular-file verification on Windows) with
+  bounded readers (`read_regular_*_limited`), rejecting symlinks and FIFOs atomically.
 - **Settings & external user inputs:** `settings::load_from` reads with an explicit
   byte cap, ignores malformed JSON cleanly without clobbering valid defaults,
   validates tracker accounts (`steam_user::parse_account_id` / `VALID` accounts
@@ -128,12 +133,12 @@ action, and serialize rapid overlapping persistence writes through
 snapshot. Never read or mutate UI-thread `thread_local!` state from worker
 threads (`spawn_worker`'s `work` or `done` closures): snapshot needed data on
 the UI thread before spawning and perform all UI-state mutations inside
-`AppHandle::update` in Rune). `crates/shiv-rune/tests/guards.rs` and
-`crates/shiv-app/tests/guards.rs` enforce that
+`AppHandle::update` in Rune). `scripts/check_guards.py` and
+`scripts/test_check_guards.py` enforce that
 blocking calls (both raw I/O, `CatalogIndex::build`, and `shiv_core` disk/process wrappers) and
 `/// Worker body` helpers do not run on the event loop, that workers never
 access `UPPER_CASE.with(` `thread_local!` cells, and that workers park on a
-`Condvar` instead of polling under a lock.
+`Condvar` instead of polling under a lock (zero unit tests live in `crates/shiv-rune/`).
 
 ## Pak numbers come from one occupied set
 
@@ -225,11 +230,15 @@ when the file is a reset. Pinned by
 
 ## Windows release binaries use the GUI subsystem
 
-`crates/shiv-rune/src/main.rs` sets `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so Windows release binaries launch directly into the GUI without spawning a persistent Command Prompt window whose closure terminates the app (issue `#8`), while debug builds keep console output. Pinned by `main_sets_windows_gui_subsystem_in_release` in `crates/shiv-rune/tests/guards.rs`.
+`crates/shiv-rune/src/main.rs` sets `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so Windows release binaries launch directly into the GUI without spawning a persistent Command Prompt window whose closure terminates the app (issue `#8`), while debug builds keep console output. Enforced in `scripts/check_guards.py`.
 
 ## Locale catalogs and views stay fail-closed for i18n
 
-All 8 locale files under `crates/shiv-rune/locales/app/` (`en`, `de`, `nl`, `fr`, `es`, `ru`, `zh-hans`, `ja`) must stay strictly aligned on singular keys, CLDR plural stems and forms (`.one`/`.other` for Western locales, `.one`/`.few`/`.many`/`.other` for `ru`, and `.other` for `zh-hans`/`ja`), placeholder variable sets, and non-empty values, while UI views must route visible strings through `crates/shiv-rune/src/i18n.rs` rather than hardcoding English literals in text/widget constructors (issue `#11`). Enforced by `locale_catalogs_have_complete_keys_matching_placeholders_and_non_empty_values` and `views_do_not_hardcode_english_ui_strings` in `crates/shiv-rune/tests/guards.rs`, plus `rune_i18n_covers_all_8_locales_and_russian_plurals` in `crates/shiv-rune/src/main.rs`.
+All 8 locale files under `crates/shiv-rune/locales/app/` (`en`, `de`, `nl`, `fr`, `es`, `ru`, `zh-hans`, `ja`) must stay strictly aligned on singular keys, CLDR plural stems and forms (`.one`/`.other` for Western locales, `.one`/`.few`/`.many`/`.other` for `ru`, and `.other` for `zh-hans`/`ja`), placeholder variable sets, and non-empty values, while UI views must route visible strings through `crates/shiv-rune/src/i18n.rs` rather than hardcoding English literals in text/widget constructors (issue `#11`). Enforced by `scripts/check_guards.py` (which also enforces workspace lint invariants, `DialogSize` modal sizing, transient-only `.backdrop_blur()`, single `anomalyco/rune` `[patch.crates-io]` parity, no lock temporaries held across `if let` / `while let` / `match` headers, no discarded `write!` results, and per-directory `.rs` file caps).
+
+## Compact layouts & explicit UI state machines
+
+Hot error enums (`InstallError`, `ApiError`, `ProfileError`, `InterchangeError`, `SidecarError`, `ResetError`, `RegistryError`, `PerfError`, `CrosshairError`, `LaunchError`, `AddonsError`, `MigrateError`) and dense catalog DTOs/sidecars (`ModDto`, `Sidecar`) carry compile-time 64-bit `size_of` assertions so large multi-field cold variants stay boxed and outlined with `#[cold] #[inline(never)]`. Stateful UI workflows use explicit mutually exclusive `enum` state machines (`RepairPhase`, `ProfilesAvailability`, `CatalogPhase`, `ApplyPhase`, `ComplockDiskState`, `InstalledLoadPhase`, `BatchQueueState`, `GameActivity`, `LaunchOverlay`, `LaunchNotice`, `ThemePickerState`) rather than parallel boolean flags.
 
 ## A second pair of eyes for every feature
 

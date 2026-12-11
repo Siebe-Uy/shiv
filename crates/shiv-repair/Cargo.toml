@@ -30,3 +30,6 @@ lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "e
 
 [dev-dependencies]
 source2-model = { path = "../source2-model", features = ["full"] }
+
+[lints]
+workspace = true

@@ -354,7 +354,8 @@ fn conflicts_toolbar<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let write = hooks.write;
-    let mut analyze_btn = Button::new(if state.analyzing_review {
+    let analyzing = state.phase.is_analyzing_review();
+    let mut analyze_btn = Button::new(if analyzing {
         i18n::repair_analyzing_conflicts()
     } else if state.review.is_some() {
         i18n::repair_reanalyze_conflicts()
@@ -365,7 +366,7 @@ fn conflicts_toolbar<S: 'static>(
     .control_size(ControlSize::Regular)
     .icon(&icons::REFRESH)
     .on_press(move |s: &mut S| load_combined_review(s, hooks));
-    if locked || state.analyzing_review {
+    if locked || analyzing {
         analyze_btn = analyze_btn.state(KitState::Disabled);
     }
 

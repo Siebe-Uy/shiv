@@ -5,11 +5,12 @@ mod worker;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{AppHandle, TextEdit};
+use rustc_hash::{FxHashMap, FxHashSet};
 use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::release_freed_memory;
 use shiv_core::complock::{self, BuilderPak, PackLoad};
@@ -69,10 +70,89 @@ pub(crate) struct PackTransfer {
     pub(crate) cancel: Arc<AtomicBool>,
 }
 
+#[derive(Debug, Default)]
+pub(crate) enum CatalogPhase {
+    #[default]
+    Unloaded,
+    Loading,
+    Loaded(Box<Catalog>),
+    Error(String),
+}
+
+impl CatalogPhase {
+    pub(crate) fn catalog(&self) -> Option<&Catalog> {
+        match self {
+            Self::Loaded(cat) => Some(cat),
+            Self::Unloaded | Self::Loading | Self::Error(_) => None,
+        }
+    }
+
+    pub(crate) const fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        match self {
+            Self::Error(msg) => Some(msg.as_str()),
+            Self::Unloaded | Self::Loading | Self::Loaded(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum ApplyPhase {
+    #[default]
+    Idle,
+    Applying,
+    Banner {
+        tone: Tone,
+        title: String,
+        sub: Option<String>,
+    },
+}
+
+impl ApplyPhase {
+    pub(crate) const fn is_applying(&self) -> bool {
+        matches!(self, Self::Applying)
+    }
+
+    pub(crate) fn banner(&self) -> Option<(Tone, &str, Option<&str>)> {
+        match self {
+            Self::Banner { tone, title, sub } => Some((*tone, title.as_str(), sub.as_deref())),
+            Self::Idle | Self::Applying => None,
+        }
+    }
+
+    pub(crate) fn clear_banner(&mut self) {
+        if matches!(self, Self::Banner { .. }) {
+            *self = Self::Idle;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ComplockDiskState {
+    #[default]
+    Inactive,
+    Active {
+        outdated: bool,
+    },
+}
+
+impl ComplockDiskState {
+    pub(crate) const fn is_active(self) -> bool {
+        matches!(self, Self::Active { .. })
+    }
+
+    pub(crate) const fn is_outdated(self) -> bool {
+        matches!(self, Self::Active { outdated: true })
+    }
+}
+
 /// Complete state shared between `CompLock` and `Gameinfo.gi` (`Performance`) screens.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "independent builder, backup, confirmation, and apply state flags"
+    reason = "four orthogonal UI/disk flags: builder hitsound, backup present, remove confirm, and review open"
 )]
 pub(crate) struct PerfState {
     pub(crate) installed_packs: BTreeMap<String, InstalledPackInfo>,
@@ -80,28 +160,24 @@ pub(crate) struct PerfState {
     pub(crate) builder_hpbars_restore_id: Option<String>,
     pub(crate) builder_hitsound: bool,
     pub(crate) builder_hitsound_restore_id: Option<String>,
-    pub(crate) complock_active_on_disk: bool,
-    pub(crate) complock_gameinfo_outdated: bool,
+    pub(crate) complock_disk: ComplockDiskState,
     pub(crate) has_gameinfo_backup: bool,
     pub(crate) remove_complock_confirm: bool,
     pub(crate) switch_notice: Option<String>,
     pub(crate) pack_transfers: BTreeMap<String, PackTransfer>,
     pub(crate) pack_banner: Option<(Tone, String)>,
 
-    pub(crate) catalog: Option<Catalog>,
-    pub(crate) catalog_error: Option<String>,
-    pub(crate) loading_catalog: bool,
+    pub(crate) catalog_phase: CatalogPhase,
     pub(crate) current_entries: Vec<ConfigEntry>,
     pub(crate) pending: Vec<ConfigEntry>,
     pub(crate) search: TextEdit,
     pub(crate) selected_convar: Option<String>,
     pub(crate) editor_value_input: TextEdit,
     pub(crate) review_open: bool,
-    pub(crate) applying: bool,
-    pub(crate) apply_banner: Option<(Tone, String, Option<String>)>,
+    pub(crate) apply_phase: ApplyPhase,
     pub(crate) staged_preset: Option<GameinfoPresetKind>,
-    current_map: HashMap<String, Option<String>>,
-    pending_map: HashMap<String, Option<String>>,
+    current_map: FxHashMap<String, Option<String>>,
+    pending_map: FxHashMap<String, Option<String>>,
     data_version: u64,
     selection_version: u64,
     pub(super) list_cache: RefCell<ConvarListCache>,
@@ -115,27 +191,23 @@ impl PerfState {
             builder_hpbars_restore_id: None,
             builder_hitsound: false,
             builder_hitsound_restore_id: None,
-            complock_active_on_disk: false,
-            complock_gameinfo_outdated: false,
+            complock_disk: ComplockDiskState::Inactive,
             has_gameinfo_backup: false,
             remove_complock_confirm: false,
             switch_notice: None,
             pack_transfers: BTreeMap::new(),
             pack_banner: None,
-            catalog: None,
-            catalog_error: None,
-            loading_catalog: false,
+            catalog_phase: CatalogPhase::Unloaded,
             current_entries: Vec::new(),
             pending: Vec::new(),
             search: TextEdit::new(""),
             selected_convar: None,
             editor_value_input: TextEdit::new(""),
             review_open: false,
-            applying: false,
-            apply_banner: None,
+            apply_phase: ApplyPhase::Idle,
             staged_preset: None,
-            current_map: HashMap::new(),
-            pending_map: HashMap::new(),
+            current_map: FxHashMap::default(),
+            pending_map: FxHashMap::default(),
             data_version: 0,
             selection_version: 0,
             list_cache: RefCell::new(ConvarListCache::default()),
@@ -152,8 +224,8 @@ impl PerfState {
         cache.rows.shrink_to_fit();
         cache.query.clear();
         drop(cache);
-        if self.catalog.is_some() {
-            self.catalog = None;
+        if matches!(self.catalog_phase, CatalogPhase::Loaded(_)) {
+            self.catalog_phase = CatalogPhase::Unloaded;
             self.data_version = self.data_version.wrapping_add(1);
             release_freed_memory();
         }
@@ -184,12 +256,14 @@ impl PerfState {
     }
 
     pub(crate) fn set_catalog(&mut self, cat: Option<Catalog>) {
-        self.catalog = cat;
+        self.catalog_phase = cat.map_or(CatalogPhase::Unloaded, |c| {
+            CatalogPhase::Loaded(Box::new(c))
+        });
         self.data_version = self.data_version.wrapping_add(1);
     }
 
     pub(crate) fn stage_entry(&mut self, path: Vec<String>, value: Option<String>) {
-        self.apply_banner = None;
+        self.apply_phase.clear_banner();
         let current = if path.len() == 2 && path[0].eq_ignore_ascii_case("ConVars") {
             self.current_map.get(&path[1]).and_then(Option::as_ref)
         } else {
@@ -244,18 +318,18 @@ impl PerfState {
             }
             self.stage_entry(e.path.clone(), value);
         }
-        self.apply_banner = if self.pending.is_empty() {
-            Some((
-                Tone::Ok,
-                i18n::performance_already_matches_title().to_owned(),
-                Some(i18n::performance_already_matches_body().to_owned()),
-            ))
+        self.apply_phase = if self.pending.is_empty() {
+            ApplyPhase::Banner {
+                tone: Tone::Ok,
+                title: i18n::performance_already_matches_title().to_owned(),
+                sub: Some(i18n::performance_already_matches_body().to_owned()),
+            }
         } else {
-            Some((
-                Tone::Info,
-                i18n::performance_staged_complock(self.pending.len()),
-                Some(i18n::performance_staged_apply_hint().to_owned()),
-            ))
+            ApplyPhase::Banner {
+                tone: Tone::Info,
+                title: i18n::performance_staged_complock(self.pending.len()),
+                sub: Some(i18n::performance_staged_apply_hint().to_owned()),
+            }
         };
     }
 
@@ -263,7 +337,7 @@ impl PerfState {
         if self.presets_locked() {
             return;
         }
-        let Some(cat) = &self.catalog else {
+        let Some(cat) = self.catalog_phase.catalog() else {
             return;
         };
         let entries = cat.preset(tier);
@@ -273,11 +347,11 @@ impl PerfState {
         }
         self.staged_preset = Some(GameinfoPresetKind::from(tier));
         if admitted.skipped > 0 {
-            self.apply_banner = Some((
-                Tone::Info,
-                i18n::performance_staged_preset(tier, admitted.skipped),
-                None,
-            ));
+            self.apply_phase = ApplyPhase::Banner {
+                tone: Tone::Info,
+                title: i18n::performance_staged_preset(tier, admitted.skipped),
+                sub: None,
+            };
         }
     }
 
@@ -304,8 +378,8 @@ impl PerfState {
         let mut cache = self.list_cache.borrow_mut();
         if cache.data_version != self.data_version || cache.query != q {
             let mut scored: Vec<(u8, CachedConvarRow)> = Vec::new();
-            let mut known_names = std::collections::HashSet::new();
-            if let Some(cat) = &self.catalog {
+            let mut known_names = FxHashSet::default();
+            if let Some(cat) = self.catalog_phase.catalog() {
                 scored.reserve(cat.convars().len());
                 for meta in cat.convars() {
                     known_names.insert(meta.name.as_str());

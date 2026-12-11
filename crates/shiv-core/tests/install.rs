@@ -975,7 +975,22 @@ fn install_writes_each_archive_byte_once() {
 }
 
 fn install_module_source() -> String {
-    fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/install.rs")).unwrap()
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/install"));
+    let mut parts = Vec::new();
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "rs")
+                && p.file_name().is_some_and(|n| n != "tests.rs")
+        })
+        .collect();
+    paths.sort();
+    for path in paths {
+        parts.push(fs::read_to_string(&path).unwrap());
+    }
+    parts.join("\n")
 }
 
 #[test]
@@ -1002,7 +1017,7 @@ fn install_writes_are_counted_and_placement_renames() {
     }
     let placement = lines
         .iter()
-        .position(|l| l.starts_with("fn move_into_place"))
+        .position(|l| l.contains("fn move_into_place("))
         .unwrap();
     let body: String = lines[placement..]
         .iter()

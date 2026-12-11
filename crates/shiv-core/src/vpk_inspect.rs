@@ -339,12 +339,14 @@ fn summarize_conflicts(
     let mut conflicts = Vec::new();
     let mut pair_map: BTreeMap<(String, String), PairAccum> = BTreeMap::new();
 
-    for (_, (display_path, mut owners)) in owners_by_path {
+    for (_, (display_path, owners)) in owners_by_path {
         if owners.len() < 2 {
             continue;
         }
-        let winner = owners.remove(0);
-        for loser in &owners {
+        let Some((winner, losers)) = owners.split_first() else {
+            continue;
+        };
+        for loser in losers {
             let pair_key = (winner.mod_id.clone(), loser.mod_id.clone());
             let entry = pair_map.entry(pair_key).or_insert_with(|| PairAccum {
                 winner_name: winner.mod_name.clone(),
@@ -361,8 +363,8 @@ fn summarize_conflicts(
         }
         conflicts.push(FileConflict {
             path: display_path,
-            winner,
-            overridden: owners,
+            winner: winner.clone(),
+            overridden: losers.to_vec(),
         });
     }
 

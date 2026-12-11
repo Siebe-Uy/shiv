@@ -374,7 +374,8 @@ impl CompLockState {
         }
         for (url, img, _) in items {
             let (w, h) = (img.width(), img.height());
-            self.preview_pixels.insert_rgba(url, w, h, img.into_rgba());
+            self.preview_pixels
+                .insert_shared_rgba(url, w, h, img.into_shared());
         }
         true
     }

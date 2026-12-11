@@ -201,7 +201,13 @@ pub fn latest_backup(addons: &Path, mod_id: &str) -> Option<Backup> {
         .ok()
         .into_iter()
         .flatten()
-        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter_map(|e| {
+            let entry = e.ok()?;
+            entry
+                .file_type()
+                .is_ok_and(|t| t.is_dir())
+                .then(|| entry.path())
+        })
         .filter(|p| p.join(MANIFEST).is_file())
         .collect();
     dirs.sort();
@@ -254,10 +260,10 @@ fn latest_legacy_backup(addons: &Path, mod_id: &str) -> Option<Backup> {
         .ok()?
         .flatten()
         .filter_map(|entry| {
-            let path = entry.path();
-            if !path.is_dir() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                 return None;
             }
+            let path = entry.path();
             let dir_name = entry.file_name().to_str()?.to_owned();
             let (secs, seq) = parse_legacy_backup_dir(&dir_name, &safe_id)?;
             let mut vpk_files: Vec<String> = fs::read_dir(&path)
@@ -392,8 +398,8 @@ pub(crate) fn adopt_replaced_backup(
         files: sorted_files,
     };
     let manifest =
-        serde_json::to_string_pretty(&backup).map_err(|e| io(&dir)(std::io::Error::other(e)))?;
-    crate::fs_util::write_atomic(&dir.join(MANIFEST), manifest.as_bytes()).map_err(io(&dir))?;
+        serde_json::to_vec_pretty(&backup).map_err(|e| io(&dir)(std::io::Error::other(e)))?;
+    crate::fs_util::write_atomic(&dir.join(MANIFEST), &manifest).map_err(io(&dir))?;
     Ok(dir)
 }
 
@@ -419,8 +425,8 @@ fn write_backup(addons: &Path, sidecar: &Sidecar, files: &[PathBuf]) -> Result<B
         files: files.iter().map(|f| file_name(f)).collect(),
     };
     let manifest =
-        serde_json::to_string_pretty(&backup).map_err(|e| io(&dir)(std::io::Error::other(e)))?;
-    if let Err(e) = fs::write(dir.join(MANIFEST), manifest) {
+        serde_json::to_vec_pretty(&backup).map_err(|e| io(&dir)(std::io::Error::other(e)))?;
+    if let Err(e) = crate::fs_util::write_atomic(&dir.join(MANIFEST), &manifest) {
         for (from, to) in moved.iter().rev() {
             let _ = fs::rename(to, from);
         }

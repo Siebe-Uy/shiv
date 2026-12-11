@@ -27,15 +27,7 @@ pub struct CachedCatalog {
 /// Worker body: read cached `ETag` if present and within byte bounds.
 fn read_etag(dir: &Path) -> Option<String> {
     let path = dir.join(ETAG_FILE);
-    let file = fs::File::open(path).ok()?;
-    let mut buf = Vec::new();
-    file.take(u64::try_from(MAX_ETAG_BYTES).unwrap_or(u64::MAX) + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() > MAX_ETAG_BYTES {
-        return None;
-    }
-    let s = String::from_utf8(buf).ok()?;
+    let s = shiv_core::fs_util::read_regular_string_limited(&path, MAX_ETAG_BYTES).ok()?;
     let trimmed = s.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
@@ -78,12 +70,12 @@ fn write_atomic_file(
 #[must_use]
 pub fn load_from(dir: &Path) -> Option<CachedCatalog> {
     let path = dir.join(CACHE_FILE);
-    let meta = fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CACHE_BYTES {
+    let file = shiv_core::fs_util::open_regular_untrusted(&path).ok()?;
+    let meta = file.metadata().ok()?;
+    if meta.len() == 0 || meta.len() > MAX_CACHE_BYTES {
         return None;
     }
     let hint = usize::try_from((meta.len() / 900).clamp(64, 32_768)).unwrap_or(2048);
-    let file = fs::File::open(&path).ok()?;
     let limited = file.take(MAX_CACHE_BYTES);
     let mods = parse_catalog_reader(BufReader::with_capacity(64 * 1024, limited), hint).ok()?;
     if mods.is_empty() {
@@ -183,5 +175,32 @@ mod tests {
         let big = fs::File::create(dir.path().join(CACHE_FILE)).unwrap();
         big.set_len(MAX_CACHE_BYTES + 1).unwrap();
         assert!(load_from(dir.path()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_cache_and_etag_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = tempfile::tempdir().unwrap();
+        let mods = vec![sample_mod("1", "Alpha")];
+        save_to(real_dir.path(), Some("\"v9\""), &mods).unwrap();
+
+        std::os::unix::fs::symlink(
+            real_dir.path().join(CACHE_FILE),
+            dir.path().join(CACHE_FILE),
+        )
+        .unwrap();
+        assert!(load_from(dir.path()).is_none());
+
+        fs::remove_file(dir.path().join(CACHE_FILE)).unwrap();
+        fs::copy(
+            real_dir.path().join(CACHE_FILE),
+            dir.path().join(CACHE_FILE),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(real_dir.path().join(ETAG_FILE), dir.path().join(ETAG_FILE))
+            .unwrap();
+        let loaded = load_from(dir.path()).unwrap();
+        assert_eq!(loaded.etag, None);
     }
 }

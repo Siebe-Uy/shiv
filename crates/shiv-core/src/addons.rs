@@ -144,6 +144,11 @@ pub enum AddonsError {
     Full { dir: PathBuf },
 }
 
+#[cfg(all(target_pointer_width = "64", not(windows)))]
+const _: () = assert!(std::mem::size_of::<AddonsError>() <= 40);
+#[cfg(all(target_pointer_width = "64", windows))]
+const _: () = assert!(std::mem::size_of::<AddonsError>() <= 48);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledVpk {
     pub file: PathBuf,
