@@ -1,16 +1,16 @@
 {
   description = "Shiv — a small, native Deadlock mod manager";
 
-  # Same caches as the luxusAi flake: rust-overlay's toolchains come from
-  # nix-community, so `nix develop` is a download, not a compiler run.
+  # Binary caches: rust-overlay toolchains come from nix-community and
+  # prebuilt Shiv packages come from baxter-society.
   nixConfig = {
-    substituters = [
-      "https://cache.nixos.org"
+    extra-substituters = [
       "https://nix-community.cachix.org"
+      "https://baxter-society.cachix.org"
     ];
-    trusted-public-keys = [
-      "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+    extra-trusted-public-keys = [
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
+      "baxter-society.cachix.org-1:le3uet/jxkgxY3mEnUgG3pr1R9f0UPQ+PmX+jaOsPA4="
     ];
   };
 

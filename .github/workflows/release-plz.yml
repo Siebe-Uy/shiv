@@ -61,6 +61,7 @@ jobs:
           tag=$(jq -r '.[0].tag' <<< "$RELEASES")
           test -n "$tag" && test "$tag" != "null"
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+          gh workflow run nix-cache.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
       - name: Run release-plz release-pr
         id: release-pr
         uses: release-plz/action@v0.5

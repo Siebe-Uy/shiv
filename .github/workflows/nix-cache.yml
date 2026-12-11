@@ -1,0 +1,48 @@
+name: Nix Cache
+
+# Builds the Linux flake package and devShell on release tags (and manual runs),
+# pushing newly built store paths to baxter-society.cachix.org.
+# Requires org or repository secret `CACHIX_AUTH_TOKEN`.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: nix-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ github.repository_owner == 'baxter-society' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            system: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            extra-substituters = https://nix-community.cachix.org https://baxter-society.cachix.org
+            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= baxter-society.cachix.org-1:le3uet/jxkgxY3mEnUgG3pr1R9f0UPQ+PmX+jaOsPA4=
+      - name: Setup Cachix
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: baxter-society
+          authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+      - name: Build package and devShell
+        run: |
+          nix build --print-build-logs .#packages.${{ matrix.system }}.default
+          nix build --print-build-logs --no-link .#devShells.${{ matrix.system }}.default

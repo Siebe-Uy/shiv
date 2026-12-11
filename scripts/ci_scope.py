@@ -44,8 +44,13 @@ INERT_FILES = {
     "justfile",
     "flake.lock",
     "flake.nix",
+    "devenv.nix",
+    "devenv.yaml",
+    "devenv.lock",
+    ".envrc",
     ".gitignore",
     ".github/workflows/docs.yml",
+    ".github/workflows/nix-cache.yml",
 }
 
 RELEASE_METADATA_FILES = {
