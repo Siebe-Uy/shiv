@@ -127,6 +127,7 @@
   "settings.game.detected": "Détecté : {{path}}",
   "settings.game.not_found": "Installation Deadlock introuvable automatiquement.",
   "settings.game.override_placeholder": "Chemin personnalisé Deadlock (vide = auto)...",
+  "settings.game.override_hint": "Indiquez votre dossier Deadlock (ex. .../steamapps/common/Deadlock). Choisir game, citadel, addons ou common est détecté automatiquement.",
   "settings.game.apply": "Appliquer",
   "settings.game.reset": "Détection auto",
   "settings.section.trackers": "PROFIL STEAM & TRACKERS",

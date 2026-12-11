@@ -26,6 +26,18 @@ const HEALTH_COOLDOWN: Duration = Duration::from_secs(5);
 const WATCH_POLL: Duration = Duration::from_secs(1);
 const RUNNING_POLL: Duration = Duration::from_secs(2);
 const WATCH_TIMEOUT_SECS: u64 = 180;
+const BLINK_INITIAL_DELAY: Duration = Duration::from_secs(3);
+const BLINK_INTERVAL: Duration = Duration::from_secs(5);
+const BLINK_STEP: Duration = Duration::from_millis(65);
+const BLINK_HOLD: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy)]
+enum EyeBlink {
+    Open { next_at: Instant },
+    Closing { step_at: Instant },
+    Closed { step_at: Instant },
+    Opening { step_at: Instant },
+}
 
 /// UI state backing Launch buttons, health status badge, and `LaunchDialog`.
 #[allow(
@@ -52,6 +64,7 @@ pub(crate) struct LaunchState {
     cancel_flag: Arc<AtomicBool>,
     cancel_signal: Arc<(Mutex<bool>, Condvar)>,
     watching: bool,
+    blink: EyeBlink,
 }
 
 impl LaunchState {
@@ -76,6 +89,71 @@ impl LaunchState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cancel_signal: Arc::new((Mutex::new(false), Condvar::new())),
             watching: false,
+            blink: EyeBlink::Open {
+                next_at: Instant::now() + BLINK_INITIAL_DELAY,
+            },
+        }
+    }
+
+    pub(crate) fn eye_scale_y(&self) -> f32 {
+        if self.running || self.busy {
+            return 1.0;
+        }
+        match self.blink {
+            EyeBlink::Open { .. } => 1.0,
+            EyeBlink::Closing { .. } | EyeBlink::Opening { .. } => 0.42,
+            EyeBlink::Closed { .. } => 0.03,
+        }
+    }
+
+    pub(crate) fn poll_blink(&mut self, now: Instant, tx: &mut rune::Tx) -> bool {
+        if self.running || self.busy {
+            if !matches!(self.blink, EyeBlink::Open { .. }) {
+                self.blink = EyeBlink::Open {
+                    next_at: now + BLINK_INTERVAL,
+                };
+            }
+            return false;
+        }
+        match self.blink {
+            EyeBlink::Open { next_at } if now >= next_at => {
+                self.blink = EyeBlink::Closing {
+                    step_at: now + BLINK_STEP,
+                };
+                tx.wake_after(BLINK_STEP);
+                true
+            }
+            EyeBlink::Open { next_at } => {
+                tx.wake_after(next_at.saturating_duration_since(now));
+                false
+            }
+            EyeBlink::Closing { step_at } if now >= step_at => {
+                self.blink = EyeBlink::Closed {
+                    step_at: now + BLINK_HOLD,
+                };
+                tx.wake_after(BLINK_HOLD);
+                true
+            }
+            EyeBlink::Closed { step_at } if now >= step_at => {
+                self.blink = EyeBlink::Opening {
+                    step_at: now + BLINK_STEP,
+                };
+                tx.wake_after(BLINK_STEP);
+                true
+            }
+            EyeBlink::Opening { step_at } if now >= step_at => {
+                self.blink = EyeBlink::Open {
+                    next_at: now + BLINK_INTERVAL,
+                };
+                tx.wake_after(BLINK_INTERVAL);
+                true
+            }
+            EyeBlink::Closing { step_at }
+            | EyeBlink::Closed { step_at }
+            | EyeBlink::Opening { step_at } => {
+                tx.wake_after(step_at.saturating_duration_since(now));
+                false
+            }
         }
     }
 
@@ -519,7 +597,7 @@ fn launch_split_button<S: 'static>(
             row()
                 .gap(7.0)
                 .center_y()
-                .child(icon(&icons::DEADLOCK_MARK, 15.0).color(fg))
+                .child(icons::deadlock_mark(fg, 16.0, state.eye_scale_y()))
                 .child(text(launch_label).font(type_::LABEL).color(fg)),
         );
     if full_width {
@@ -617,7 +695,7 @@ pub(crate) fn menu_overlay<S: 'static>(
         .cursor(Cursor::Pointer)
         .hover(ui_kit::tint(p, 0.06))
         .press(ui_kit::tint(p, 0.10))
-        .child(icon(&icons::DEADLOCK_MARK, 14.0).color(p.accent))
+        .child(icons::deadlock_mark(p.accent, 14.0, 1.0))
         .child(
             text(i18n::launch_dialog_title())
                 .font(type_::LABEL)
@@ -778,11 +856,11 @@ pub(crate) fn sidebar_panel_collapsed<S: 'static>(
         .border(1.0, if enabled { p.accent } else { p.border })
         .help(launch_tip)
         .label(launch_tip)
-        .child(icon(&icons::DEADLOCK_MARK, 16.0).color(if enabled {
-            p.accent_fg
-        } else {
-            p.text_subtle
-        }));
+        .child(icons::deadlock_mark(
+            if enabled { p.accent_fg } else { p.text_subtle },
+            16.0,
+            state.eye_scale_y(),
+        ));
     if enabled {
         play_btn = play_btn
             .cursor(Cursor::Pointer)

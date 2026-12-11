@@ -126,6 +126,30 @@ jobs:
           name: windows
           path: dist/*
 
+  # Optional macOS .app bundle build (disabled until macOS releases are needed;
+  # uncomment this job and add `macos` to `publish.needs` below to enable).
+  # macos:
+  #   runs-on: macos-15
+  #   timeout-minutes: 45
+  #   steps:
+  #     - uses: actions/checkout@v7
+  #     - name: Rust toolchain
+  #       run: rustup show active-toolchain
+  #     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+  #       with:
+  #         shared-key: "release-macos"
+  #         cache-on-failure: true
+  #     - name: Build .app bundle
+  #       run: |
+  #         version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/shiv-rune/Cargo.toml | head -1)
+  #         if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
+  #         packaging/build-macos-app.sh "$version"
+  #         (cd dist && ditto -c -k --sequesterRsrc --keepParent Shiv.app "Shiv-$version-macos.zip" && sha256sum "Shiv-$version-macos.zip" > "Shiv-$version-macos.zip.sha256")
+  #     - uses: actions/upload-artifact@v7
+  #       with:
+  #         name: macos
+  #         path: dist/Shiv-*.zip*
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [appimage, flatpak, windows]

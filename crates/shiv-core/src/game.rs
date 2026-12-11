@@ -46,8 +46,10 @@ impl GamePaths {
     }
 }
 
-/// Validate a user-selected Deadlock install folder (accepting either the
-/// `Deadlock` root, `Deadlock/game`, or `Deadlock/game/citadel`).
+/// Validate a user-selected Deadlock install folder (accepting `Deadlock`,
+/// `Deadlock/game`, `Deadlock/game/citadel`, one subfolder inside `citadel`
+/// such as `addons` or `cfg`, or the parent folder containing `Deadlock` such
+/// as `steamapps/common`).
 ///
 /// # Errors
 ///
@@ -77,7 +79,20 @@ pub fn validate_root(path: &Path) -> Result<GamePaths, String> {
         && let Some(root) = given.parent()
     {
         candidates.push(root.to_path_buf());
+    } else if let Some(citadel_dir) = given.parent()
+        && citadel_dir
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("citadel"))
+        && let Some(game_dir) = citadel_dir.parent()
+        && game_dir
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("game"))
+        && let Some(root) = game_dir.parent()
+    {
+        candidates.push(root.to_path_buf());
     }
+    candidates.push(given.join("Deadlock"));
+    candidates.push(given.join("deadlock"));
     for root in candidates {
         let paths = GamePaths::from_root(root);
         if paths.gameinfo.is_file() {
@@ -446,15 +461,22 @@ mod tests {
     #[test]
     fn validate_root_normalizes_root_game_or_citadel_and_rejects_invalid() {
         let dir = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
         let root = dir.path().join("Deadlock");
         let citadel = root.join("game").join("citadel");
-        std::fs::create_dir_all(&citadel).unwrap();
+        let addons = citadel.join("addons");
+        let cfg = citadel.join("cfg");
+        std::fs::create_dir_all(&addons).unwrap();
+        std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(citadel.join("gameinfo.gi"), "\"GameInfo\" {}\n").unwrap();
 
         assert_eq!(validate_root(&root).unwrap().root, root);
         assert_eq!(validate_root(&root.join("game")).unwrap().root, root);
         assert_eq!(validate_root(&citadel).unwrap().root, root);
+        assert_eq!(validate_root(&addons).unwrap().root, root);
+        assert_eq!(validate_root(&cfg).unwrap().root, root);
+        assert_eq!(validate_root(dir.path()).unwrap().root, root);
         assert!(validate_root(Path::new("")).is_err());
-        assert!(validate_root(dir.path()).is_err());
+        assert!(validate_root(empty.path()).is_err());
     }
 }

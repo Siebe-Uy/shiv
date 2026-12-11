@@ -9,8 +9,8 @@ use shiv_app::runtime::{open_system_link, spawn_open_link};
 
 use super::kit::{
     CARD_RADIUS, ChipTone, GROUP_CAPS, HELPER, INSET, MONO_SMALL, ROW_LABEL, ROW_LABEL_MED, card,
-    disclosure_row, page, row_frame, section, setting_row, setting_row_leading, state_chip,
-    switch_control, tint,
+    disclosure_row, footnote, page, row_frame, section, setting_row, setting_row_leading,
+    state_chip, switch_control, tint,
 };
 use super::{Hooks, MICRO_MONO, ViewCtx};
 use crate::i18n;
@@ -147,7 +147,10 @@ fn game_folder_section<S: 'static>(ctx: &ViewCtx<'_>, hooks: &Hooks<S>) -> El {
 
     section(
         i18n::settings_label_game_folder(),
-        [card([status_row, override_col], p)],
+        [
+            card([status_row, override_col], p),
+            footnote(i18n::game_override_hint(), p),
+        ],
         p,
     )
 }

@@ -133,6 +133,7 @@
   "settings.game.detected": "Найдена: {{path}}",
   "settings.game.not_found": "Папка Deadlock не найдена автоматически.",
   "settings.game.override_placeholder": "Путь к Deadlock вручную (пусто = авто)...",
+  "settings.game.override_hint": "Укажите папку Deadlock (например, .../steamapps/common/Deadlock). Папки game, citadel, addons или common распознаются автоматически.",
   "settings.game.apply": "Применить",
   "settings.game.reset": "Автопоиск",
   "settings.section.trackers": "ПРОФИЛЬ STEAM И ТРЕКЕРЫ",

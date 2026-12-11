@@ -1214,6 +1214,9 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.complock.drain_completed();
+    if s.boot.is_live() && matches!(s.probe, ActiveProbe::None) {
+        changed |= s.launch.poll_blink(std::time::Instant::now(), tx);
+    }
     if s.settings_ui.theme_picker.has_pending_timer() {
         changed |= s.dispatch_theme_picker(
             ThemePickerEvent::Tick {
