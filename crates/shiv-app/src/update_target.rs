@@ -62,7 +62,7 @@ pub fn detect_target() -> Target {
 }
 
 fn is_valid_appimage_env(raw: &str) -> bool {
-    !raw.is_empty() && !raw.contains('\0') && Path::new(raw).is_absolute()
+    !raw.is_empty() && !raw.contains('\0') && (raw.starts_with('/') || Path::new(raw).is_absolute())
 }
 
 /// Pure classifier given candidate executable path, `APPIMAGE`, and `FLATPAK_ID` presence.
