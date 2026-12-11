@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+## [0.28.0](https://github.com/baxter-society/shiv/compare/v0.27.1...v0.28.0) - 2026-12-11
+
+### Features
+- *(crosshair)* add selectable zoom levels and zoom backdrop with reticle
+- *(ui)* add blinking Deadlock launch emblem, folder override hint, and macOS bundle
+- upgrade Rune to 7415d795 and pre-1.0 codebase overhaul ([#88](https://github.com/baxter-society/shiv/pull/88))
 ## [0.27.1](https://github.com/baxter-society/shiv/compare/v0.27.0...v0.27.1) - 2026-12-11
 
 ### Fixes
