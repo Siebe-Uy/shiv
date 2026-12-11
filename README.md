@@ -111,6 +111,17 @@ nix.settings = {
 };
 ```
 
+If you prefer the self-updating AppImage on NixOS, enable `programs.appimage` in `configuration.nix`:
+
+```nix
+programs.appimage = {
+  enable = true;
+  binfmt = true;
+};
+```
+
+Or run it once without modifying your config: `nix run nixpkgs#appimage-run -- ./Shiv-*-x86_64.AppImage`.
+
 ### Arch Linux (AUR)
 
 Not published yet (AUR registration is paused). Use the AppImage above or build from `packaging/aur/`.

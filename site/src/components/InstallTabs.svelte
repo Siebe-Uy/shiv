@@ -5,6 +5,7 @@
   import {
     detectPlatform,
     getInstallMethods,
+    type CommandBlock,
     type DetectedPlatform,
     type InstallMethod,
   } from '../data/landing';
@@ -25,7 +26,8 @@
   const methods = $derived(getInstallMethods(version, repoUrl));
   let activeTab = $state<InstallMethod['id']>('linux');
   let detected = $state<DetectedPlatform | null>(null);
-  let copiedId = $state<InstallMethod['id'] | null>(null);
+  let copiedId = $state<string | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   onMount(() => {
     if (typeof navigator === 'undefined') {
@@ -42,22 +44,23 @@
     }
   });
 
-  async function copyCommands(method: InstallMethod) {
-    if (!method.commands) {
-      return;
-    }
+  async function copyBlock(block: CommandBlock) {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(method.commands);
+        await navigator.clipboard.writeText(block.code);
       }
-      copiedId = method.id;
-      setTimeout(() => {
-        if (copiedId === method.id) {
+      copiedId = block.id;
+      if (copyTimer) {
+        clearTimeout(copyTimer);
+      }
+      copyTimer = setTimeout(() => {
+        if (copiedId === block.id) {
           copiedId = null;
         }
+        copyTimer = null;
       }, 2000);
     } catch {
-      copiedId = method.id;
+      copiedId = block.id;
     }
   }
 </script>
@@ -79,15 +82,6 @@
       <TabsPanel class={styles.panel} value={method.id}>
         <div class={styles.panelHeader}>
           <p class={styles.summary}>{method.summary}</p>
-          {#if method.commands}
-            <Button
-              class={styles.copyBtn}
-              aria-label={`Copy ${method.label} commands`}
-              onclick={() => copyCommands(method)}
-            >
-              {copiedId === method.id ? `Copied ${method.label}` : `Copy ${method.label}`}
-            </Button>
-          {/if}
         </div>
 
         {#if method.downloads && method.downloads.length > 0}
@@ -114,8 +108,57 @@
           </div>
         {/if}
 
-        {#if method.commands}
-          <pre class={styles.codeBlock}><code>{method.commands}</code></pre>
+        {#if method.blocks && method.blocks.length > 0}
+          <div class={styles.blockStack}>
+            {#each method.blocks as block (block.id)}
+              <div class={styles.codeGroup}>
+                <span class={styles.blockLabel}>{block.label}</span>
+                <div class={styles.codeBox}>
+                  <pre class={styles.codeBlock}><code>{block.code}</code></pre>
+                  <Button
+                    class={styles.copyIconBtn}
+                    aria-label={copiedId === block.id ? `Copied ${block.label}` : `Copy ${block.label}`}
+                    title={copiedId === block.id ? 'Copied' : 'Copy'}
+                    data-copied={copiedId === block.id ? 'true' : undefined}
+                    onclick={() => copyBlock(block)}
+                  >
+                    {#if copiedId === block.id}
+                      <svg
+                        class={styles.copyIcon}
+                        viewBox="0 0 24 24"
+                        width="16"
+                        height="16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    {:else}
+                      <svg
+                        class={styles.copyIcon}
+                        viewBox="0 0 24 24"
+                        width="16"
+                        height="16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.75"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                      </svg>
+                    {/if}
+                  </Button>
+                </div>
+              </div>
+            {/each}
+          </div>
         {/if}
 
         <p class={styles.note}>{method.note}</p>
