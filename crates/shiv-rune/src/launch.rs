@@ -827,44 +827,85 @@ pub(crate) fn sidebar_panel_collapsed<S: 'static>(
 }
 
 /// Renders compact Top Bar Launch split button + pre-launch health indicator.
-pub(crate) fn topbar_controls<S: 'static>(state: &LaunchState, p: &Palette, hooks: Hooks<S>) -> El {
+pub(crate) fn topbar_controls<S: 'static>(
+    state: &LaunchState,
+    compact: bool,
+    p: &Palette,
+    hooks: Hooks<S>,
+) -> El {
     let mut r = row().gap(8.0).center_y();
-    if state.problem_count() > 0 {
-        r = r.child(
-            el().key("top-launch-review")
-                .cursor(Cursor::Pointer)
-                .px(8.0)
-                .py(5.0)
-                .radius(radius::SM)
-                .fill(p.danger_soft)
-                .border(1.0, p.danger.alpha(0.45))
-                .child(
-                    row()
-                        .gap(5.0)
-                        .center_y()
-                        .child(el().size(6.0, 6.0).radius(3.0).fill(p.danger))
-                        .child(
-                            text(i18n::launch_problems(state.problem_count()))
-                                .font(MICRO_MONO)
-                                .color(p.danger),
-                        ),
-                )
-                .on_press(move |s: &mut S| open_review(s, hooks)),
-        );
+    let count = state.problem_count();
+    if count > 0 {
+        if compact {
+            let tip = i18n::launch_problems(count);
+            r = r.child(
+                el().key("top-launch-review")
+                    .size(32.0, 32.0)
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .radius(radius::SM)
+                    .fill(p.danger_soft)
+                    .border(1.0, p.danger.alpha(0.45))
+                    .hover_fill(p.danger.alpha(0.24))
+                    .label(tip.clone())
+                    .help(tip)
+                    .child(icon(&icons::ALERT, 15.0).color(p.danger))
+                    .on_press(move |s: &mut S| open_review(s, hooks)),
+            );
+        } else {
+            r = r.child(
+                el().key("top-launch-review")
+                    .cursor(Cursor::Pointer)
+                    .px(8.0)
+                    .py(5.0)
+                    .radius(radius::SM)
+                    .fill(p.danger_soft)
+                    .border(1.0, p.danger.alpha(0.45))
+                    .child(
+                        row()
+                            .gap(5.0)
+                            .center_y()
+                            .child(el().size(6.0, 6.0).radius(3.0).fill(p.danger))
+                            .child(
+                                text(i18n::launch_problems(count))
+                                    .font(MICRO_MONO)
+                                    .color(p.danger),
+                            ),
+                    )
+                    .on_press(move |s: &mut S| open_review(s, hooks)),
+            );
+        }
     }
     if state.waiting {
-        r = r.child(
-            el().key("top-launch-cancel")
-                .cursor(Cursor::Pointer)
-                .px(6.0)
-                .py(4.0)
-                .child(
-                    text(i18n::launch_cancel())
-                        .font(type_::LABEL)
-                        .color(p.text_muted),
-                )
-                .on_press(move |s: &mut S| cancel_launch(s, hooks)),
-        );
+        if compact {
+            r = r.child(
+                el().key("top-launch-cancel")
+                    .size(32.0, 32.0)
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .radius(radius::SM)
+                    .fill(p.pill)
+                    .border(1.0, p.border)
+                    .hover_fill(p.pill_hover)
+                    .label(i18n::launch_cancel())
+                    .help(i18n::launch_cancel())
+                    .child(icon(&icons::CLOSE, 14.0).color(p.text_muted))
+                    .on_press(move |s: &mut S| cancel_launch(s, hooks)),
+            );
+        } else {
+            r = r.child(
+                el().key("top-launch-cancel")
+                    .cursor(Cursor::Pointer)
+                    .px(6.0)
+                    .py(4.0)
+                    .child(
+                        text(i18n::launch_cancel())
+                            .font(type_::LABEL)
+                            .color(p.text_muted),
+                    )
+                    .on_press(move |s: &mut S| cancel_launch(s, hooks)),
+            );
+        }
     }
     r.child(launch_split_button(
         "top-launch-btn",
