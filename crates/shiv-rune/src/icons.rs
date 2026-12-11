@@ -456,3 +456,52 @@ pub(crate) static UPDATE_ARROW: Icon = Icon {
     view: 20.0,
     body: r#"<path d="M10 3.5V12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="m6.5 8.5 3.5 3.5 3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 15.5h11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
+
+/// Pin window always-on-top icon.
+pub(crate) static PIN: Icon = Icon {
+    name: "shiv-pin",
+    view: 16.0,
+    body: r#"<path d="M5.5 2.5h5M6 2.5v3.8L4.2 8.8v1.2h7.6V8.8L10 6.3V2.5M8 10v4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Magnifying glass zoom-in icon.
+pub(crate) static ZOOM_IN: Icon = Icon {
+    name: "shiv-zoom-in",
+    view: 16.0,
+    body: r#"<circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M10.4 10.4 13.5 13.5M7 5v4M5 7h4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+
+/// Magnifying glass zoom-out icon.
+pub(crate) static ZOOM_OUT: Icon = Icon {
+    name: "shiv-zoom-out",
+    view: 16.0,
+    body: r#"<circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M10.4 10.4 13.5 13.5M5 7h4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+
+/// Console terminal prompt icon.
+pub(crate) static TERMINAL: Icon = Icon {
+    name: "shiv-terminal",
+    view: 16.0,
+    body: r#"<rect x="2" y="3" width="12" height="10" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.75 6.25 6.75 8l-2 1.75M8.25 10h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Clipboard paste icon.
+pub(crate) static CLIPBOARD_PASTE: Icon = Icon {
+    name: "shiv-clipboard-paste",
+    view: 16.0,
+    body: r#"<rect x="5.75" y="2" width="4.5" height="2.5" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.75 3.25H4a1 1 0 0 0-1 1v8.75a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4.25a1 1 0 0 0-1-1h-1.75" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M6 8.25h4M8 6.25v4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+};
+
+/// Plus icon.
+pub(crate) static PLUS: Icon = Icon {
+    name: "shiv-plus",
+    view: 16.0,
+    body: r#"<path d="M8 3.25v9.5M3.25 8h9.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>"#,
+};
+
+/// Circle-close / clear-active icon.
+pub(crate) static X_CIRCLE: Icon = Icon {
+    name: "shiv-x-circle",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="m6 6 4 4m0-4-4 4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+};

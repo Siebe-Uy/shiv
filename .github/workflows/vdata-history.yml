@@ -1,0 +1,73 @@
+name: Publish Repair VData History
+
+# Publishes signed `vdata-history.bin.lzma2` and `.minisig` to the rolling
+# `repair-data` release (with `--latest=false` and a non-`v*` tag so it
+# never triggers `release.yml` or app self-update notifications). Existing Shiv
+# installs verify it against `UPDATE_PUBLIC_KEY` and update on demand without
+# an app release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/shiv-repair/assets/vdata-history.bin.lzma2"
+      - ".github/workflows/vdata-history.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: "vdata-history-publish"
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate packed VData history asset
+        run: |
+          python3 -c '
+          import sys
+          sys.path.insert(0, "scripts")
+          import pack_vdata_history
+          from pathlib import Path
+          packed = Path("crates/shiv-repair/assets/vdata-history.bin.lzma2").read_bytes()
+          raw, dict_size = pack_vdata_history.unpack_bytes(packed)
+          assert raw.startswith(b"DMMVDH0"), f"unexpected magic: {raw[:8]!r}"
+          print(f"validated packed={len(packed)} raw={len(raw)} dict={dict_size}")
+          '
+      - name: Sign VData history asset
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          test -n "$MINISIGN_SECRET_KEY"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          mkdir -p "$RUNNER_TEMP/dist"
+          cp crates/shiv-repair/assets/vdata-history.bin.lzma2 "$RUNNER_TEMP/dist/vdata-history.bin.lzma2"
+          umask 077
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
+          minisign -S -W -s "$RUNNER_TEMP/minisign.key" \
+            -m "$RUNNER_TEMP/dist/vdata-history.bin.lzma2" \
+            -x "$RUNNER_TEMP/dist/vdata-history.bin.lzma2.minisig"
+          rm -f "$RUNNER_TEMP/minisign.key"
+          ls -la "$RUNNER_TEMP/dist/"
+      - name: Publish to rolling repair-data release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset="$RUNNER_TEMP/dist/vdata-history.bin.lzma2"
+          sig="$RUNNER_TEMP/dist/vdata-history.bin.lzma2.minisig"
+          if gh release view repair-data --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Upload payload before signature so clients never see a new signature over the old payload.
+            gh release upload repair-data "$asset" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload repair-data "$sig" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create repair-data "$asset" "$sig" \
+              --latest=false \
+              --title "Repair VData History" \
+              --notes "Signed historical VData fingerprint index downloaded on demand by Shiv Mod Repair." \
+              --repo "$GITHUB_REPOSITORY"
+          fi

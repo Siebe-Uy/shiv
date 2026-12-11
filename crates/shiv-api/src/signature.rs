@@ -12,6 +12,31 @@ use crate::error::ApiError;
 
 const CHUNK: usize = 64 * 1024;
 
+/// Verify that `bytes` carry a valid minisign signature (`signature_text`,
+/// the contents of its `.minisig`) made by `public_key` (minisign base64).
+///
+/// # Errors
+///
+/// [`ApiError::Signature`] when the key or signature is malformed, was made
+/// by another key, or does not match `bytes`.
+pub fn verify_release_signature_bytes(
+    public_key: &str,
+    signature_text: &str,
+    bytes: &[u8],
+) -> Result<(), ApiError> {
+    let key = PublicKey::from_base64(public_key.trim())
+        .map_err(|e| ApiError::Signature(format!("update signing key: {e}")))?;
+    let signature = Signature::decode(signature_text)
+        .map_err(|e| ApiError::Signature(format!("release signature: {e}")))?;
+    let mut verifier = key
+        .verify_stream(&signature)
+        .map_err(|e| ApiError::Signature(e.to_string()))?;
+    verifier.update(bytes);
+    verifier
+        .finalize()
+        .map_err(|e| ApiError::Signature(e.to_string()))
+}
+
 /// Verify that `file` carries a valid minisign signature (`signature_text`,
 /// the contents of its `.minisig`) made by `public_key` (minisign base64).
 ///
@@ -95,5 +120,18 @@ ZkTa++MmhOBcrttp1QetndcVoJSEe9a4AK3lyrnjqRnMZtd1ic4dF0MJ3mZbfZEKws4rkhGtZ9gfat+h
         let (_dir, path) = staged(CONTENT);
         assert!(verify_release_signature(KEY, "not a signature", &path).is_err());
         assert!(verify_release_signature("", SIGNATURE, &path).is_err());
+    }
+
+    #[test]
+    fn verify_bytes_accepts_signed_and_rejects_tampered_or_wrong_key() {
+        verify_release_signature_bytes(KEY, SIGNATURE, CONTENT).unwrap();
+        assert!(matches!(
+            verify_release_signature_bytes(KEY, SIGNATURE, b"shiv release bytez"),
+            Err(ApiError::Signature(_))
+        ));
+        assert!(matches!(
+            verify_release_signature_bytes(OTHER_KEY, SIGNATURE, CONTENT),
+            Err(ApiError::Signature(_))
+        ));
     }
 }

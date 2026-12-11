@@ -2,6 +2,9 @@
 //! single/batch/custom-resolution applies, opt-out toggling, mod disabling,
 //! combined compatibility review, folder health repairs, backup management, and clipboard export.
 
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
 use shiv_app::game_locator::{game_running_here, locate_game};
 use shiv_app::runtime::{open_system_folder, release_freed_memory, spawn_worker};
 use shiv_core::addons;
@@ -11,11 +14,14 @@ use shiv_core::install::InstallGuard;
 use shiv_core::mount::fix_addons_mount;
 use shiv_core::sidecar;
 use shiv_repair::{
-    BackupSummary, CombinedReview, FixReport, LocalizationResolution, ModId, RemoveReport,
-    RestoreReport, ScanReport, StateSignature, analyze_combined, apply_with_progress, backups_dir,
-    delete_backup_with, format_diagnostics_json, game_build, list_backups, remove_package_with,
+    BackupSummary, CombinedReview, FixReport, LocalizationResolution,
+    MAX_VDATA_HISTORY_PACKED_BYTES, ModId, RemoveReport, RestoreReport, ScanReport, StateSignature,
+    VDATA_HISTORY_ASSET_NAME, VDATA_HISTORY_SIG_NAME, analyze_combined, apply_with_progress,
+    backups_dir, default_vdata_history_cache_path, default_vdata_history_sig_path,
+    delete_backup_with, format_diagnostics_json, game_build, has_valid_signed_vdata_history,
+    list_backups, remove_package_with, remove_unverified_vdata_history,
     restore_backup_by_name_with, restore_last_with, save_resolutions, scan_with_progress,
-    set_mod_opted_out, state_signature,
+    set_mod_opted_out, state_signature, sync_signed_vdata_history_at,
 };
 
 use super::{ConfirmAction, Hooks, ProgressState, RepairPhase};
@@ -46,6 +52,82 @@ enum ActionResult {
     },
 }
 
+#[derive(Clone, Copy)]
+struct VdataSyncState {
+    last_checked: Option<Instant>,
+    last_failed: Option<Instant>,
+}
+
+/// Worker body: keeps the minisign-verified `VData` history cache synced against
+/// the `repair-data` release before scanning or applying repairs.
+pub(crate) fn ensure_vdata_history_ready() {
+    const REFRESH_INTERVAL: Duration = Duration::from_hours(6);
+    const FAILURE_BACKOFF: Duration = Duration::from_secs(60);
+    static SYNC_STATE: Mutex<VdataSyncState> = Mutex::new(VdataSyncState {
+        last_checked: None,
+        last_failed: None,
+    });
+
+    let (Some(cache_path), Some(sig_path)) = (
+        default_vdata_history_cache_path(),
+        default_vdata_history_sig_path(),
+    ) else {
+        return;
+    };
+    let verify = |bytes: &[u8], sig: &str| {
+        shiv_api::verify_release_signature_bytes(shiv_api::UPDATE_PUBLIC_KEY, sig, bytes)
+            .map_err(|e| e.to_string())
+    };
+    let snapshot = {
+        let state = SYNC_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        *state
+    };
+    if snapshot
+        .last_checked
+        .is_some_and(|at| at.elapsed() < REFRESH_INTERVAL)
+        && has_valid_signed_vdata_history(&cache_path, &sig_path, verify)
+    {
+        return;
+    }
+    if snapshot
+        .last_failed
+        .is_some_and(|at| at.elapsed() < FAILURE_BACKOFF)
+    {
+        remove_unverified_vdata_history(&cache_path, &sig_path, verify);
+        return;
+    }
+
+    let sig_url = shiv_api::repair_data_asset_url(VDATA_HISTORY_SIG_NAME);
+    let asset_url = shiv_api::repair_data_asset_url(VDATA_HISTORY_ASSET_NAME);
+    let user_agent = format!("shiv/{}", env!("CARGO_PKG_VERSION"));
+    match sync_signed_vdata_history_at(
+        &cache_path,
+        &sig_path,
+        || shiv_api::asset_signature(&sig_url).map_err(|e| e.to_string()),
+        || {
+            shiv_api::release_asset_bytes(&asset_url, &user_agent, MAX_VDATA_HISTORY_PACKED_BYTES)
+                .map_err(|e| e.to_string())
+        },
+        verify,
+    ) {
+        Ok(_) => {
+            let mut state = SYNC_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            state.last_checked = Some(Instant::now());
+            state.last_failed = None;
+        }
+        Err(err) => {
+            {
+                let mut state = SYNC_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+                state.last_failed = Some(Instant::now());
+            }
+            remove_unverified_vdata_history(&cache_path, &sig_path, verify);
+            shiv_app::log::line(format!(
+                "Could not sync signed VData history ({err}); keeping any existing verified cache"
+            ));
+        }
+    }
+}
+
 pub(crate) fn scan_if_needed<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) {
     let write = hooks.write;
     if write(s).phase.is_scanning_or_busy() {
@@ -72,6 +154,7 @@ pub(crate) fn scan_if_needed<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>
             if prev_sig.as_ref() == Some(&sig) {
                 return Ok(None);
             }
+            ensure_vdata_history_ready();
             let build = game_build(&paths);
             let report = scan_with_progress(&paths, build.unwrap_or(0), &|prog| {
                 let label = i18n::repair_progress_checking(prog.checked, prog.total);
@@ -195,6 +278,7 @@ fn run_apply_targets<S: 'static>(
             if let Some(ref res) = drafts {
                 save_resolutions(&paths, res).map_err(|e| e.to_string())?;
             }
+            ensure_vdata_history_ready();
             let report = apply_with_progress(
                 &paths,
                 &ids,
@@ -390,6 +474,7 @@ pub(crate) fn toggle_original_files<S: 'static>(
             }
             set_mod_opted_out(&paths, &mod_id, opt_out).map_err(|e| e.to_string())?;
             if was_fixed || !opt_out {
+                ensure_vdata_history_ready();
                 let rep =
                     apply_with_progress(&paths, &target_ids, None, game_running_here, &|_| {})
                         .map_err(|e| e.to_string())?;
@@ -548,6 +633,7 @@ pub(crate) fn run_bulk_original_files<S: 'static>(s: &mut S, hooks: Hooks<S>) {
                 set_mod_opted_out(&paths, id, true).map_err(|e| e.to_string())?;
             }
             if had_fixed {
+                ensure_vdata_history_ready();
                 let rep =
                     apply_with_progress(&paths, &target_ids, None, game_running_here, &|_| {})
                         .map_err(|e| e.to_string())?;
@@ -614,6 +700,7 @@ pub(crate) fn load_combined_review<S: 'static>(s: &mut S, hooks: Hooks<S>) {
         "shiv-rune-repair-review",
         move || -> Result<CombinedReview, String> {
             let paths = locate_game().map_err(|e| e.to_string())?;
+            ensure_vdata_history_ready();
             let review = analyze_combined(&paths, &selected, &|prog| {
                 let label = i18n::repair_stage_label(prog.stage, prog.checked, prog.total);
                 let frac = progress_frac(prog.checked as usize, prog.total as usize);

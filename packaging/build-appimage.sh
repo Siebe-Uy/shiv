@@ -39,9 +39,9 @@ ARCH=x86_64 LINUXDEPLOY_OUTPUT_VERSION="$version" \
 out="$root/dist/Shiv-$version-x86_64.AppImage"
 mv ./*.AppImage "$out"
 size_bytes="$(stat -c%s "$out")"
-max_bytes=$((25 * 1024 * 1024))
+max_bytes=$((22 * 1024 * 1024))
 if (( size_bytes > max_bytes )); then
-  echo "error: AppImage size ${size_bytes} bytes exceeds 25 MiB gate (${max_bytes})" >&2
+  echo "error: AppImage size ${size_bytes} bytes exceeds 22 MiB gate (${max_bytes})" >&2
   exit 1
 fi
 (cd "$root/dist" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")

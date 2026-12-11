@@ -6,7 +6,7 @@
 //! [`API_ORIGIN`] and [`ASSET_ORIGINS`].
 
 use crate::error::ApiError;
-use crate::http::{get_with_redirects, shared_api_agent};
+use crate::http::{get_with_redirects, shared_api_agent, shared_download_agent};
 
 /// The repository Shiv's releases are published to.
 pub const UPDATES_REPO: &str = "baxter-society/shiv";
@@ -30,6 +30,9 @@ pub const ASSET_ORIGINS: &[&str] = &[
 
 /// The origin CompLock's GitHub Pages mirror is fetched from.
 pub const COMPLOCK_MIRROR_ORIGIN: &str = "https://baxter-society.github.io";
+
+/// Rolling non-app release tag publishing signed Mod Repair assets.
+pub const REPAIR_DATA_TAG: &str = "repair-data";
 
 /// A release answer with its asset list stays far under this.
 const RELEASE_JSON_LIMIT: u64 = 2 * 1024 * 1024;
@@ -231,11 +234,44 @@ pub fn complock_mirror_text(url: &str, user_agent: &str, limit: u64) -> Result<S
     pinned_text(url, &[COMPLOCK_MIRROR_ORIGIN.to_owned()], user_agent, limit)
 }
 
+/// Download URL for `file_name` in the rolling [`REPAIR_DATA_TAG`] release.
+#[must_use]
+pub fn repair_data_asset_url(file_name: &str) -> String {
+    format!("https://github.com/{UPDATES_REPO}/releases/download/{REPAIR_DATA_TAG}/{file_name}")
+}
+
+/// Download a binary release asset (such as `vdata-history.bin.lzma2`), pinned
+/// to [`ASSET_ORIGINS`] on every hop and capped at `limit` bytes.
+///
+/// # Errors
+///
+/// [`ApiError::Http`] for a non-2xx answer; [`ApiError::Network`] for a
+/// transport failure or a body exceeding `limit`; [`ApiError::RedirectRefused`]
+/// when `url` or any redirect target sits outside [`ASSET_ORIGINS`].
+pub fn release_asset_bytes(url: &str, user_agent: &str, limit: u64) -> Result<Vec<u8>, ApiError> {
+    pinned_bytes(url, &asset_origins(), user_agent, limit)
+}
+
 fn asset_origins() -> Vec<String> {
     ASSET_ORIGINS
         .iter()
         .map(|origin| (*origin).to_owned())
         .collect()
+}
+
+fn pinned_bytes(
+    url: &str,
+    origins: &[String],
+    user_agent: &str,
+    limit: u64,
+) -> Result<Vec<u8>, ApiError> {
+    let agent = shared_download_agent();
+    let mut resp = get_with_redirects(&agent, url, &[("user-agent", user_agent)], Some(origins))?;
+    resp.body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|e| ApiError::Network(e.to_string()))
 }
 
 fn pinned_text(
@@ -409,6 +445,7 @@ mod tests {
         assert!(!tag_is_newer("v0.6.1-rc1", "0.6.0"));
         assert!(!tag_is_newer("complock-data", "0.6.1"));
         assert!(!tag_is_newer("complock-data", "0.0.0"));
+        assert!(!tag_is_newer("repair-data", "0.6.0"));
         assert!(!tag_is_newer("latest", "0.6.0"));
         assert!(!tag_is_newer("", "0.6.0"));
         assert!(!tag_is_newer("v0.6.1", "dev"));
@@ -557,5 +594,52 @@ mod tests {
                 "expected refused: {refused}"
             );
         }
+    }
+
+    #[test]
+    fn repair_data_asset_url_is_pinned_to_asset_origins() {
+        let url = repair_data_asset_url("vdata-history.bin.lzma2");
+        assert_eq!(
+            url,
+            "https://github.com/baxter-society/shiv/releases/download/repair-data/vdata-history.bin.lzma2"
+        );
+        assert!(crate::native::origin_allowed(&url, &asset_origins()));
+    }
+
+    #[test]
+    fn release_asset_bytes_enforces_origin_and_size_caps() {
+        let err = release_asset_bytes(
+            "https://evil.example/baxter-society/shiv/releases/download/repair-data/vdata-history.bin.lzma2",
+            "shiv",
+            1024,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ApiError::RedirectRefused(_)), "{err:?}");
+
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("stub");
+        let origin = format!("http://{}", server.server_addr().to_ip().expect("ip"));
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok(req) = server.recv() else { return };
+                let resp = match req.url() {
+                    "/ok.bin" => {
+                        tiny_http::Response::from_data(vec![1u8, 2, 3, 4]).with_status_code(200)
+                    }
+                    "/big.bin" => {
+                        tiny_http::Response::from_data(vec![7u8; 32]).with_status_code(200)
+                    }
+                    _ => tiny_http::Response::from_string("").with_status_code(404),
+                };
+                let _ = req.respond(resp);
+            }
+        });
+        let origins = vec![origin.clone()];
+
+        let ok = pinned_bytes(&format!("{origin}/ok.bin"), &origins, "shiv", 16)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ok, vec![1u8, 2, 3, 4]);
+
+        let too_big = pinned_bytes(&format!("{origin}/big.bin"), &origins, "shiv", 8).unwrap_err();
+        assert!(matches!(too_big, ApiError::Network(_)), "{too_big:?}");
     }
 }

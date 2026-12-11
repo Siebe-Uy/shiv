@@ -323,6 +323,14 @@ impl State {
         }
     }
 
+    pub(crate) fn toggle_always_on_top(&mut self) {
+        let next = !self.crosshair.always_on_top;
+        self.crosshair.always_on_top = next;
+        if let Some(win) = &self.window_handle {
+            win.set_always_on_top(next);
+        }
+    }
+
     pub(crate) fn set_nav_layout(&mut self, layout: NavLayout) {
         if self.app_settings.nav_layout != layout {
             self.app_settings.nav_layout = layout;

@@ -712,7 +712,7 @@ fn load_history(dir: &Path) -> VdataHistoryIndex {
 }
 
 /// Replace `path` with `bytes` through a synced temp file in the same folder.
-fn write_atomic(
+pub(crate) fn write_atomic(
     path: &Path,
     bytes: &[u8],
     permissions: Option<fs::Permissions>,

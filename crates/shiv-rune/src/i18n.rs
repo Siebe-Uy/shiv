@@ -1871,148 +1871,104 @@ pub(crate) fn conflict_swap_for_new() -> &'static str {
 
 // ---- Crosshair ----
 
-pub(crate) fn crosshair_origin_not_loaded() -> &'static str {
-    tr(k!("crosshair.origin.not_loaded"))
-}
-
-pub(crate) fn crosshair_origin_loaded_steam() -> &'static str {
-    tr(k!("crosshair.origin.loaded_steam"))
-}
-
-pub(crate) fn crosshair_origin_default_preset() -> &'static str {
-    tr(k!("crosshair.origin.default_preset"))
-}
-
-pub(crate) fn crosshair_origin_load_failed() -> &'static str {
-    tr(k!("crosshair.origin.load_failed"))
-}
-
-pub(crate) fn crosshair_origin_applied() -> &'static str {
-    tr(k!("crosshair.origin.applied"))
+tr_fns! {
+    crosshair_origin_not_loaded => "crosshair.origin.not_loaded",
+    crosshair_origin_loaded_steam => "crosshair.origin.loaded_steam",
+    crosshair_origin_loaded_game => "crosshair.origin.loaded_game",
+    crosshair_origin_default_preset => "crosshair.origin.default_preset",
+    crosshair_origin_load_failed => "crosshair.origin.load_failed",
+    crosshair_origin_applied => "crosshair.origin.applied",
+    crosshair_apply => "crosshair.apply",
+    crosshair_reset => "crosshair.reset",
+    crosshair_import_game => "crosshair.import_game",
+    crosshair_imported => "crosshair.imported",
+    crosshair_import_none => "crosshair.import_none",
+    crosshair_import_failed => "crosshair.import_failed",
+    crosshair_pin_window => "crosshair.pin_window",
+    crosshair_pinned => "crosshair.pinned",
+    crosshair_copy_commands => "crosshair.copy_commands",
+    crosshair_copied => "crosshair.copied",
+    crosshair_paste_code => "crosshair.paste_code",
+    crosshair_pasted => "crosshair.pasted",
+    crosshair_copy_code => "crosshair.copy_code",
+    crosshair_code_no_share_code => "crosshair.code_no_share_code",
+    crosshair_code_failed => "crosshair.code_failed",
+    crosshair_applied_ok => "crosshair.applied_ok",
+    crosshair_applied_running_hint => "crosshair.applied_running_hint",
+    crosshair_apply_failed => "crosshair.apply_failed",
+    crosshair_banner_running_title => "crosshair.banner.running_title",
+    crosshair_banner_running_body => "crosshair.banner.running_body",
+    crosshair_banner_themed_title => "crosshair.banner.themed_title",
+    crosshair_banner_themed_body => "crosshair.banner.themed_body",
+    crosshair_banner_hud_title => "crosshair.banner.hud_title",
+    crosshair_banner_hud_body => "crosshair.banner.hud_body",
+    crosshair_backdrop_street => "crosshair.backdrop_street",
+    crosshair_backdrop_sandbox => "crosshair.backdrop_sandbox",
+    crosshair_backdrop_plain => "crosshair.backdrop_plain",
+    crosshair_follow_hint => "crosshair.follow_hint",
+    crosshair_resolution_label => "crosshair.resolution_label",
+    crosshair_zoom_in => "crosshair.zoom_in",
+    crosshair_zoom_out => "crosshair.zoom_out",
+    crosshair_zoom_reset => "crosshair.zoom_reset",
+    crosshair_tab_lines => "crosshair.tab.lines",
+    crosshair_tab_dot => "crosshair.tab.dot",
+    crosshair_tab_color => "crosshair.tab.color",
+    crosshair_tab_game => "crosshair.tab.game",
+    crosshair_tab_group => "crosshair.tab.group",
+    crosshair_gap => "crosshair.gap",
+    crosshair_height => "crosshair.height",
+    crosshair_width => "crosshair.width",
+    crosshair_opacity => "crosshair.opacity",
+    crosshair_section_outline => "crosshair.section.outline",
+    crosshair_outline_width => "crosshair.outline_width",
+    crosshair_outline_gap => "crosshair.outline_gap",
+    crosshair_outline_opacity => "crosshair.outline_opacity",
+    crosshair_dot_size => "crosshair.dot_size",
+    crosshair_dot_opacity => "crosshair.dot_opacity",
+    crosshair_dot_hidden_hint => "crosshair.dot_hidden_hint",
+    crosshair_color_label => "crosshair.color_label",
+    crosshair_outline_color_label => "crosshair.outline_color_label",
+    crosshair_red => "crosshair.red",
+    crosshair_green => "crosshair.green",
+    crosshair_blue => "crosshair.blue",
+    crosshair_static_gap => "crosshair.static_gap",
+    crosshair_static_gap_desc => "crosshair.static_gap_desc",
+    crosshair_disable_hero => "crosshair.disable_hero",
+    crosshair_disable_hero_desc => "crosshair.disable_hero_desc",
+    crosshair_game_explainer => "crosshair.game_explainer",
+    crosshair_presets_save_current => "crosshair.presets.save_current",
+    crosshair_presets_deselect => "crosshair.presets.deselect",
+    crosshair_presets_placeholder => "crosshair.presets.placeholder",
+    crosshair_presets_save => "crosshair.presets.save",
+    crosshair_presets_cancel => "crosshair.presets.cancel",
+    crosshair_presets_empty => "crosshair.presets.empty",
+    crosshair_presets_apply => "crosshair.presets.apply",
+    crosshair_presets_delete => "crosshair.presets.delete",
+    crosshair_presets_save_failed => "crosshair.presets.save_failed",
+    crosshair_unknown_account => "crosshair.unknown_account",
 }
 
 pub(crate) fn crosshair_steam_account(id: &str) -> String {
     fmt(k!("crosshair.steam_account"), &[("id", &id)])
 }
 
-pub(crate) fn crosshair_steam_unresolved() -> &'static str {
-    tr(k!("crosshair.steam_unresolved"))
-}
-
 pub(crate) fn crosshair_unsaved(origin: &str) -> String {
     fmt(k!("crosshair.unsaved"), &[("origin", &origin)])
 }
 
-pub(crate) fn crosshair_apply() -> &'static str {
-    tr(k!("crosshair.apply"))
+pub(crate) fn crosshair_zoom_factor(zoom: &str) -> String {
+    fmt(k!("crosshair.zoom_factor"), &[("zoom", &zoom)])
 }
 
-pub(crate) fn crosshair_reset() -> &'static str {
-    tr(k!("crosshair.reset"))
+pub(crate) fn crosshair_rgb_readout(r: u8, g: u8, b: u8) -> String {
+    fmt(
+        k!("crosshair.rgb_readout"),
+        &[("r", &r), ("g", &g), ("b", &b)],
+    )
 }
 
-pub(crate) fn crosshair_applied_ok() -> &'static str {
-    tr(k!("crosshair.applied_ok"))
-}
-
-pub(crate) fn crosshair_applied_running_hint() -> &'static str {
-    tr(k!("crosshair.applied_running_hint"))
-}
-
-pub(crate) fn crosshair_apply_failed() -> &'static str {
-    tr(k!("crosshair.apply_failed"))
-}
-
-pub(crate) fn crosshair_banner_running_title() -> &'static str {
-    tr(k!("crosshair.banner.running_title"))
-}
-
-pub(crate) fn crosshair_banner_running_body() -> &'static str {
-    tr(k!("crosshair.banner.running_body"))
-}
-
-pub(crate) fn crosshair_banner_themed_title() -> &'static str {
-    tr(k!("crosshair.banner.themed_title"))
-}
-
-pub(crate) fn crosshair_banner_themed_body() -> &'static str {
-    tr(k!("crosshair.banner.themed_body"))
-}
-
-pub(crate) fn crosshair_banner_hud_title() -> &'static str {
-    tr(k!("crosshair.banner.hud_title"))
-}
-
-pub(crate) fn crosshair_banner_hud_body() -> &'static str {
-    tr(k!("crosshair.banner.hud_body"))
-}
-
-pub(crate) fn crosshair_dark_backdrop() -> &'static str {
-    tr(k!("crosshair.dark_backdrop"))
-}
-
-pub(crate) fn crosshair_light_backdrop() -> &'static str {
-    tr(k!("crosshair.light_backdrop"))
-}
-
-pub(crate) fn crosshair_console_commands() -> &'static str {
-    tr(k!("crosshair.console_commands"))
-}
-
-pub(crate) fn crosshair_copied() -> &'static str {
-    tr(k!("crosshair.copied"))
-}
-
-pub(crate) fn crosshair_copy_commands() -> &'static str {
-    tr(k!("crosshair.copy_commands"))
-}
-
-pub(crate) fn crosshair_zoom(zoom: &str) -> String {
-    fmt(k!("crosshair.zoom"), &[("zoom", &zoom)])
-}
-
-pub(crate) fn crosshair_section_colour() -> &'static str {
-    tr(k!("crosshair.section.colour"))
-}
-
-pub(crate) fn crosshair_section_pips() -> &'static str {
-    tr(k!("crosshair.section.pips"))
-}
-
-pub(crate) fn crosshair_section_centre_dot() -> &'static str {
-    tr(k!("crosshair.section.centre_dot"))
-}
-
-pub(crate) fn crosshair_length() -> &'static str {
-    tr(k!("crosshair.length"))
-}
-
-pub(crate) fn crosshair_thickness() -> &'static str {
-    tr(k!("crosshair.thickness"))
-}
-
-pub(crate) fn crosshair_gap() -> &'static str {
-    tr(k!("crosshair.gap"))
-}
-
-pub(crate) fn crosshair_opacity() -> &'static str {
-    tr(k!("crosshair.opacity"))
-}
-
-pub(crate) fn crosshair_pip_outline() -> &'static str {
-    tr(k!("crosshair.pip_outline"))
-}
-
-pub(crate) fn crosshair_static_gap() -> &'static str {
-    tr(k!("crosshair.static_gap"))
-}
-
-pub(crate) fn crosshair_dot_opacity() -> &'static str {
-    tr(k!("crosshair.dot_opacity"))
-}
-
-pub(crate) fn crosshair_outline_opacity() -> &'static str {
-    tr(k!("crosshair.outline_opacity"))
+pub(crate) fn crosshair_presets_title(count: usize) -> String {
+    fmt(k!("crosshair.presets.title"), &[("count", &count)])
 }
 
 // ---- Performance ----
@@ -3321,22 +3277,6 @@ pub(crate) fn updater_signature_missing(sig: &str) -> String {
     fmt(k!("updater.signature_missing"), &[("sig", &sig)])
 }
 
-pub(crate) fn crosshair_red() -> &'static str {
-    tr(k!("crosshair.red"))
-}
-
-pub(crate) fn crosshair_green() -> &'static str {
-    tr(k!("crosshair.green"))
-}
-
-pub(crate) fn crosshair_blue() -> &'static str {
-    tr(k!("crosshair.blue"))
-}
-
-pub(crate) fn crosshair_unknown_account() -> &'static str {
-    tr(k!("crosshair.unknown_account"))
-}
-
 pub(crate) fn installed_modal_current_fallback() -> &'static str {
     tr(k!("installed.modal.current_fallback"))
 }
@@ -3888,14 +3828,6 @@ pub(crate) fn profiles_gameinfo_custom() -> &'static str {
 
 pub(crate) fn profiles_gameinfo_differs() -> &'static str {
     tr(k!("profiles.gameinfo_differs"))
-}
-
-pub(crate) fn crosshair_backdrop_street() -> &'static str {
-    tr(k!("crosshair.backdrop_street"))
-}
-
-pub(crate) fn crosshair_backdrop_sandbox() -> &'static str {
-    tr(k!("crosshair.backdrop_sandbox"))
 }
 
 pub(crate) fn launch_options() -> &'static str {

@@ -39,7 +39,12 @@ pub use localization_overlay::{
 };
 pub use mod_health::{FixModsStatus, ModHealthSymptom};
 pub use repair_backup::BackupSummary;
-pub use vdata_history::BaselineStatus;
+pub use vdata_history::{
+    BaselineStatus, MAX_VDATA_HISTORY_PACKED_BYTES, MAX_VDATA_HISTORY_SIG_BYTES,
+    VDATA_HISTORY_ASSET_NAME, VDATA_HISTORY_SIG_NAME, decode_packed_lzma2,
+    default_vdata_history_cache_path, default_vdata_history_sig_path,
+    has_valid_signed_vdata_history, remove_unverified_vdata_history, sync_signed_vdata_history_at,
+};
 
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";

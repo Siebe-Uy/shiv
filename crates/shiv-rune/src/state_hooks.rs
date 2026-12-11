@@ -100,6 +100,7 @@ pub(crate) fn crosshair_hooks() -> crosshair::Hooks<State> {
             s.app_settings.resolved_account_id(detected)
         },
         on_applied: State::on_mods_changed,
+        toggle_always_on_top: State::toggle_always_on_top,
     }
 }
 

@@ -252,6 +252,7 @@ fn run_launch(profile: Option<&str>, vanilla: bool, no_fix: bool) -> Result<(), 
     }
     sync_shard_mounts(&paths).map_err(|e| e.to_string())?;
     if !no_fix && app_settings.auto_fix_mods {
+        crate::repair::worker::ensure_vdata_history_ready();
         let build = game_build(&paths).unwrap_or(0);
         let report = scan(&paths, build).map_err(|e| e.to_string())?;
         let fixable: Vec<_> = report
@@ -311,6 +312,7 @@ fn run_status() -> Result<(), String> {
 
 fn run_repair(apply: bool) -> Result<(), String> {
     let (_, paths) = resolve_paths()?;
+    crate::repair::worker::ensure_vdata_history_ready();
     let build = game_build(&paths).unwrap_or(0);
     let report = scan(&paths, build).map_err(|e| e.to_string())?;
     let fixable: Vec<_> = report
