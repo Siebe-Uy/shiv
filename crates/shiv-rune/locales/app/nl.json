@@ -1089,5 +1089,7 @@
   "settings.runtime.cache_label": "Gecachte UI-texturen",
   "settings.runtime.cache_value": "{{browse}} bladeren · {{previews}} voorbeelden",
   "settings.state.up_to_date": "Up-to-date",
-  "settings.state.update_available": "Update beschikbaar"
+  "settings.state.update_available": "Update beschikbaar",
+  "settings.updates.verifying": "Handtekening controleren voor {{tag}}...",
+  "settings.updates.whats_new_since": "Bijgewerkt van v{{from}} naar v{{to}}"
 }

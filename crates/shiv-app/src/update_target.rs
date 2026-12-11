@@ -1,6 +1,9 @@
 //! Pure platform/packaging detection and release-asset resolution for self-updates.
 
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Externally managed packaging channel that updates outside Shiv's self-updater.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,14 +48,37 @@ impl Asset {
 #[must_use]
 pub fn detect_target() -> Target {
     let exe = std::env::current_exe().unwrap_or_default();
-    let appimage = std::env::var("APPIMAGE").ok().filter(|v| !v.is_empty());
-    let flatpak = std::env::var("FLATPAK_ID").is_ok();
-    detect_target_from(&exe, appimage.as_deref(), flatpak)
+    let canonical = if exe.as_os_str().is_empty() {
+        exe
+    } else {
+        exe.canonicalize().unwrap_or(exe)
+    };
+    let appimage = std::env::var("APPIMAGE")
+        .ok()
+        .filter(|v| is_valid_appimage_env(v) && Path::new(v).is_file());
+    let flatpak = std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists();
+    let snap = std::env::var_os("SNAP").is_some_and(|v| !v.is_empty());
+    detect_target_from_env(&canonical, appimage.as_deref(), flatpak, snap)
+}
+
+fn is_valid_appimage_env(raw: &str) -> bool {
+    !raw.is_empty() && !raw.contains('\0') && Path::new(raw).is_absolute()
 }
 
 /// Pure classifier given candidate executable path, `APPIMAGE`, and `FLATPAK_ID` presence.
 #[must_use]
 pub fn detect_target_from(exe: &Path, appimage: Option<&str>, flatpak_id: bool) -> Target {
+    detect_target_from_env(exe, appimage, flatpak_id, false)
+}
+
+/// Pure classifier given executable path, `APPIMAGE`, Flatpak, and Snap indicators.
+#[must_use]
+pub fn detect_target_from_env(
+    exe: &Path,
+    appimage: Option<&str>,
+    flatpak_id: bool,
+    snap: bool,
+) -> Target {
     let under_target_cargo = exe.parent().is_some_and(|dir| {
         dir.file_name()
             .is_some_and(|n| n == "release" || n == "debug")
@@ -63,11 +89,14 @@ pub fn detect_target_from(exe: &Path, appimage: Option<&str>, flatpak_id: bool) 
     if exe.as_os_str().is_empty() || under_target_cargo {
         return Target::Dev;
     }
-    if let Some(appimage) = appimage.filter(|v| !v.is_empty()) {
+    if let Some(appimage) = appimage.filter(|v| is_valid_appimage_env(v)) {
         return Target::Swap(PathBuf::from(appimage));
     }
     if flatpak_id {
         return Target::Managed(ManagedChannel::Flatpak);
+    }
+    if snap {
+        return Target::Managed(ManagedChannel::Distro);
     }
     if exe.starts_with("/nix/store") {
         return Target::Managed(ManagedChannel::Nix);
@@ -83,6 +112,75 @@ pub fn detect_target_from(exe: &Path, appimage: Option<&str>, flatpak_id: bool) 
 
 fn sibling(path: &Path, name: &str) -> PathBuf {
     path.parent().unwrap_or(path).join(name)
+}
+
+fn update_swap_siblings(exe_path: &Path) -> (PathBuf, PathBuf) {
+    let parent = exe_path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("shiv");
+    (
+        parent.join(format!("{stem}.new")),
+        parent.join(format!("{stem}.old")),
+    )
+}
+
+/// Worker body: sweeps leftover `.old` and `.new` binary artifacts beside `exe_path`.
+pub fn sweep_stale_artifacts(exe_path: &Path) {
+    let (new_path, old_path) = update_swap_siblings(exe_path);
+    let _ = fs::remove_file(old_path);
+    let _ = fs::remove_file(new_path);
+}
+
+/// Worker body: retries `fs::rename` briefly while scanners or exiting handles release locks.
+fn rename_with_retries(from: &Path, to: &Path) -> io::Result<()> {
+    const TOTAL_TRIES: u32 = 36;
+    const QUICK_TRIES: u32 = 20;
+    let mut last_err = None;
+    for attempt in 0..TOTAL_TRIES {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+        let delay = if attempt < QUICK_TRIES {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_millis(100)
+        };
+        std::thread::sleep(delay);
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("rename failed")))
+}
+
+/// Worker body: replaces `exe_path` with `staged`, staging `.new`/`.old` with retry & rollback.
+///
+/// # Errors
+///
+/// Returns any copy or rename error encountered after attempting rollback of `.old`.
+pub fn swap_binary_with_retries(staged: &Path, exe_path: &Path) -> io::Result<()> {
+    let (new_path, old_path) = update_swap_siblings(exe_path);
+    fs::copy(staged, &new_path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&new_path, fs::Permissions::from_mode(0o755));
+    }
+    let _ = fs::remove_file(&old_path);
+    if exe_path.exists()
+        && let Err(err) = rename_with_retries(exe_path, &old_path)
+    {
+        let _ = fs::remove_file(&new_path);
+        return Err(err);
+    }
+    if let Err(err) = rename_with_retries(&new_path, exe_path) {
+        if old_path.exists() {
+            let _ = rename_with_retries(&old_path, exe_path);
+        }
+        let _ = fs::remove_file(&new_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Release asset downloadable for `target`, or `None` when managed externally.
@@ -165,5 +263,50 @@ mod tests {
             let loose = Target::Swap(PathBuf::from("/opt/shiv"));
             assert_eq!(asset_for(&loose), None);
         }
+    }
+
+    #[test]
+    fn env_validation_rejects_bad_appimage_and_detects_snap() {
+        assert_eq!(
+            detect_target_from_env(
+                Path::new("/opt/shiv"),
+                Some("relative/Shiv.AppImage"),
+                false,
+                false
+            ),
+            Target::Swap(PathBuf::from("/opt/shiv"))
+        );
+        assert_eq!(
+            detect_target_from_env(
+                Path::new("/opt/shiv"),
+                Some("/opt/Shiv\0.AppImage"),
+                false,
+                false
+            ),
+            Target::Swap(PathBuf::from("/opt/shiv"))
+        );
+        assert_eq!(
+            detect_target_from_env(Path::new("/snap/shiv/1/bin/shiv"), None, false, true),
+            Target::Managed(ManagedChannel::Distro)
+        );
+    }
+
+    #[test]
+    fn swap_binary_and_sweep_clean_up_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Shiv.AppImage");
+        let staged = dir.path().join("staged.AppImage");
+        fs::write(&exe, b"old-binary").unwrap();
+        fs::write(&staged, b"new-binary").unwrap();
+
+        swap_binary_with_retries(&staged, &exe).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"new-binary");
+        let old = dir.path().join("Shiv.AppImage.old");
+        assert_eq!(fs::read(&old).unwrap(), b"old-binary");
+        assert!(!dir.path().join("Shiv.AppImage.new").exists());
+
+        sweep_stale_artifacts(&exe);
+        assert!(!old.exists());
+        assert!(exe.exists());
     }
 }

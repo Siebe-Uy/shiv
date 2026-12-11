@@ -221,6 +221,7 @@ pub struct AppSettings {
     pub auto_fix_mods: bool,
     pub close_on_launch: bool,
     pub dismissed_update_tag: Option<String>,
+    pub last_seen_version: Option<String>,
     pub favorite_mods: BTreeSet<String>,
     pub discord_rpc: DiscordRpcSettings,
 }
@@ -239,6 +240,7 @@ impl Default for AppSettings {
             auto_fix_mods: false,
             close_on_launch: false,
             dismissed_update_tag: None,
+            last_seen_version: None,
             favorite_mods: BTreeSet::new(),
             discord_rpc: DiscordRpcSettings::default(),
         }
@@ -401,6 +403,7 @@ mod tests {
             auto_fix_mods: true,
             close_on_launch: true,
             dismissed_update_tag: Some("v0.19.0".into()),
+            last_seen_version: Some("0.25.0".into()),
             favorite_mods: BTreeSet::from(["mod-1".into(), "mod-42".into()]),
             discord_rpc: DiscordRpcSettings {
                 enabled: true,
@@ -418,6 +421,7 @@ mod tests {
         assert!(!all_false.auto_fix_mods);
         assert!(!all_false.close_on_launch);
         assert_eq!(all_false.dismissed_update_tag, None);
+        assert_eq!(all_false.last_seen_version, None);
         assert!(!all_false.discord_rpc.enabled);
         assert!(all_false.discord_rpc.show_hero_image);
         assert_eq!(all_false.discord_rpc.profile_button_site, None);

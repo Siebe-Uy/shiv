@@ -1029,5 +1029,7 @@
   "settings.runtime.cache_label": "キャッシュ済み UI テクスチャ",
   "settings.runtime.cache_value": "一覧 {{browse}} · プレビュー {{previews}}",
   "settings.state.up_to_date": "最新",
-  "settings.state.update_available": "アップデートあり"
+  "settings.state.update_available": "アップデートあり",
+  "settings.updates.verifying": "{{tag}} の署名を検証中...",
+  "settings.updates.whats_new_since": "v{{from}} から v{{to}} へ更新されました"
 }

@@ -35,9 +35,10 @@ pub use gamebanana::{
     ModFile, Page,
 };
 pub use github::{
-    API_ORIGIN, ASSET_ORIGINS, COMPLOCK_MIRROR_ORIGIN, Release, ReleaseAsset, UPDATE_PUBLIC_KEY,
-    UPDATES_REPO, asset_signature, complock_mirror_text, latest_release, release_asset_text,
-    release_json, tag_is_at_least, tag_is_newer,
+    API_ORIGIN, ASSET_ORIGINS, COMPLOCK_MIRROR_ORIGIN, Release, ReleaseAsset, ReleaseCheck,
+    ReleaseFetch, UPDATE_PUBLIC_KEY, UPDATES_REPO, asset_signature, complock_mirror_text,
+    latest_release, latest_release_cached, release_asset_text, release_json,
+    release_json_conditional, tag_is_at_least, tag_is_newer,
 };
 pub use native::{
     CatalogConfig, NativeArtifact, NativeListing, NativeRelease, NativeSourceClient,

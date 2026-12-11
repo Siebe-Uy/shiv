@@ -137,9 +137,13 @@ const fn settings_hooks() -> settings::Hooks<State> {
         auto_updates: State::set_auto_updates,
         check_updates: State::check_updates_manual,
         apply_update: State::apply_update,
+        cancel_update: State::cancel_update,
         restart_update: State::restart_update,
         toggle_changelog_expanded: |st| {
             st.settings_ui.changelog_expanded = !st.settings_ui.changelog_expanded;
+        },
+        dismiss_whats_new: |st| {
+            st.settings_ui.updated_from_version = None;
         },
         game_path_edit: |st| &mut st.settings_ui.game_path_input,
         browse_game_path: State::browse_game_path,

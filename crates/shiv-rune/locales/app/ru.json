@@ -1215,5 +1215,7 @@
   "settings.runtime.cache_label": "Текстуры интерфейса в кэше",
   "settings.runtime.cache_value": "{{browse}} каталог · {{previews}} превью",
   "settings.state.up_to_date": "Актуально",
-  "settings.state.update_available": "Доступно обновление"
+  "settings.state.update_available": "Доступно обновление",
+  "settings.updates.verifying": "Проверка подписи для {{tag}}...",
+  "settings.updates.whats_new_since": "Обновлено с v{{from}} до v{{to}}"
 }

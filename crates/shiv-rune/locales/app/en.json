@@ -1089,5 +1089,7 @@
   "settings.runtime.cache_label": "Cached UI textures",
   "settings.runtime.cache_value": "{{browse}} browse · {{previews}} previews",
   "settings.state.up_to_date": "Up to date",
-  "settings.state.update_available": "Update available"
+  "settings.state.update_available": "Update available",
+  "settings.updates.verifying": "Verifying signature for {{tag}}...",
+  "settings.updates.whats_new_since": "Updated from v{{from}} to v{{to}}"
 }

@@ -535,6 +535,11 @@ impl State {
                 let steam_accounts = discover_accounts();
                 let omarchy_theme = os_theme::load_omarchy_theme();
                 let uri_registered = shiv_core::uri_handler::is_registered();
+                if let shiv_app::update_target::Target::Swap(exe_path) =
+                    shiv_app::update_target::detect_target()
+                {
+                    shiv_app::update_target::sweep_stale_artifacts(&exe_path);
+                }
                 let uri_handle = ipc_handle.clone();
                 let focus_handle = ipc_handle;
                 let instance_server = ipc_enabled
@@ -623,7 +628,17 @@ impl State {
             BrowseViewMode::Grid
         };
         self.complock.apply_ui_prefs(&boot.app_settings.complock);
+        let current_ver = env!("CARGO_PKG_VERSION");
+        if let Some(prev) = boot.app_settings.last_seen_version.as_deref()
+            && shiv_api::tag_is_newer(current_ver, prev)
+        {
+            self.settings_ui.updated_from_version = Some(prev.to_owned());
+        }
         self.app_settings = boot.app_settings;
+        if self.app_settings.last_seen_version.as_deref() != Some(current_ver) {
+            self.app_settings.last_seen_version = Some(current_ver.to_owned());
+            self.save_app_settings();
+        }
         self.omarchy_theme = boot.omarchy_theme;
         self.apply_fonts(tx);
         self.browse.gamebanana_enabled = boot.gb_enabled;
@@ -1203,6 +1218,22 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
                 now: std::time::Instant::now(),
             },
             tx,
+        );
+    }
+    if !s.boot.is_sample()
+        && s.boot.is_live()
+        && s.app_settings.auto_check_updates
+        && !s.launch.running
+        && s.updater.periodic_check_due(Duration::from_hours(1))
+        && let Some(handle) = s.handle.clone()
+    {
+        updater::check_for_updates(
+            s,
+            true,
+            Arc::clone(&s.pack_store),
+            |st| &mut st.updater,
+            None,
+            Some(handle),
         );
     }
 
