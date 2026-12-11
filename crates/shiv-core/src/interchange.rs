@@ -81,8 +81,11 @@ impl From<SidecarError> for InterchangeError {
     }
 }
 
-#[cfg(target_pointer_width = "64")]
+// Windows `PathBuf` (`Wtf8Buf`) is 32 B, so two `{ path, source }` variants take 48 B.
+#[cfg(all(target_pointer_width = "64", not(windows)))]
 const _: () = assert!(std::mem::size_of::<InterchangeError>() <= 40);
+#[cfg(all(target_pointer_width = "64", windows))]
+const _: () = assert!(std::mem::size_of::<InterchangeError>() <= 48);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
