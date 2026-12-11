@@ -1,6 +1,6 @@
 { pkgs, lib, ... }:
 let
-  isLinux = pkgs.stdenv.isLinux;
+  isLinux = pkgs.stdenv.hostPlatform.isLinux;
   dlopenLibs = lib.makeLibraryPath (
     lib.optionals isLinux [
       pkgs.wayland
@@ -21,7 +21,6 @@ in
   languages.rust = {
     enable = true;
     toolchainFile = ./rust-toolchain.toml;
-    mold.enable = isLinux;
   };
 
   packages =
@@ -32,6 +31,7 @@ in
       pkgs.python3
     ]
     ++ lib.optionals isLinux [
+      pkgs.mold
       pkgs.pkg-config
       pkgs.fontconfig
       pkgs.libxkbcommon
@@ -44,6 +44,8 @@ in
 
   env = lib.optionalAttrs isLinux {
     ZSTD_SYS_USE_PKG_CONFIG = "1";
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
   };
 
   enterShell =
