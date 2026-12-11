@@ -49,8 +49,6 @@ use replace::plan_replacement;
 use crate::addons;
 #[cfg(all(test, unix))]
 use guard::{LOCK_EX, LOCK_NB, LOCK_UN, flock};
-#[cfg(test)]
-use std::time::{SystemTime, UNIX_EPOCH};
 
 thread_local! {
     static DISK_BYTES_WRITTEN: Cell<u64> = const { Cell::new(0) };
