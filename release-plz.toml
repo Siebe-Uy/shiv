@@ -48,6 +48,7 @@ body = """
 {% endfor %}
 """
 commit_parsers = [
+  { message = '^[a-z]+\(site(?:,docs)?\)', skip = true },
   { message = '^feat', group = '<!-- 0 -->Features' },
   { message = '^fix', group = '<!-- 1 -->Fixes' },
   { message = '^perf', group = '<!-- 2 -->Performance' },

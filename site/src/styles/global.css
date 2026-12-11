@@ -8,7 +8,7 @@
   --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", monospace;
 
   /* 3-size body scale below hero h1 and navbar brand */
-  --text-heading: clamp(2rem, 3.2vw, 2.75rem);
+  --text-heading: clamp(1.75rem, 3.1vw, 2.75rem);
   --text-body: 1rem;
   --text-sm: 0.875rem;
 
