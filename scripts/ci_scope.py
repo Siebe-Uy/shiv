@@ -51,6 +51,7 @@ INERT_FILES = {
     ".gitignore",
     ".github/workflows/docs.yml",
     ".github/workflows/nix-cache.yml",
+    ".github/workflows/site-check.yml",
 }
 
 RELEASE_METADATA_FILES = {

@@ -3,6 +3,7 @@ import AppShowcase from '../components/AppShowcase.svelte';
 import ComparisonMatrix from '../components/ComparisonMatrix.svelte';
 import FaqAccordion from '../components/FaqAccordion.svelte';
 import InstallTabs from '../components/InstallTabs.svelte';
+import InteractiveStudio from '../components/InteractiveStudio.svelte';
 import {
   BENCHMARK_META,
   BENCHMARK_ROWS,
@@ -100,6 +101,7 @@ const showcaseScreens = [
           <a class="primary-cta" href="#download">
             Download v{meta.version}
           </a>
+          <a class="secondary-cta" href="#try">Try live preview</a>
           <a class="secondary-link" href="#benchmarks">See benchmarks</a>
         </div>
       </div>
@@ -143,6 +145,18 @@ const showcaseScreens = [
           </ul>
         </div>
       </div>
+    </div>
+  </section>
+
+  <section class="section-band" id="try">
+    <div class="container stack-band">
+      <div class="section-intro">
+        <h2>Try Shiv's tools in your browser</h2>
+        <p>
+          A lightweight browser preview covering a few of Shiv's core workflows — not a 1:1 copy of the desktop app. Search a sample mod catalog, manage profiles and export real <code>mp1:</code> share codes, build Deadlock crosshairs, or hover through Shiv's built-in themes live.
+        </p>
+      </div>
+      <InteractiveStudio client:visible />
     </div>
   </section>
 
@@ -306,6 +320,31 @@ const showcaseScreens = [
   .primary-cta:hover {
     background-color: var(--accent-hover);
     color: var(--on-accent);
+    transform: translateY(-1px);
+  }
+
+  .secondary-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.85rem 1.4rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background-color: var(--surface);
+    color: var(--text);
+    font-family: var(--font-body);
+    font-size: var(--text-body);
+    font-weight: 600;
+    text-decoration: none;
+    transition-property: background-color, border-color, color, transform;
+    transition-duration: 160ms;
+    transition-timing-function: var(--ease-out);
+  }
+
+  .secondary-cta:hover {
+    background-color: var(--surface-raised);
+    border-color: var(--accent);
+    color: var(--accent-text);
     transform: translateY(-1px);
   }
 

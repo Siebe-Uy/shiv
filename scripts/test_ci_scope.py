@@ -54,6 +54,7 @@ class CiScopeTests(unittest.TestCase):
                     ".gitignore",
                     ".github/workflows/docs.yml",
                     ".github/workflows/nix-cache.yml",
+                    ".github/workflows/site-check.yml",
                     ".github/PULL_REQUEST_TEMPLATE.md",
                     "release-plz.toml",
                     "justfile",
