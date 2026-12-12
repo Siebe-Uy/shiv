@@ -54,32 +54,67 @@ struct CollectedArgs {
     utf8_args: Vec<String>,
 }
 
+#[cfg(debug_assertions)]
+fn match_rune_tooling_flag(arg: &str) -> Option<rune::tooling::FlagValue> {
+    let (name, has_inline_value) = match arg.split_once('=') {
+        Some((n, _)) => (n, true),
+        None => (arg, false),
+    };
+    if name == "--help" || name == "-h" {
+        return None;
+    }
+    let spec = rune::tooling::flags()
+        .iter()
+        .find(|f| f.name == name || f.short == Some(name))?;
+    if has_inline_value {
+        Some(rune::tooling::FlagValue::None)
+    } else {
+        Some(spec.value)
+    }
+}
+
 fn collect_cli_args() -> CollectedArgs {
     let mut after_update = false;
     let mut is_scene_arg = false;
-    let mut skip_scene_value = false;
     let mut utf8_args = Vec::new();
-    for raw in std::env::args_os().skip(1) {
+    let mut raw_iter = std::env::args_os().skip(1).peekable();
+    while let Some(raw) = raw_iter.next() {
         let Ok(s) = raw.into_string() else {
             attach_parent_console();
             eprintln!("error: non-UTF-8 command-line argument");
             process::exit(2);
         };
-        if skip_scene_value {
-            skip_scene_value = false;
-            continue;
-        }
         if s == "--after-update" {
             after_update = true;
             continue;
         }
         if s == "--scene" {
             is_scene_arg = true;
-            skip_scene_value = true;
+            let _ = raw_iter.next();
             continue;
         }
         if s.starts_with("--scene=") {
             is_scene_arg = true;
+            continue;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(val_kind) = match_rune_tooling_flag(&s) {
+            is_scene_arg = true;
+            match val_kind {
+                rune::tooling::FlagValue::Required(_) => {
+                    let _ = raw_iter.next();
+                }
+                rune::tooling::FlagValue::Optional(_) => {
+                    let takes_next = raw_iter
+                        .peek()
+                        .and_then(|next| next.to_str())
+                        .is_some_and(|next| !next.starts_with('-'));
+                    if takes_next {
+                        let _ = raw_iter.next();
+                    }
+                }
+                _ => {}
+            }
             continue;
         }
         utf8_args.push(s);
