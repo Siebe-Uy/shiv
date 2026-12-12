@@ -777,6 +777,7 @@ fn sidebar(
                 &s.profiles,
                 s.launch.is_running(),
                 p,
+                kit,
                 profiles_hooks(),
             ));
         }

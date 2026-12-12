@@ -4,13 +4,14 @@
 use rune::tok::{radius, type_};
 use rune::{Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Progress, ScrollBar,
     SegmentedControl, State as KitState, Switch,
 };
 use shiv_app::format::fmt_bytes;
 use shiv_core::perf::Tier;
 use shiv_core::profiles::{GameinfoPresetKind, ProfileDiff};
 
+use super::share_worker::generate_share_output;
 use super::worker::{
     duplicate_profile, enable_profiles, export_profile_bundle, open_profile_folder, refresh,
     switch_profile, toggle_profile_mod,
@@ -432,6 +433,7 @@ fn profile_card_actions<S: 'static>(
             move |s: &mut S| {
                 let cat = catalog_snapshot(s);
                 write(s).open_share_modal(&share_id, &cat);
+                generate_share_output(s, hooks);
             },
         ))
         .child(icon_action(
@@ -660,11 +662,23 @@ fn profiles_toolbar<S: 'static>(
     .on_clear(move |s: &mut S, _| write(s).search.text.clear())
     .build(p, kit);
 
+    let logical_bytes = state.total_disk_bytes();
     let total_pill = ui_kit::pill(
-        &i18n::profiles_total_summary(state.rows.len(), &fmt_bytes(state.total_disk_bytes())),
+        &i18n::profiles_total_summary(state.rows.len(), &fmt_bytes(logical_bytes)),
         p.pill,
         p.border,
         p.text_muted,
+    );
+    let vault_saved = state.vault_bytes < logical_bytes;
+    let vault_pill = ui_kit::pill(
+        &i18n::profiles_vault_disk(&fmt_bytes(state.vault_bytes)),
+        if vault_saved { p.ok_soft } else { p.pill },
+        if vault_saved {
+            p.ok.alpha(0.35)
+        } else {
+            p.border
+        },
+        if vault_saved { p.ok } else { p.text_muted },
     );
     row()
         .w_full()
@@ -672,7 +686,13 @@ fn profiles_toolbar<S: 'static>(
         .center_y()
         .child(el().grow(1.0).min_w(180.0).max_w(340.0).child(search_bar))
         .child(spacer())
-        .child(total_pill)
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(total_pill)
+                .child(vault_pill),
+        )
 }
 
 /// Renders the Profiles management page.
@@ -885,63 +905,93 @@ pub(crate) fn quick_switcher<S: 'static>(
     state: &ProfilesState,
     game_running: bool,
     p: &Palette,
+    kit: &Kit,
     hooks: Hooks<S>,
 ) -> El {
     let write = hooks.write;
-    let active_name = state.active_name().unwrap_or("-");
+    let switching = state.switching_to.as_deref();
+    let display_name = switching.unwrap_or_else(|| state.active_name().unwrap_or("-"));
     let count_badge = i18n::profiles_mod_count(state.active_mod_count());
 
-    let trigger = row()
+    let mut header = row()
+        .key("sidebar-profile-trigger-row")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(icon(&icons::PROFILES, 14.0).color(p.accent))
+        .child(
+            text(display_name.to_owned())
+                .font(type_::LABEL)
+                .color(if switching.is_some() {
+                    p.text_muted
+                } else {
+                    p.text
+                })
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink()
+                .truncate(),
+        );
+    if switching.is_none() {
+        header = header
+            .child(
+                text(count_badge)
+                    .key("sidebar-profile-count")
+                    .font(MICRO_MONO)
+                    .color(p.text_subtle),
+            )
+            .child(
+                icon(
+                    if state.picker_open {
+                        &icons::CHEVRON_DOWN
+                    } else {
+                        &icons::CHEVRON_RIGHT
+                    },
+                    12.0,
+                )
+                .key("sidebar-profile-chevron")
+                .color(p.text_muted),
+            );
+    }
+
+    let mut trigger = col()
         .key("sidebar-profile-trigger")
         .w_full()
         .px(10.0)
         .py(7.0)
-        .gap(8.0)
-        .center_y()
-        .cursor(Cursor::Pointer)
+        .gap(6.0)
         .radius(radius::SM)
         .fill(p.pill)
         .border(
             1.0,
-            if state.picker_open {
+            if state.picker_open || switching.is_some() {
                 p.accent
             } else {
                 p.border
             },
         )
-        .hover_fill(p.pill_hover)
-        .child(icon(&icons::PROFILES, 14.0).color(p.accent))
-        .child(
-            text(active_name.to_owned())
-                .font(type_::LABEL)
-                .color(p.text)
-                .grow(1.0)
-                .min_w(0.0)
-                .shrink()
-                .truncate(),
-        )
-        .child(text(count_badge).font(MICRO_MONO).color(p.text_subtle))
-        .child(
-            icon(
-                if state.picker_open {
-                    &icons::CHEVRON_DOWN
-                } else {
-                    &icons::CHEVRON_RIGHT
-                },
-                12.0,
-            )
-            .color(p.text_muted),
-        )
-        .on_press(move |s: &mut S| {
-            let cur = write(s).picker_open;
-            write(s).picker_open = !cur;
-        });
+        .child(header);
+    if switching.is_some() {
+        trigger = trigger.child(
+            el().key("sidebar-profile-progress")
+                .w_full()
+                .child(Progress::new(None).build(kit)),
+        );
+    } else {
+        trigger = trigger
+            .cursor(Cursor::Pointer)
+            .hover_fill(p.pill_hover)
+            .on_press(move |s: &mut S| {
+                let cur = write(s).picker_open;
+                write(s).picker_open = !cur;
+            });
+    }
 
     let mut wrap = col()
         .key("sidebar-profile-switcher")
         .w_full()
         .child(trigger);
-    if state.picker_open {
+    if state.picker_open && switching.is_none() {
         wrap = wrap.child(picker_rows(state, game_running, p, hooks));
     }
     wrap
@@ -955,60 +1005,72 @@ pub(crate) fn topbar_switcher<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let write = hooks.write;
-    let active_name = state.active_name().unwrap_or("-");
+    let switching = state.switching_to.as_deref();
+    let active_name = switching.unwrap_or_else(|| state.active_name().unwrap_or("-"));
     let fill = if state.picker_open {
         p.surface_raised
     } else {
         p.pill
     };
-    let border = if state.picker_open {
+    let border = if state.picker_open || switching.is_some() {
         p.accent
     } else {
         p.border
     };
     if compact {
-        return el()
+        let mut btn = el()
             .key("topbar-profile-switcher")
             .size(32.0, 32.0)
             .center()
-            .cursor(Cursor::Pointer)
             .radius(radius::SM)
             .fill(fill)
             .border(1.0, border)
-            .hover_fill(p.pill_hover)
             .label(active_name.to_owned())
             .help(active_name.to_owned())
-            .child(icon(&icons::PROFILES, 15.0).color(p.accent))
-            .on_press(move |s: &mut S| {
-                let cur = write(s).picker_open;
-                write(s).picker_open = !cur;
-            });
+            .child(icon(&icons::PROFILES, 15.0).color(p.accent));
+        if switching.is_none() {
+            btn = btn
+                .cursor(Cursor::Pointer)
+                .hover_fill(p.pill_hover)
+                .on_press(move |s: &mut S| {
+                    let cur = write(s).picker_open;
+                    write(s).picker_open = !cur;
+                });
+        }
+        return btn;
     }
-    el().key("topbar-profile-switcher")
+    let mut btn = el()
+        .key("topbar-profile-switcher")
         .h(32.0)
         .px(10.0)
-        .cursor(Cursor::Pointer)
         .radius(radius::SM)
         .fill(fill)
         .border(1.0, border)
-        .hover_fill(p.pill_hover)
         .child(
             row()
                 .h_full()
                 .gap(6.0)
                 .center_y()
                 .child(icon(&icons::PROFILES, 14.0).color(p.accent))
-                .child(
-                    text(active_name.to_owned())
-                        .font(type_::LABEL)
-                        .color(p.text),
-                )
+                .child(text(active_name.to_owned()).font(type_::LABEL).color(
+                    if switching.is_some() {
+                        p.text_muted
+                    } else {
+                        p.text
+                    },
+                ))
                 .child(icon(&icons::CHEVRON_DOWN, 12.0).color(p.text_muted)),
-        )
-        .on_press(move |s: &mut S| {
-            let cur = write(s).picker_open;
-            write(s).picker_open = !cur;
-        })
+        );
+    if switching.is_none() {
+        btn = btn
+            .cursor(Cursor::Pointer)
+            .hover_fill(p.pill_hover)
+            .on_press(move |s: &mut S| {
+                let cur = write(s).picker_open;
+                write(s).picker_open = !cur;
+            });
+    }
+    btn
 }
 
 /// Compact icon-only profile switcher button for the icon-only collapsed sidebar rail.

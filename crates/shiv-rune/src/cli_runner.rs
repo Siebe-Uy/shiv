@@ -1,11 +1,13 @@
 //! Headless CLI subcommands and pre-window single-instance URI handoff.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use shiv_api::{Client, DownloadFile, GameBananaClient, ModDto};
+use shiv_app::catalog_cache;
 use shiv_app::cli::{Cli, CliCommand, parse};
 use shiv_app::game_locator::{locate_game, set_game_root_override};
 use shiv_app::ipc::{AcquireError, SingleInstanceGuard, try_focus_existing, try_forward_uri};
@@ -15,6 +17,7 @@ use shiv_core::game::{self, GamePaths};
 use shiv_core::health;
 use shiv_core::install::{InstallGuard, ModMeta, install_with};
 use shiv_core::launch::launch as launch_game;
+use shiv_core::modprofile::{self, EncodeMode};
 use shiv_core::mount::sync_shard_mounts;
 use shiv_core::profiles::{self, Profiles};
 use shiv_core::settings::{self, AppSettings};
@@ -45,12 +48,16 @@ pub(crate) struct StartupLaunch {
     pub(crate) _instance_guard: Option<SingleInstanceGuard>,
 }
 
-/// Run any CLI flag or subcommand before initializing the GUI window.
-///
-/// Exits the process directly for `--help`, `--version`, invalid flags,
-/// headless subcommands, or when an existing interactive instance is running.
-pub(crate) fn dispatch_before_gui(api_url: &str) -> StartupLaunch {
+struct CollectedArgs {
+    after_update: bool,
+    is_probe_or_scene: bool,
+    utf8_args: Vec<String>,
+}
+
+fn collect_cli_args() -> CollectedArgs {
     let mut after_update = false;
+    let mut is_scene_arg = false;
+    let mut skip_scene_value = false;
     let mut utf8_args = Vec::new();
     for raw in std::env::args_os().skip(1) {
         let Ok(s) = raw.into_string() else {
@@ -58,17 +65,45 @@ pub(crate) fn dispatch_before_gui(api_url: &str) -> StartupLaunch {
             eprintln!("error: non-UTF-8 command-line argument");
             process::exit(2);
         };
+        if skip_scene_value {
+            skip_scene_value = false;
+            continue;
+        }
         if s == "--after-update" {
             after_update = true;
             continue;
         }
+        if s == "--scene" {
+            is_scene_arg = true;
+            skip_scene_value = true;
+            continue;
+        }
+        if s.starts_with("--scene=") {
+            is_scene_arg = true;
+            continue;
+        }
         utf8_args.push(s);
     }
-    let is_probe_or_scene = utf8_args
-        .iter()
-        .any(|a| a == "--scene" || a.starts_with("--scene="))
+    let is_probe_or_scene = is_scene_arg
         || std::env::var_os("SHIV_FRAME_PROBE").is_some_and(|v| !v.is_empty())
         || std::env::var_os("SHIV_SCROLL_SECS").is_some_and(|v| !v.is_empty());
+    CollectedArgs {
+        after_update,
+        is_probe_or_scene,
+        utf8_args,
+    }
+}
+
+/// Run any CLI flag or subcommand before initializing the GUI window.
+///
+/// Exits the process directly for `--help`, `--version`, invalid flags,
+/// headless subcommands, or when an existing interactive instance is running.
+pub(crate) fn dispatch_before_gui(api_url: &str) -> StartupLaunch {
+    let CollectedArgs {
+        after_update,
+        is_probe_or_scene,
+        utf8_args,
+    } = collect_cli_args();
 
     match parse(utf8_args, env!("CARGO_PKG_VERSION")) {
         Cli::Print(out) => {
@@ -188,6 +223,20 @@ fn run_command(cmd: CliCommand, api_url: &str) -> Result<(), String> {
         CliCommand::Update => run_update(api_url),
         CliCommand::ProfilesList => run_profiles_list(),
         CliCommand::ProfilesSwitch { target } => run_profiles_switch(&target),
+        CliCommand::ProfileExportCode {
+            target,
+            include_gameinfo,
+            include_crosshair,
+        } => run_profile_export_code(&target, include_gameinfo, include_crosshair, api_url),
+        CliCommand::ProfileExportFile {
+            target,
+            path,
+            include_gameinfo,
+            include_crosshair,
+        } => run_profile_export_file(&target, &path, include_gameinfo, include_crosshair, api_url),
+        CliCommand::ProfileImport { source, name } => {
+            run_profile_import(&source, name.as_deref(), api_url)
+        }
         CliCommand::Rpc => {
             let code = shiv_app::rpc::run_headless();
             if code == 0 {
@@ -395,6 +444,138 @@ fn run_profiles_switch(target: &str) -> Result<(), String> {
     let target_id = find_profile_id(&loaded, target)?;
     profiles::switch(&paths, &target_id).map_err(|e| e.to_string())?;
     println!("Switched active profile to {target_id}");
+    Ok(())
+}
+
+fn load_catalog_for_cli(api_url: &str) -> Vec<ModDto> {
+    if let Some(cached) = catalog_cache::load()
+        && !cached.mods.is_empty()
+    {
+        return cached.mods;
+    }
+    let client = Client::new(api_url);
+    fetch_catalog(&client, api_url == crate::DEFAULT_API_URL).unwrap_or_default()
+}
+
+fn run_profile_export_code(
+    target: &str,
+    include_gameinfo: bool,
+    include_crosshair: bool,
+    api_url: &str,
+) -> Result<(), String> {
+    let (_, paths) = resolve_paths()?;
+    let loaded = profiles::load(&paths).map_err(|e| e.to_string())?;
+    let id = find_profile_id(&loaded, target)?;
+    let catalog = load_catalog_for_cli(api_url);
+    let (doc, warnings) = crate::profiles::share_worker::export_portable_profile_doc(
+        &paths,
+        &id,
+        &catalog,
+        None,
+        include_gameinfo,
+        include_crosshair,
+    )?;
+    for w in warnings {
+        eprintln!("warning: {w}");
+    }
+    let code = modprofile::encode_share_code(&doc, EncodeMode::PortableShare)
+        .map_err(|e| e.to_string())?;
+    println!("{code}");
+    Ok(())
+}
+
+fn run_profile_export_file(
+    target: &str,
+    out_path: &Path,
+    include_gameinfo: bool,
+    include_crosshair: bool,
+    api_url: &str,
+) -> Result<(), String> {
+    let (_, paths) = resolve_paths()?;
+    let loaded = profiles::load(&paths).map_err(|e| e.to_string())?;
+    let id = find_profile_id(&loaded, target)?;
+    let catalog = load_catalog_for_cli(api_url);
+    let (doc, warnings) = crate::profiles::share_worker::export_portable_profile_doc(
+        &paths,
+        &id,
+        &catalog,
+        None,
+        include_gameinfo,
+        include_crosshair,
+    )?;
+    for w in warnings {
+        eprintln!("warning: {w}");
+    }
+    modprofile::write_file(out_path, &doc).map_err(|e| e.to_string())?;
+    println!(
+        "Exported {} mod(s) to {}",
+        doc.mods.len(),
+        out_path.display()
+    );
+    Ok(())
+}
+
+fn looks_like_profile_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    Path::new(trimmed).extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("modprofile") || ext.eq_ignore_ascii_case("json")
+    }) || trimmed.contains('/')
+        || trimmed.contains('\\')
+}
+
+fn run_profile_import(source: &str, name: Option<&str>, api_url: &str) -> Result<(), String> {
+    let (_, paths) = resolve_paths()?;
+    if game::running_at(&paths.root) {
+        return Err("cannot import profiles while Deadlock is running".to_owned());
+    }
+    let catalog = load_catalog_for_cli(api_url);
+    let source_path = Path::new(source);
+    let resolved = if source_path.exists() {
+        crate::profiles::share_worker::resolve_modprofile_file(&paths, source_path, &catalog)?
+    } else if looks_like_profile_path(source)
+        && !source
+            .trim()
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("mp1:"))
+        && !source.trim().starts_with('{')
+        && !source.trim().starts_with("http://")
+        && !source.trim().starts_with("https://")
+    {
+        return Err(format!("profile file not found: {}", source_path.display()));
+    } else {
+        crate::profiles::share_worker::resolve_share_input(&paths, api_url, source, &catalog)?
+    };
+    let target_name = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(resolved.name)
+        .unwrap_or_else(|| "Imported Profile".to_owned());
+    let cancel = AtomicBool::new(false);
+    let apply = crate::profiles::ImportApplyOptions {
+        gameinfo: resolved.preview.gameinfo.is_some(),
+        crosshair: false,
+        autoexec: false,
+    };
+    let outcome = crate::profiles::share_worker::execute_share_import(
+        &paths,
+        api_url,
+        &resolved.preview,
+        &target_name,
+        resolved.description.as_deref().unwrap_or(""),
+        apply,
+        &cancel,
+        |done, total, item_name| {
+            println!("[{done}/{total}] {item_name}");
+        },
+    )?;
+    for w in &outcome.warnings {
+        eprintln!("warning: {w}");
+    }
+    println!(
+        "Imported profile \"{}\" ({} downloaded, {} reused from Vault, {} skipped).",
+        outcome.profile_name, outcome.downloaded, outcome.vault_reused, outcome.skipped
+    );
     Ok(())
 }
 

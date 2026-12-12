@@ -1,6 +1,7 @@
 //! Mod Profiles state, showcase fixtures, modal state, and host hooks.
 
 pub(crate) mod modals;
+pub(crate) mod share_worker;
 pub(crate) mod view;
 pub(crate) mod worker;
 
@@ -13,7 +14,10 @@ use rune::{AppHandle, TextEdit};
 use shiv_api::{ModDto, SharedProfileMod};
 use shiv_core::interchange::BundlePreview;
 use shiv_core::migrate::DetectedManager;
-use shiv_core::profiles::{self, Profile, ProfileDiff, ProfileModEntry, ProfileSummary};
+use shiv_core::modprofile::{GrimoireCrosshair, LocalModRecord};
+use shiv_core::profiles::{
+    self, Profile, ProfileDiff, ProfileGameinfo, ProfileModEntry, ProfileSummary,
+};
 
 use crate::ui_kit::Tone;
 
@@ -64,21 +68,93 @@ pub(crate) struct DeleteProfileModal {
     pub(crate) total_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResolveStatus {
+    Exact,
+    Upgraded,
+    AlreadyInVault,
+    Unresolvable,
+}
+
 #[derive(Clone, Debug)]
-pub(crate) struct ResolvedShareMod {
-    pub(crate) dto: ModDto,
-    pub(crate) shared: SharedProfileMod,
+pub(crate) struct ResolvedPreviewMod {
+    pub(crate) display_name: String,
+    pub(crate) status: ResolveStatus,
+    pub(crate) enabled: bool,
+    pub(crate) dto: Option<ModDto>,
+    pub(crate) shared: Option<SharedProfileMod>,
+    pub(crate) file_id: Option<u64>,
+    pub(crate) file_label: Option<String>,
+    pub(crate) expected_sha256: Option<String>,
+    pub(crate) vault_record: Option<LocalModRecord>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct SharePreview {
     pub(crate) schema_version: String,
-    pub(crate) total_mods: usize,
-    pub(crate) matched: Vec<ResolvedShareMod>,
-    pub(crate) missing_remote_ids: Vec<String>,
+    pub(crate) entries: Vec<ResolvedPreviewMod>,
+    pub(crate) gameinfo: Option<ProfileGameinfo>,
+    pub(crate) crosshair: Option<GrimoireCrosshair>,
+    pub(crate) autoexec_commands: Vec<String>,
+}
+
+impl SharePreview {
+    pub(crate) fn download_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.status, ResolveStatus::Exact | ResolveStatus::Upgraded))
+            .count()
+    }
+
+    pub(crate) fn vault_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.status == ResolveStatus::AlreadyInVault)
+            .count()
+    }
+
+    pub(crate) fn unresolvable_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.status == ResolveStatus::Unresolvable)
+            .count()
+    }
+
+    pub(crate) fn importable_count(&self) -> usize {
+        self.download_count() + self.vault_count()
+    }
+
+    pub(crate) fn has_opted_in_extensions(
+        &self,
+        apply_gameinfo: bool,
+        apply_crosshair: bool,
+        apply_autoexec: bool,
+    ) -> bool {
+        (apply_gameinfo && self.gameinfo.is_some())
+            || (apply_crosshair && self.crosshair.is_some())
+            || (apply_autoexec && !self.autoexec_commands.is_empty())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImportApplyOptions {
+    pub(crate) gameinfo: bool,
+    pub(crate) crosshair: bool,
+    pub(crate) autoexec: bool,
+}
+
+impl Default for ImportApplyOptions {
+    fn default() -> Self {
+        Self {
+            gameinfo: true,
+            crosshair: true,
+            autoexec: false,
+        }
+    }
 }
 
 pub(crate) struct ImportModal {
+    pub(crate) request_gen: u64,
     pub(crate) tab: ImportTab,
     pub(crate) share_code_input: TextEdit,
     pub(crate) name_input: TextEdit,
@@ -86,7 +162,7 @@ pub(crate) struct ImportModal {
     pub(crate) bundle_path: Option<PathBuf>,
     pub(crate) bundle_preview: Option<BundlePreview>,
     pub(crate) bundle_dest: BundleDest,
-    pub(crate) apply_crosshair: bool,
+    pub(crate) apply: ImportApplyOptions,
     pub(crate) share_preview: Option<SharePreview>,
     pub(crate) detected_managers: Vec<DetectedManager>,
     pub(crate) detect_ran: bool,
@@ -96,13 +172,45 @@ pub(crate) struct ImportModal {
     pub(crate) error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ShareFormat {
+    #[default]
+    Mp1Code,
+    ModProfileFile,
+    DmmHosted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ShareOutcome {
+    Mp1Code { code: String, char_count: usize },
+    ModProfileSaved { path: PathBuf },
+    DmmCode { code: String },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ShareableMod {
+    pub(crate) mod_id: String,
+    pub(crate) name: String,
+    pub(crate) shared: SharedProfileMod,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShareIncludeOptions {
+    pub(crate) gameinfo: bool,
+    pub(crate) crosshair: bool,
+}
+
 pub(crate) struct ShareCodeModal {
+    pub(crate) request_gen: u64,
+    pub(crate) profile_id: String,
     pub(crate) profile_name: String,
-    pub(crate) shareable_items: Vec<(String, SharedProfileMod)>,
+    pub(crate) format: ShareFormat,
+    pub(crate) shareable_items: Vec<ShareableMod>,
     pub(crate) selected_indices: BTreeSet<usize>,
     pub(crate) excluded_names: Vec<String>,
+    pub(crate) include: ShareIncludeOptions,
     pub(crate) busy: bool,
-    pub(crate) generated_code: Option<String>,
+    pub(crate) outcome: Option<ShareOutcome>,
     pub(crate) copied: bool,
     pub(crate) error: Option<String>,
 }
@@ -112,17 +220,31 @@ impl ShareCodeModal {
         if idx < self.shareable_items.len() && !self.selected_indices.remove(&idx) {
             self.selected_indices.insert(idx);
         }
+        self.outcome = None;
+        self.copied = false;
+        self.error = None;
+    }
+
+    pub(crate) fn selected_mod_ids(&self) -> BTreeSet<String> {
+        self.selected_indices
+            .iter()
+            .filter_map(|&idx| {
+                self.shareable_items
+                    .get(idx)
+                    .map(|item| item.mod_id.clone())
+            })
+            .collect()
     }
 
     pub(crate) fn selected_payload(&self) -> (Vec<SharedProfileMod>, Vec<String>) {
         let mut mods = Vec::with_capacity(self.selected_indices.len());
         let mut load_order = Vec::with_capacity(self.selected_indices.len());
         for &idx in &self.selected_indices {
-            if let Some((_, shared)) = self.shareable_items.get(idx) {
-                if !load_order.contains(&shared.remote_id) {
-                    load_order.push(shared.remote_id.clone());
+            if let Some(item) = self.shareable_items.get(idx) {
+                if !load_order.contains(&item.shared.remote_id) {
+                    load_order.push(item.shared.remote_id.clone());
                 }
-                mods.push(shared.clone());
+                mods.push(item.shared.clone());
             }
         }
         (mods, load_order)
@@ -189,11 +311,14 @@ pub(crate) struct ProfilesState {
     pub(crate) availability: ProfilesAvailability,
     pub(crate) active_id: String,
     pub(crate) rows: Vec<ProfileRow>,
+    pub(crate) vault_bytes: u64,
     pub(crate) search: TextEdit,
     pub(crate) expanded_ids: BTreeSet<String>,
     pub(crate) drawer_tabs: BTreeMap<String, DrawerTab>,
     pub(crate) banner: Option<(Tone, String)>,
     pub(crate) picker_open: bool,
+    pub(crate) switching_to: Option<String>,
+    pub(crate) next_modal_gen: u64,
     pub(crate) modal: Option<Box<ProfileModal>>,
 }
 
@@ -207,13 +332,21 @@ impl ProfilesState {
             },
             active_id: String::new(),
             rows: Vec::new(),
+            vault_bytes: 0,
             search: TextEdit::new(""),
             expanded_ids: BTreeSet::new(),
             drawer_tabs: BTreeMap::new(),
             banner: None,
             picker_open: false,
+            switching_to: None,
+            next_modal_gen: 0,
             modal: None,
         }
+    }
+
+    pub(crate) fn bump_modal_gen(&mut self) -> u64 {
+        self.next_modal_gen = self.next_modal_gen.wrapping_add(1);
+        self.next_modal_gen
     }
 
     pub(crate) const fn has_modal(&self) -> bool {
@@ -384,7 +517,9 @@ impl ProfilesState {
 
     pub(crate) fn open_import_modal(&mut self) {
         self.close_modals();
+        let request_gen = self.bump_modal_gen();
         self.modal = Some(Box::new(ProfileModal::Import(ImportModal {
+            request_gen,
             tab: ImportTab::Bundle,
             share_code_input: TextEdit::new(""),
             name_input: TextEdit::new(""),
@@ -392,7 +527,7 @@ impl ProfilesState {
             bundle_path: None,
             bundle_preview: None,
             bundle_dest: BundleDest::NewProfile,
-            apply_crosshair: true,
+            apply: ImportApplyOptions::default(),
             share_preview: None,
             detected_managers: Vec::new(),
             detect_ran: false,
@@ -407,23 +542,43 @@ impl ProfilesState {
         let Some(row) = self.rows.iter().find(|r| r.profile.id == id) else {
             return;
         };
+        let profile_id = row.profile.id.clone();
         let profile_name = row.profile.name.clone();
+        let include_gameinfo = row.summary.gameinfo.is_some();
         let mut shareable_items = Vec::new();
         let mut excluded_names = Vec::new();
 
         for entry in &row.summary.mods {
             if let Some(dto) = catalog.iter().find(|c| c.id == entry.mod_id) {
                 let st = if dto.is_audio { "sound" } else { "mod" };
-                shareable_items.push((
-                    entry.name.clone(),
-                    SharedProfileMod {
+                shareable_items.push(ShareableMod {
+                    mod_id: entry.mod_id.clone(),
+                    name: entry.name.clone(),
+                    shared: SharedProfileMod {
                         remote_id: dto.remote_id.clone(),
                         submission_type: Some(st.to_owned()),
                         selected_download: None,
                         selected_downloads: None,
                         file_tree: None,
                     },
-                ));
+                });
+            } else if let Some(remote_id) = entry
+                .mod_id
+                .strip_prefix("gb-")
+                .filter(|s| s.parse::<u64>().is_ok())
+            {
+                let st = if entry.is_audio { "sound" } else { "mod" };
+                shareable_items.push(ShareableMod {
+                    mod_id: entry.mod_id.clone(),
+                    name: entry.name.clone(),
+                    shared: SharedProfileMod {
+                        remote_id: remote_id.to_owned(),
+                        submission_type: Some(st.to_owned()),
+                        selected_download: None,
+                        selected_downloads: None,
+                        file_tree: None,
+                    },
+                });
             } else {
                 excluded_names.push(entry.name.clone());
             }
@@ -431,13 +586,21 @@ impl ProfilesState {
         let selected_indices: BTreeSet<usize> = (0..shareable_items.len()).collect();
 
         self.close_modals();
+        let request_gen = self.bump_modal_gen();
         self.modal = Some(Box::new(ProfileModal::Share(ShareCodeModal {
+            request_gen,
+            profile_id,
             profile_name,
+            format: ShareFormat::Mp1Code,
             shareable_items,
             selected_indices,
             excluded_names,
+            include: ShareIncludeOptions {
+                gameinfo: include_gameinfo,
+                crosshair: false,
+            },
             busy: false,
-            generated_code: None,
+            outcome: None,
             copied: false,
             error: None,
         })));
@@ -475,6 +638,7 @@ impl ProfilesState {
         self.expanded_ids.insert("default".into());
         self.drawer_tabs.clear();
         self.rows = showcase_rows();
+        self.vault_bytes = 192 * 1024 * 1024;
     }
 }
 
