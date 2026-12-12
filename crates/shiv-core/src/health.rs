@@ -735,7 +735,7 @@ fn remove_dir_entries_safely(
         let res = if meta.is_dir() {
             fs::remove_dir_all(&path)
         } else if meta.is_file() {
-            fs::remove_file(&path)
+            crate::fs_util::remove_file_readonly(&path)
         } else {
             continue;
         };
@@ -921,7 +921,7 @@ pub fn delete_quarantined_with(
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(format!("Refusing non-regular quarantined file: {name}"));
     }
-    fs::remove_file(&src).map_err(|e| e.to_string())
+    crate::fs_util::remove_file_readonly(&src).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -969,6 +969,7 @@ mod tests {
 
         restore_quarantined_with(&paths, "pak01_dir.vpk", || false).unwrap();
         assert!(paths.addons.join("pak01_dir.vpk").exists());
+        crate::fs_util::set_readonly_file(&quarantine_dir(&paths).join("pak02_dir.vpk")).unwrap();
         delete_quarantined_with(&paths, "pak02_dir.vpk", || false).unwrap();
         assert!(list_quarantined(&paths).is_empty());
     }
