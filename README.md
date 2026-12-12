@@ -12,7 +12,7 @@
 **Shiv** is a native Rust mod manager for
 [Deadlock](https://store.steampowered.com/app/1422450/Deadlock/) (Linux and Windows; best tested on Linux). No Electron or WebView — just a fast native GPU app focused on installing mods, built-in CompLock integration, and low resource usage.
 
-> **Project maturity:** Shiv started in November 2026 and is much newer than Deadlock Mod Manager and Grimoire, so it can still have occasional bugs — though it ships with a comprehensive automated test suite and bugs get fixed quickly. There is no 3D model viewer or mature skin tooling (use Grimoire for skins), and profile switching is still lightly tested. See [docs/comparison.md](docs/comparison.md) for an honest breakdown.
+> **Project maturity:** Shiv started in November 2026 and is much newer than Deadlock Mod Manager and Grimoire, so it can still have occasional bugs — though it ships with a comprehensive automated test suite and bugs get fixed quickly. There is no 3D model viewer or mature skin tooling (use Grimoire for skins), and the new Vault-backed profiles have less real-world field mileage than DMM and Grimoire. See [docs/comparison.md](docs/comparison.md) for an honest breakdown.
 
 ## Main features
 
@@ -20,7 +20,8 @@
 - **CompLock built in ([deadlockconfig.com](https://deadlockconfig.com/)):** CompLock is Deadlock's competitive performance pack (~50% higher FPS). Shiv detects CompLock config and mod updates and updates them directly in place without replacing your `gameinfo.gi` or forcing manual pak file swaps, and loads custom HP Bar and Hitsound builds from the web builder straight into Shiv.
 - **Native Discord Rich Presence (opt-in, zero idle overhead):** Reads Deadlock's `-condebug` log to display your live hero portrait (5 art styles), game phase, match mode, party size, optional match timer, and a configurable tracker profile button (`Deadlock Labs`, `Deadchaps`, `Statlocker`, or `Deadlock API`). Runs automatically with zero background threads when off or out of game, or headlessly via Steam Launch Options (`shiv --launch-with-command -- %command%`).
 - **Much faster and lighter than the competition:** Native Rust GPU UI that beats both DMM and Grimoire on startup (`44 ms` vs `203 ms` / `529 ms`), RAM (`175 MB` PSS vs `752 MB` / `594 MB`), and background CPU (`0.008%` vs `6.04%` / `1.96%`). See [docs/perf-results.md](docs/perf-results.md). Once your mods are installed, you can launch Deadlock straight from Steam.
-- **Extra tools:** Searchable `gameinfo.gi` ConVar editor with built-in FPS presets (`Pretty`, `Balanced`, `Sweaty`, `Potato`), themes (including live OS/Omarchy accent sync) & 8 languages, post-patch mod repair with preview/undo, crosshair editor, and early profile support.
+- **Mod profiles & portable sharing:** Content-addressed VPK Vault (`citadel/.shiv/blobs/`) with zero-copy reflink/hardlink deduplication and a plain `citadel/addons/` folder (no symlinks required), crash-recoverable switching, offline `.modprofile.json` and Discord-ready `mp1:` share codes (GUI & CLI, two-way compatible with Grimoire), DMM share IDs, and Interchange v1 bundles.
+- **Extra tools:** Searchable `gameinfo.gi` ConVar editor with built-in FPS presets (`Pretty`, `Balanced`, `Sweaty`, `Potato`), themes (including live OS/Omarchy accent sync) & 8 languages, post-patch mod repair with preview/undo, and crosshair editor.
 
 ## Benchmarks (Linux / Wayland, all 3 apps running)
 

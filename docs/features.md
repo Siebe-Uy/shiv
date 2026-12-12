@@ -29,4 +29,4 @@ Shiv is a native Rust mod manager for Deadlock (`v0.28.0`) for Linux and Windows
 - **Themes and languages:** Switch between Brass Noir, CompLock, Cursed Jade, Statlocker, Deadchaps, or live System/Omarchy colors in dark or light mode across 8 languages (`en`, `de`, `nl`, `fr`, `es`, `ru`, `zh-hans`, `ja`).
 - **Post-patch repair and Vanilla launch:** Scan installed mods after game updates, preview and apply fixes (with undo), or launch Deadlock without mods in one click.
 - **Crosshair editor:** Live-preview crosshair builder with selectable zoom levels (`1×`–`6×`), backdrop modes, and direct config writeback.
-- **Profiles:** Separate mod sets and cross-manager imports backed by integration tests, though real-world mileage is still newer than DMM or Grimoire.
+- **Profiles:** Content-addressed Vault with reflink/hardlink/copy deduplication (plain `citadel/addons/` directory, no symlinks required), portable `.modprofile.json` and `mp1:` share codes (GUI & CLI), DMM share IDs, and cross-manager imports, backed by integration tests.
