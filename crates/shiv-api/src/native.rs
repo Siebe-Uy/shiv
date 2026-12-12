@@ -1212,6 +1212,31 @@ pub fn origin_allowed(url: &str, origins: &[String]) -> bool {
     })
 }
 
+/// True when `url` is a clean `https://` URL without userinfo, control
+/// characters, or whitespace, hosted on `gamebanana.com` or `deadlockmods.app`
+/// (or a subdomain of either).
+#[must_use]
+pub fn is_trusted_share_download_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some((scheme, host, _)) = origin_parts(url) else {
+        return false;
+    };
+    if scheme != "https" {
+        return false;
+    }
+    host_matches_domain(host, "gamebanana.com") || host_matches_domain(host, "deadlockmods.app")
+}
+
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower == domain
+        || (lower.len() > domain.len()
+            && lower.ends_with(domain)
+            && lower.as_bytes()[lower.len() - domain.len() - 1] == b'.')
+}
+
 /// True for any valid `https://` URL, or an `http://` URL pointing strictly at
 /// loopback (`localhost`, `127.0.0.1`, `[::1]`).
 #[must_use]
