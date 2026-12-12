@@ -23,6 +23,7 @@ pub mod launch;
 pub mod launch_options;
 pub mod link;
 pub mod migrate;
+pub mod modprofile;
 pub mod mount;
 mod pak_slot;
 pub mod perf;

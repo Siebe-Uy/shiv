@@ -49,7 +49,7 @@ pub use github::{
 pub use native::{
     CatalogConfig, NativeArtifact, NativeListing, NativeRelease, NativeSourceClient,
     ResolvedDownload, SourceDescriptor, from_json_bytes, is_https_or_loopback, is_safe_basename,
-    origin_allowed, origin_of, resolve_url,
+    is_trusted_share_download_url, origin_allowed, origin_of, resolve_url,
 };
 pub use query::{
     CatalogIndex, ModPage, ModQuery, ModQueryRef, SortKey, apply_query, query_indices,

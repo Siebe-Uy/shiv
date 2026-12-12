@@ -377,6 +377,12 @@ pub fn save_commands(
     let mut seen = HashSet::new();
     let mut cleaned = Vec::with_capacity(commands.len());
     for raw in commands {
+        if raw.chars().any(char::is_control) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "autoexec command must not contain control characters",
+            ));
+        }
         let trimmed = raw.trim();
         if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
             cleaned.push(trimmed.to_owned());
@@ -482,6 +488,18 @@ echo https://example.com
         let (cleared, status) = save_commands(&paths, &[]).unwrap();
         assert!(status.exists);
         assert!(cleared.commands.is_empty());
+    }
+
+    #[test]
+    fn save_commands_rejects_control_characters_and_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(&dir);
+
+        for bad in ["fps_max 0\nsay injected", "fps_max 0\rsay x", "bind f1\0"] {
+            let err = save_commands(&paths, &[bad.to_owned()]).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(!autoexec_path(&paths).exists());
     }
 
     #[test]

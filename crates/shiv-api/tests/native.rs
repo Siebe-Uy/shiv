@@ -610,3 +610,32 @@ fn release_history_follows_multiple_cursor_pages() {
     let versions: Vec<Option<&str>> = history.iter().map(|r| r.version.as_deref()).collect();
     assert_eq!(versions, [Some("2.0"), Some("1.0")]);
 }
+
+#[test]
+fn is_trusted_share_download_url_pins_domains_and_rejects_userinfo_or_downgrades() {
+    assert!(shiv_api::is_trusted_share_download_url(
+        "https://files.gamebanana.com/mods/skin.zip"
+    ));
+    assert!(shiv_api::is_trusted_share_download_url(
+        "https://gamebanana.com/dl/123456"
+    ));
+    assert!(shiv_api::is_trusted_share_download_url(
+        "https://cdn.deadlockmods.app/mods/abc.zip"
+    ));
+
+    assert!(!shiv_api::is_trusted_share_download_url(
+        "http://files.gamebanana.com/mods/skin.zip"
+    ));
+    assert!(!shiv_api::is_trusted_share_download_url(
+        "https://gamebanana.com@evil.com/mod.zip"
+    ));
+    assert!(!shiv_api::is_trusted_share_download_url(
+        "https://evil-gamebanana.com/mod.zip"
+    ));
+    assert!(!shiv_api::is_trusted_share_download_url(
+        "https://evil.example/mod.zip"
+    ));
+    assert!(!shiv_api::is_trusted_share_download_url(
+        "https://files.gamebanana.com/mod.zip\n"
+    ));
+}

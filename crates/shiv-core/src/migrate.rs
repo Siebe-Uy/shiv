@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use serde_json::Value;
 
+use crate::modprofile::{
+    self, ModProfileDoc, ModProfileError, ModRef, decode_share_code, parse_json, read_file,
+};
+
 /// Maximum compressed payload accepted from an `mp1:` share string (512 KiB).
 const MAX_MP1_COMPRESSED_BYTES: usize = 512 * 1024;
 /// Maximum decompressed JSON bytes accepted from `mp1:` / `.modprofile` (2 MiB).
@@ -48,6 +52,10 @@ pub struct Mp1Mod {
     pub name: Option<String>,
     pub is_audio: bool,
     pub enabled: bool,
+    pub file_id: Option<u64>,
+    pub vpk_index: Option<u32>,
+    pub vpk_stem: Option<String>,
+    pub priority: Option<u32>,
 }
 
 /// Decoded shared profile from a Grimoire `mp1:` string or `.modprofile` file.
@@ -75,17 +83,74 @@ pub struct DetectedManager {
     pub mod_count: usize,
 }
 
+/// Decode and validate a Grimoire `mp1:` share code as a full [`ModProfileDoc`].
+///
+/// # Errors
+///
+/// Returns [`MigrateError`] if the prefix, Base64 encoding, decompression cap,
+/// or `mp1` v1.1 schema validation fails.
+pub fn decode_mp1_document(code: &str) -> Result<ModProfileDoc, MigrateError> {
+    decode_share_code(code).map_err(map_modprofile_err)
+}
+
+/// Read and validate a `.modprofile.json` or `mp1:`-encoded `.modprofile` file
+/// as a full [`ModProfileDoc`].
+///
+/// # Errors
+///
+/// Returns [`MigrateError::Io`] on read failure or [`MigrateError`] if size
+/// caps or `mp1` v1.1 schema validation fail.
+pub fn read_modprofile_document(path: &Path) -> Result<ModProfileDoc, MigrateError> {
+    match read_file(path) {
+        Ok(doc) => Ok(doc),
+        Err(ModProfileError::BadJson(json_err)) => {
+            let bytes = read_untrusted_bounded(path, modprofile::MAX_PROFILE_FILE_BYTES)?;
+            if let Some(trimmed) = trimmed_mp1_text(&bytes) {
+                return decode_mp1_document(&trimmed);
+            }
+            Err(MigrateError::BadJson(json_err))
+        }
+        Err(err) => Err(map_modprofile_err(err)),
+    }
+}
+
 /// Decode a Grimoire `mp1:<base64-deflate-json>` profile share code.
 ///
-/// Supports standard and URL-safe Base64 (with or without `=` padding),
-/// gzip, zlib, raw DEFLATE streams, and an uncompressed JSON fallback,
-/// capped strictly at [`MAX_MP1_JSON_BYTES`] to block decompression bombs.
+/// Prefers `mp1` v1.1 validation via [`crate::modprofile`], falling back to
+/// legacy loose JSON formats only when `format` is absent. Supports standard
+/// and URL-safe Base64 (with or without `=` padding), gzip, zlib, raw DEFLATE
+/// streams, and an uncompressed JSON fallback, capped strictly to block
+/// decompression bombs.
 ///
 /// # Errors
 ///
 /// Returns [`MigrateError`] if the prefix, Base64 encoding, decompression cap,
 /// or profile schema is invalid or yields zero mods.
 pub fn decode_mp1_code(code: &str) -> Result<Mp1Profile, MigrateError> {
+    match decode_share_code(code) {
+        Ok(doc) => mp1_profile_from_doc(doc),
+        Err(
+            err @ (ModProfileError::InvalidPrefix
+            | ModProfileError::BadBase64
+            | ModProfileError::UnsupportedFormat(_)
+            | ModProfileError::UnsupportedVersion(_)
+            | ModProfileError::WrongGame(_)
+            | ModProfileError::InvalidModRef(_)),
+        ) => Err(map_modprofile_err(err)),
+        Err(ModProfileError::TooLarge) => Err(MigrateError::TooLarge),
+        Err(
+            ModProfileError::Compress(_)
+            | ModProfileError::Decompress(_)
+            | ModProfileError::BadJson(_)
+            | ModProfileError::Io { .. },
+        ) => {
+            let json_bytes = extract_mp1_json_bytes(code)?;
+            parse_mp1_json(&json_bytes)
+        }
+    }
+}
+
+fn extract_mp1_json_bytes(code: &str) -> Result<Vec<u8>, MigrateError> {
     let trimmed = code.trim();
     let payload = trimmed
         .get(..4)
@@ -104,44 +169,82 @@ pub fn decode_mp1_code(code: &str) -> Result<Mp1Profile, MigrateError> {
         return Err(MigrateError::TooLarge);
     }
 
-    let json_bytes = if raw.first() == Some(&b'{') || raw.first() == Some(&b'[') {
-        raw
+    if raw.first() == Some(&b'{') || raw.first() == Some(&b'[') {
+        Ok(raw)
     } else {
-        decompress_bounded(&raw)?
-    };
-    parse_mp1_json(&json_bytes)
+        decompress_bounded(&raw)
+    }
 }
 
-/// Read a Grimoire `.modprofile` file containing either raw JSON or an `mp1:` code.
+/// Read a Grimoire `.modprofile` or `.modprofile.json` file containing either
+/// raw JSON or an `mp1:` code.
 ///
 /// # Errors
 ///
 /// Returns [`MigrateError::Io`] on read failure or the validation errors of
 /// [`decode_mp1_code`].
 pub fn read_modprofile_file(path: &Path) -> Result<Mp1Profile, MigrateError> {
+    let bytes = read_untrusted_bounded(path, modprofile::MAX_PROFILE_FILE_BYTES)?;
+    if let Some(trimmed) = trimmed_mp1_text(&bytes) {
+        return decode_mp1_code(&trimmed);
+    }
+    let val: Value =
+        serde_json::from_slice(&bytes).map_err(|e| MigrateError::BadJson(e.to_string()))?;
+    if val.get("format").is_some() {
+        let doc = parse_json(&bytes).map_err(map_modprofile_err)?;
+        return mp1_profile_from_doc(doc);
+    }
+    if bytes.len() > MAX_MP1_JSON_BYTES {
+        return Err(MigrateError::TooLarge);
+    }
+    parse_legacy_mp1_json(&val)
+}
+
+fn read_untrusted_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, MigrateError> {
     let file = crate::fs_util::open_regular_untrusted(path).map_err(|source| MigrateError::Io {
         path: path.to_path_buf(),
         source,
     })?;
     let mut bytes = Vec::new();
-    file.take(u64::try_from(MAX_MP1_JSON_BYTES).unwrap_or(u64::MAX) + 1)
+    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|source| MigrateError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-    if bytes.len() > MAX_MP1_JSON_BYTES {
+    if bytes.len() > max_bytes {
         return Err(MigrateError::TooLarge);
     }
-    let text = String::from_utf8_lossy(&bytes);
+    Ok(bytes)
+}
+
+fn trimmed_mp1_text(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
     let trimmed = text.trim();
-    if trimmed
+    trimmed
         .get(..4)
         .is_some_and(|p| p.eq_ignore_ascii_case("mp1:"))
-    {
-        return decode_mp1_code(trimmed);
+        .then(|| trimmed.to_owned())
+}
+
+#[cold]
+#[inline(never)]
+fn map_modprofile_err(err: ModProfileError) -> MigrateError {
+    match err {
+        ModProfileError::InvalidPrefix => MigrateError::InvalidPrefix,
+        ModProfileError::TooLarge => MigrateError::TooLarge,
+        ModProfileError::BadBase64 => MigrateError::BadBase64,
+        ModProfileError::Compress(msg) | ModProfileError::Decompress(msg) => {
+            MigrateError::Decompress(msg)
+        }
+        ModProfileError::BadJson(msg) => MigrateError::BadJson(msg),
+        other @ (ModProfileError::UnsupportedFormat(_)
+        | ModProfileError::UnsupportedVersion(_)
+        | ModProfileError::WrongGame(_)
+        | ModProfileError::InvalidModRef(_)) => MigrateError::BadJson(other.to_string()),
+        ModProfileError::Io { path, source } => MigrateError::Io { path, source },
     }
-    parse_mp1_json(&bytes)
 }
 
 /// Scan standard OS application directories for existing Deadlock Mod Manager
@@ -232,11 +335,7 @@ fn scan_dir_shallow(
         if meta.is_file() {
             if name_str == crate::interchange::MANIFEST {
                 bundles.push(dir.to_path_buf());
-            } else if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("modprofile"))
-            {
+            } else if is_modprofile_filename(&name_str) {
                 modprofiles.push(path);
             } else if path
                 .extension()
@@ -249,6 +348,20 @@ fn scan_dir_shallow(
             scan_dir_shallow(&path, depth + 1, bundles, modprofiles, mod_count);
         }
     }
+}
+
+fn is_modprofile_filename(name: &str) -> bool {
+    has_non_empty_suffix_ascii_ci(name, ".modprofile")
+        || has_non_empty_suffix_ascii_ci(name, ".modprofile.json")
+}
+
+fn has_non_empty_suffix_ascii_ci(haystack: &str, suffix: &str) -> bool {
+    haystack
+        .len()
+        .checked_sub(suffix.len())
+        .filter(|&start| start > 0)
+        .and_then(|start| haystack.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
 
 fn standard_manager_roots() -> Vec<(ManagerKind, PathBuf)> {
@@ -358,7 +471,64 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, MigrateError> {
 fn parse_mp1_json(bytes: &[u8]) -> Result<Mp1Profile, MigrateError> {
     let val: Value =
         serde_json::from_slice(bytes).map_err(|e| MigrateError::BadJson(e.to_string()))?;
+    if val.get("format").is_some() {
+        let doc = parse_json(bytes).map_err(map_modprofile_err)?;
+        return mp1_profile_from_doc(doc);
+    }
+    parse_legacy_mp1_json(&val)
+}
 
+fn mp1_profile_from_doc(doc: ModProfileDoc) -> Result<Mp1Profile, MigrateError> {
+    let profile_name = {
+        let trimmed = doc.profile.name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let mut mods = Vec::with_capacity(doc.mods.len());
+    for m in doc.mods {
+        if let ModRef::GameBanana {
+            submission_id,
+            file_id,
+            section,
+            vpk_index,
+            vpk_stem,
+        } = m.mod_ref
+        {
+            let is_audio = match section.as_deref() {
+                Some(sec) => is_audio_label(sec),
+                None => m
+                    .hint
+                    .as_ref()
+                    .and_then(|h| h.category.as_deref())
+                    .is_some_and(is_audio_label),
+            };
+            let name = m
+                .hint
+                .and_then(|h| h.name)
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty());
+            mods.push(Mp1Mod {
+                remote_id: submission_id.to_string(),
+                name,
+                is_audio,
+                enabled: m.enabled,
+                file_id: Some(file_id),
+                vpk_index,
+                vpk_stem,
+                priority: Some(m.priority),
+            });
+        }
+    }
+    if mods.is_empty() {
+        return Err(MigrateError::EmptyProfile);
+    }
+    mods.sort_by_key(|m| m.priority);
+    Ok(Mp1Profile {
+        name: profile_name,
+        mods,
+    })
+}
+
+fn parse_legacy_mp1_json(val: &Value) -> Result<Mp1Profile, MigrateError> {
     let profile_name = val
         .get("name")
         .or_else(|| val.get("n"))
@@ -367,7 +537,7 @@ fn parse_mp1_json(bytes: &[u8]) -> Result<Mp1Profile, MigrateError> {
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
-    let list = match &val {
+    let list = match val {
         Value::Array(arr) => arr.as_slice(),
         Value::Object(map) => map
             .get("mods")
@@ -399,6 +569,10 @@ fn parse_mp1_json(bytes: &[u8]) -> Result<Mp1Profile, MigrateError> {
     })
 }
 
+fn is_audio_label(label: &str) -> bool {
+    label.eq_ignore_ascii_case("sound") || label.eq_ignore_ascii_case("audio")
+}
+
 fn value_as_id(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => {
@@ -421,6 +595,10 @@ fn parse_mod_entry(entry: &Value) -> Option<Mp1Mod> {
             name: None,
             is_audio: false,
             enabled: true,
+            file_id: None,
+            vpk_index: None,
+            vpk_stem: None,
+            priority: None,
         });
     }
     if let Value::Array(arr) = entry {
@@ -428,13 +606,17 @@ fn parse_mod_entry(entry: &Value) -> Option<Mp1Mod> {
         let is_audio = arr
             .get(1)
             .and_then(Value::as_str)
-            .is_some_and(|t| t.eq_ignore_ascii_case("sound") || t.eq_ignore_ascii_case("audio"));
+            .is_some_and(is_audio_label);
         let enabled = arr.get(2).and_then(Value::as_bool).unwrap_or(true);
         return Some(Mp1Mod {
             remote_id: id,
             name: None,
             is_audio,
             enabled,
+            file_id: None,
+            vpk_index: None,
+            vpk_stem: None,
+            priority: None,
         });
     }
     let obj = entry.as_object()?;
@@ -460,7 +642,7 @@ fn parse_mod_entry(entry: &Value) -> Option<Mp1Mod> {
             obj.get("type")
                 .or_else(|| obj.get("t"))
                 .and_then(Value::as_str)
-                .is_some_and(|t| t.eq_ignore_ascii_case("sound") || t.eq_ignore_ascii_case("audio"))
+                .is_some_and(is_audio_label)
         });
     let enabled = obj
         .get("enabled")
@@ -472,6 +654,10 @@ fn parse_mod_entry(entry: &Value) -> Option<Mp1Mod> {
         name,
         is_audio,
         enabled,
+        file_id: None,
+        vpk_index: None,
+        vpk_stem: None,
+        priority: None,
     })
 }
 
@@ -588,5 +774,113 @@ mod tests {
         assert_eq!(found[0].mod_count, 1);
         assert_eq!(found[1].kind, ManagerKind::Grimoire);
         assert_eq!(found[1].modprofile_paths.len(), 1);
+    }
+
+    #[test]
+    fn decodes_real_grimoire_v1_1_mp1_code_and_modprofile_json() {
+        let raw = br#"{
+          "format": "mod-profile",
+          "schemaVersion": "1.1",
+          "game": { "steamAppId": 1422450, "gameBananaGameId": 20948, "name": "Deadlock" },
+          "exportedAt": "2026-05-15T18:22:01.000Z",
+          "exportedBy": { "tool": "grimoire", "version": "1.35.1" },
+          "profile": { "name": "Grimoire Comp", "description": "clean", "author": "slush97" },
+          "mods": [
+            {
+              "source": "gamebanana",
+              "ref": { "submissionId": 555001, "fileId": 888001, "section": "Sound", "vpkStem": "announcer_clean", "vpkIndex": 2 },
+              "enabled": false,
+              "priority": 20,
+              "hint": { "name": "Clean Announcer" }
+            },
+            {
+              "source": "gamebanana",
+              "ref": { "submissionId": 555002, "fileId": 888002, "section": "Mod", "vpkStem": "no_hats" },
+              "enabled": true,
+              "priority": 5,
+              "hint": { "name": "No Hats" }
+            }
+          ]
+        }"#;
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(raw).unwrap();
+        let code = format!("mp1:{}", encode_b64_url(&gz.finish().unwrap()));
+
+        let parsed = decode_mp1_code(&code).unwrap();
+        assert_eq!(parsed.name.as_deref(), Some("Grimoire Comp"));
+        assert_eq!(parsed.mods.len(), 2);
+        // Sorted by priority ascending: priority 5 first, priority 20 second.
+        assert_eq!(parsed.mods[0].remote_id, "555002");
+        assert_eq!(parsed.mods[0].name.as_deref(), Some("No Hats"));
+        assert!(!parsed.mods[0].is_audio);
+        assert!(parsed.mods[0].enabled);
+        assert_eq!(parsed.mods[0].file_id, Some(888002));
+        assert_eq!(parsed.mods[0].vpk_index, None);
+        assert_eq!(parsed.mods[0].vpk_stem.as_deref(), Some("no_hats"));
+        assert_eq!(parsed.mods[0].priority, Some(5));
+
+        assert_eq!(parsed.mods[1].remote_id, "555001");
+        assert_eq!(parsed.mods[1].name.as_deref(), Some("Clean Announcer"));
+        assert!(parsed.mods[1].is_audio);
+        assert!(!parsed.mods[1].enabled);
+        assert_eq!(parsed.mods[1].file_id, Some(888001));
+        assert_eq!(parsed.mods[1].vpk_index, Some(2));
+        assert_eq!(parsed.mods[1].vpk_stem.as_deref(), Some("announcer_clean"));
+        assert_eq!(parsed.mods[1].priority, Some(20));
+
+        let doc = decode_mp1_document(&code).unwrap();
+        assert_eq!(doc.profile.name, "Grimoire Comp");
+        assert_eq!(doc.mods.len(), 2);
+
+        let dir = tempfile::tempdir().unwrap();
+        let grimoire = dir.path().join("grimoire");
+        fs::create_dir_all(&grimoire).unwrap();
+        let json_path = grimoire.join("Loadout.ModProfile.JSON");
+        let legacy_path = grimoire.join("old.modprofile");
+        let code_file_path = grimoire.join("shared.modprofile");
+        fs::write(&json_path, raw).unwrap();
+        fs::write(&legacy_path, br#"{"name":"Legacy","mods":[{"id":123}]}"#).unwrap();
+        fs::write(&code_file_path, code.as_bytes()).unwrap();
+
+        let from_file = read_modprofile_file(&json_path).unwrap();
+        assert_eq!(from_file, parsed);
+        let doc_from_json = read_modprofile_document(&json_path).unwrap();
+        assert_eq!(doc_from_json, doc);
+        let doc_from_code_file = read_modprofile_document(&code_file_path).unwrap();
+        assert_eq!(doc_from_code_file, doc);
+
+        let found = detect_managers_in(&[(ManagerKind::Grimoire, grimoire)]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].modprofile_paths.len(), 3);
+        assert!(found[0].modprofile_paths.contains(&json_path));
+        assert!(found[0].modprofile_paths.contains(&legacy_path));
+        assert!(found[0].modprofile_paths.contains(&code_file_path));
+    }
+
+    #[test]
+    fn v1_1_validation_failures_do_not_fall_back_to_legacy_loose_json() {
+        let wrong_game = br#"{
+          "format": "mod-profile",
+          "schemaVersion": "1.1",
+          "game": { "steamAppId": 730 },
+          "profile": { "name": "CS2" },
+          "mods": [{ "id": 123 }]
+        }"#;
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(wrong_game).unwrap();
+        let code = format!("mp1:{}", encode_b64_url(&gz.finish().unwrap()));
+        assert!(matches!(
+            decode_mp1_code(&code),
+            Err(MigrateError::BadJson(_))
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let bad_file = dir.path().join("bad.modprofile.json");
+        fs::write(&bad_file, wrong_game).unwrap();
+        assert!(matches!(
+            read_modprofile_file(&bad_file),
+            Err(MigrateError::BadJson(_))
+        ));
     }
 }
