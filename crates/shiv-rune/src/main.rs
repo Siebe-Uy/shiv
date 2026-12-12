@@ -141,6 +141,13 @@ impl BootPhase {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ColdTrim {
+    #[default]
+    Idle,
+    Requested,
+}
+
 pub(crate) struct State {
     pub(crate) api_url: String,
     pub(crate) screen: Screen,
@@ -174,6 +181,7 @@ pub(crate) struct State {
     pub(crate) theme_cache: RefCell<Option<CachedTheme>>,
     pub(crate) window_visible: bool,
     pub(crate) window_focused: bool,
+    pub(crate) cold_trim: ColdTrim,
     pub(crate) boot: BootPhase,
     pub(crate) builder_bridge: Arc<Mutex<Option<Arc<BuilderBridge>>>>,
     pub(crate) pending_builder_upload: Option<PendingBuilderModal>,
@@ -220,6 +228,7 @@ impl State {
             theme_cache: RefCell::new(None),
             window_visible: true,
             window_focused: true,
+            cold_trim: ColdTrim::Idle,
             boot: BootPhase::Minimal,
             builder_bridge: Arc::new(Mutex::new(None)),
             pending_builder_upload: None,
@@ -271,6 +280,17 @@ impl State {
         }
         if !self.boot.is_sample() && self.screen == Screen::Crosshair {
             self.crosshair.drop_backdrop_cache();
+        }
+        if matches!(
+            self.screen,
+            Screen::Browse
+                | Screen::Installed
+                | Screen::CompLock
+                | Screen::Performance
+                | Screen::Crosshair
+                | Screen::Repair
+        ) {
+            self.cold_trim = ColdTrim::Requested;
         }
         self.screen = next;
         if !self.boot.is_sample() && next == Screen::CompLock {
@@ -467,6 +487,10 @@ fn setup_state(s: &mut State, waker: Waker) {
 
 fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let screen_trim = std::mem::replace(&mut s.cold_trim, ColdTrim::Idle) == ColdTrim::Requested;
+    if screen_trim || s.browse.take_cold_trim() {
+        tx.request_cold_trim();
+    }
     changed |= s.browse.drain_completed(s.screen == Screen::Installed);
     if !s.browse.is_scroll_settled()
         && (s.browse.thumbs.has_completed()
@@ -578,6 +602,20 @@ fn on_app_rest(s: &mut State, _tx: &mut Tx) -> bool {
     false
 }
 
+fn on_memory_warning(s: &mut State, tx: &mut Tx) -> bool {
+    let _ = on_app_rest(s, tx);
+    if !matches!(s.screen, Screen::Browse | Screen::Installed) {
+        s.browse.thumbs.clear();
+        s.browse.thumb_pixels.clear_and_trim();
+    }
+    if s.screen != Screen::Browse {
+        s.browse.hero_icons.clear();
+        s.browse.hero_icon_pixels.clear_and_trim();
+    }
+    tx.request_cold_trim();
+    false
+}
+
 fn main() {
     tune_allocator();
     #[cfg(target_os = "macos")]
@@ -623,6 +661,7 @@ fn main() {
         .task_pool_keep_threads(0)
         .trim_c_heap_at_rest(true)
         .on_rest(on_app_rest)
+        .on_memory_warning(on_memory_warning)
         .on_focus(on_window_focus)
         .on_visibility(|st: &mut State, visible, tx| {
             st.window_visible = visible;

@@ -459,6 +459,7 @@ pub(crate) struct BrowseState {
     pub(crate) max_scroll_bits: Arc<AtomicU32>,
     pub(crate) browse_scroll_y_bits: Arc<AtomicU32>,
     pub(crate) pending_restore_scroll_y: Option<(f32, u8)>,
+    pending_cold_trim: bool,
     pub(crate) scroll_epoch: Instant,
     pub(crate) last_scroll_ms: Arc<AtomicU64>,
     pub(crate) deferred_thumb_fetch: Arc<AtomicBool>,
@@ -526,6 +527,7 @@ impl BrowseState {
             max_scroll_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
             browse_scroll_y_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
             pending_restore_scroll_y: None,
+            pending_cold_trim: false,
             scroll_epoch: Instant::now(),
             last_scroll_ms: Arc::new(AtomicU64::new(u64::MAX)),
             deferred_thumb_fetch: Arc::new(AtomicBool::new(false)),
@@ -1151,7 +1153,12 @@ impl BrowseState {
         self.thumbs.clear_waker_signal();
         self.gallery_thumbs.clear();
         self.gallery_pixels.clear_and_trim();
+        self.pending_cold_trim = true;
         release_freed_memory();
+    }
+
+    pub(crate) fn take_cold_trim(&mut self) -> bool {
+        std::mem::take(&mut self.pending_cold_trim)
     }
 
     pub(crate) fn step_gallery(&mut self, delta: isize) {
