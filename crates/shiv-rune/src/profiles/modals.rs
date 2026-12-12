@@ -9,14 +9,17 @@ use rune_kit::{
 };
 use shiv_app::format::fmt_bytes;
 
+use super::share_worker::{
+    copy_share_code, fetch_share_code, generate_share_output, load_modprofile_file,
+    pick_modprofile_file, preset_label, run_share_import,
+};
 use super::worker::{
-    copy_share_code, delete_profile, fetch_share_code, generate_share_code, load_detected_bundle,
-    load_modprofile_file, pick_interchange_bundle, run_bundle_import, run_share_import,
+    delete_profile, load_detected_bundle, pick_interchange_bundle, run_bundle_import,
     scan_detected_managers, submit_edit_modal,
 };
 use super::{
     BundleDest, DeleteProfileModal, EditProfileModal, Hooks, ImportModal, ImportTab, ProfileModal,
-    ProfilesState, ShareCodeModal,
+    ProfilesState, ResolveStatus, ShareCodeModal, ShareFormat, ShareOutcome,
 };
 use crate::i18n;
 use crate::icons;
@@ -323,14 +326,14 @@ fn bundle_preview_card<S: 'static>(
     }
     body = body.child(info);
     if summary.crosshair_count > 0 {
-        let apply_val = modal.apply_crosshair;
+        let apply_val = modal.apply.crosshair;
         body = body.child(
             el().key("prof-import-apply-crosshair").child(
                 Switch::new(apply_val)
                     .label(i18n::profiles_import_bundle_apply_crosshair())
                     .on_toggle(move |s: &mut S| {
                         if let Some(m) = write(s).import_modal_mut() {
-                            m.apply_crosshair = !apply_val;
+                            m.apply.crosshair = !apply_val;
                         }
                     })
                     .build(kit),
@@ -407,6 +410,128 @@ fn import_bundle_body<S: 'static>(
     body
 }
 
+fn resolve_status_badge(status: ResolveStatus, p: &Palette) -> El {
+    let (label, fill, border, fg) = match status {
+        ResolveStatus::Exact => (
+            i18n::profiles_import_status_exact(),
+            p.ok_soft,
+            p.ok.alpha(0.45),
+            p.ok,
+        ),
+        ResolveStatus::Upgraded => (
+            i18n::profiles_import_status_upgraded(),
+            p.accent_soft,
+            p.accent.alpha(0.45),
+            p.accent,
+        ),
+        ResolveStatus::AlreadyInVault => (
+            i18n::profiles_import_status_vault(),
+            p.ok_soft,
+            p.ok.alpha(0.45),
+            p.ok,
+        ),
+        ResolveStatus::Unresolvable => (
+            i18n::profiles_import_status_unresolvable(),
+            p.warn_soft,
+            p.warn.alpha(0.45),
+            p.warn,
+        ),
+    };
+    ui_kit::pill(label, fill, border, fg)
+}
+
+fn share_preview_extensions<S: 'static>(
+    modal: &ImportModal,
+    prev: &super::SharePreview,
+    p: &Palette,
+    kit: &Kit,
+    write: fn(&mut S) -> &mut ProfilesState,
+    mut out: El,
+) -> El {
+    if let Some(gi) = &prev.gameinfo {
+        let val = modal.apply.gameinfo;
+        out = out.child(
+            el().key("prof-share-apply-gameinfo").child(
+                Switch::new(val)
+                    .label(i18n::profiles_import_apply_gameinfo(preset_label(
+                        gi.preset,
+                    )))
+                    .on_toggle(move |s: &mut S| {
+                        if let Some(m) = write(s).import_modal_mut() {
+                            m.apply.gameinfo = !val;
+                        }
+                    })
+                    .build(kit),
+            ),
+        );
+    }
+    if prev.crosshair.is_some() {
+        let val = modal.apply.crosshair;
+        out = out.child(
+            el().key("prof-share-apply-crosshair").child(
+                Switch::new(val)
+                    .label(i18n::profiles_import_apply_crosshair())
+                    .on_toggle(move |s: &mut S| {
+                        if let Some(m) = write(s).import_modal_mut() {
+                            m.apply.crosshair = !val;
+                        }
+                    })
+                    .build(kit),
+            ),
+        );
+    }
+    if !prev.autoexec_commands.is_empty() {
+        let mut cmds = col().w_full().gap(2.0);
+        for cmd in &prev.autoexec_commands {
+            cmds = cmds.child(
+                text(cmd.clone())
+                    .font(MICRO_MONO)
+                    .color(p.text_muted)
+                    .w_full()
+                    .truncate(),
+            );
+        }
+        let val = modal.apply.autoexec;
+        let autoexec_box = col()
+            .w_full()
+            .padding(10.0)
+            .gap(6.0)
+            .radius(radius::SM)
+            .fill(p.sunken)
+            .border(1.0, p.warn.alpha(0.4))
+            .child(
+                text(i18n::profiles_import_autoexec_title())
+                    .font(KICKER)
+                    .color(p.warn),
+            )
+            .child(
+                col()
+                    .key("prof-share-autoexec-scroll")
+                    .w_full()
+                    .max_h(80.0)
+                    .scroll(ScrollSpec::default())
+                    .child(cmds.pr(8.0))
+                    .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
+            )
+            .child(
+                el().key("prof-share-apply-autoexec").child(
+                    Switch::new(val)
+                        .label(i18n::profiles_import_apply_autoexec(
+                            prev.autoexec_commands.len(),
+                        ))
+                        .on_toggle(move |s: &mut S| {
+                            if let Some(m) = write(s).import_modal_mut() {
+                                m.apply.autoexec = !val;
+                            }
+                        })
+                        .build(kit),
+                ),
+            );
+        out = out.child(autoexec_box);
+    }
+    out
+}
+
 fn share_preview_panel<S: 'static>(
     modal: &ImportModal,
     prev: &super::SharePreview,
@@ -414,51 +539,71 @@ fn share_preview_panel<S: 'static>(
     kit: &Kit,
     write: fn(&mut S) -> &mut ProfilesState,
 ) -> El {
-    let mut items_list = col().w_full().gap(3.0);
-    for item in &prev.matched {
-        items_list = items_list.child(
-            text(format!("\u{2022} {}", item.dto.name))
-                .font(type_::LABEL)
-                .color(p.text_muted)
-                .w_full()
-                .truncate(),
-        );
+    let mut items_list = col().w_full().gap(4.0);
+    for (idx, item) in prev.entries.iter().enumerate() {
+        let name_color = if item.status == ResolveStatus::Unresolvable {
+            p.text_subtle
+        } else {
+            p.text
+        };
+        let mut item_row = row()
+            .key(format!("prof-share-prev-{idx}"))
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(resolve_status_badge(item.status, p))
+            .child(
+                text(item.display_name.clone())
+                    .font(type_::LABEL)
+                    .color(name_color)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        if let Some(lbl) = &item.file_label {
+            item_row = item_row.child(text(lbl.clone()).font(MICRO_MONO).color(p.text_subtle));
+        }
+        items_list = items_list.child(item_row);
     }
+
     let mut preview_box = col()
         .w_full()
         .padding(10.0)
-        .gap(6.0)
+        .gap(8.0)
         .radius(radius::SM)
         .fill(p.sunken)
         .border(1.0, p.border)
         .child(
-            text(i18n::profiles_share_preview_summary(
+            text(i18n::profiles_import_preview_counts(
                 &prev.schema_version,
-                prev.matched.len(),
-                prev.total_mods,
+                prev.download_count(),
+                prev.vault_count(),
+                prev.unresolvable_count(),
             ))
             .font(type_::LABEL)
-            .color(p.text),
-        )
-        .child(
+            .color(p.text)
+            .wrap(),
+        );
+    if !prev.entries.is_empty() {
+        preview_box = preview_box.child(
             col()
                 .key("prof-share-preview-scroll")
                 .w_full()
-                .max_h(140.0)
+                .max_h(160.0)
                 .scroll(ScrollSpec::default())
                 .child(items_list.pr(10.0))
                 .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
         );
-    if !prev.missing_remote_ids.is_empty() {
-        preview_box = preview_box.child(
-            text(i18n::profiles_share_missing_header(
-                prev.missing_remote_ids.len(),
-            ))
-            .font(type_::LABEL)
-            .color(p.warn)
-            .wrap(),
-        );
     }
+
+    let out = share_preview_extensions(
+        modal,
+        prev,
+        p,
+        kit,
+        write,
+        col().w_full().gap(10.0).child(preview_box),
+    );
     let name_in = ui_kit::InputSpec::new_opt(
         "prof-import-share-name",
         &modal.name_input,
@@ -473,12 +618,7 @@ fn share_preview_panel<S: 'static>(
         move |s: &mut S| write(s).import_modal_mut().map(|m| &mut m.desc_input),
     )
     .build(p, kit);
-    col()
-        .w_full()
-        .gap(10.0)
-        .child(preview_box)
-        .child(name_in)
-        .child(desc_in)
+    out.child(name_in).child(desc_in)
 }
 
 fn import_share_body<S: 'static>(
@@ -512,21 +652,36 @@ fn import_share_body<S: 'static>(
     .variant(ButtonVariant::Outline)
     .control_size(ControlSize::Regular)
     .on_press(move |s: &mut S| fetch_share_code(s, hooks));
+    let mut pick_file_btn = Button::new(i18n::profiles_import_choose_file())
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Regular)
+        .icon(&icons::FOLDER)
+        .on_press(move |s: &mut S| pick_modprofile_file(s, hooks));
     if locked {
         fetch_btn = fetch_btn.state(KitState::Disabled);
+        pick_file_btn = pick_file_btn.state(KitState::Disabled);
     }
 
-    let mut body = col().w_full().gap(10.0).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(el().grow(1.0).min_w(0.0).child(code_in))
-            .child(
-                el().key("prof-import-fetch-share")
-                    .child(fetch_btn.build(kit)),
+    let mut body = col()
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0).min_w(0.0).child(code_in))
+                .child(
+                    el().key("prof-import-fetch-share")
+                        .child(fetch_btn.build(kit)),
+                ),
+        )
+        .child(
+            row().child(
+                el().key("prof-import-pick-modprofile")
+                    .child(pick_file_btn.build(kit)),
             ),
-    );
+        );
 
     if let Some(prev) = &modal.share_preview {
         body = body.child(share_preview_panel(modal, prev, p, kit, write));
@@ -649,6 +804,60 @@ fn import_detect_body<S: 'static>(
     body
 }
 
+fn import_modal_footer<S: 'static>(
+    modal: &ImportModal,
+    locked: bool,
+    kit: &Kit,
+    hooks: Hooks<S>,
+) -> El {
+    let write = hooks.write;
+    let mut footer_btns = vec![
+        Button::new(i18n::cancel())
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| write(s).close_modals())
+            .build(kit),
+    ];
+    match modal.tab {
+        ImportTab::Bundle => {
+            let mut btn = Button::new(i18n::profiles_import_run())
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut S| run_bundle_import(s, hooks));
+            if locked || modal.bundle_path.is_none() {
+                btn = btn.state(KitState::Disabled);
+            }
+            footer_btns.push(el().key("prof-import-submit").child(btn.build(kit)));
+        }
+        ImportTab::ShareCode => {
+            if let Some(prev) = &modal.share_preview {
+                let dl_count = prev.download_count();
+                let label = if dl_count > 0 {
+                    i18n::profiles_share_download_import(dl_count)
+                } else {
+                    i18n::profiles_import_submit().to_owned()
+                };
+                let mut btn = Button::new(label)
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Regular)
+                    .on_press(move |s: &mut S| run_share_import(s, hooks));
+                let can_import = prev.importable_count() > 0
+                    || prev.has_opted_in_extensions(
+                        modal.apply.gameinfo,
+                        modal.apply.crosshair,
+                        modal.apply.autoexec,
+                    );
+                if locked || !can_import {
+                    btn = btn.state(KitState::Disabled);
+                }
+                footer_btns.push(el().key("prof-share-import-submit").child(btn.build(kit)));
+            }
+        }
+        ImportTab::Detect => {}
+    }
+    ui_kit::modal_footer(footer_btns)
+}
+
 fn import_modal_view<S: 'static>(
     modal: &ImportModal,
     game_running: bool,
@@ -711,44 +920,11 @@ fn import_modal_view<S: 'static>(
     if let Some(err) = &modal.error {
         card = card.child(text(err.clone()).font(type_::LABEL).color(p.danger).wrap());
     }
-
-    let mut footer_btns = vec![
-        Button::new(i18n::cancel())
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| write(s).close_modals())
-            .build(kit),
-    ];
-    match modal.tab {
-        ImportTab::Bundle => {
-            let mut btn = Button::new(i18n::profiles_import_run())
-                .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Regular)
-                .on_press(move |s: &mut S| run_bundle_import(s, hooks));
-            if locked || modal.bundle_path.is_none() {
-                btn = btn.state(KitState::Disabled);
-            }
-            footer_btns.push(el().key("prof-import-submit").child(btn.build(kit)));
-        }
-        ImportTab::ShareCode => {
-            if let Some(prev) = &modal.share_preview {
-                let mut btn = Button::new(i18n::profiles_share_download_import(prev.matched.len()))
-                    .variant(ButtonVariant::Submit)
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut S| run_share_import(s, hooks));
-                if locked || prev.matched.is_empty() {
-                    btn = btn.state(KitState::Disabled);
-                }
-                footer_btns.push(el().key("prof-share-import-submit").child(btn.build(kit)));
-            }
-        }
-        ImportTab::Detect => {}
-    }
-    card = card.child(ui_kit::modal_footer(footer_btns));
+    card = card.child(import_modal_footer(modal, locked, kit, hooks));
 
     ui_kit::modal_backdrop(
         "profile-import-modal",
-        ui_kit::DialogSize::Normal,
+        ui_kit::DialogSize::Large,
         p,
         card,
         Some(Box::new(move |s: &mut S| {
@@ -801,9 +977,9 @@ fn share_checklist<S: 'static>(
     write: fn(&mut S) -> &mut ProfilesState,
 ) -> El {
     let mut list = col().w_full().gap(3.0);
-    for (idx, (name, _)) in modal.shareable_items.iter().enumerate() {
+    for (idx, item) in modal.shareable_items.iter().enumerate() {
         let checked = modal.selected_indices.contains(&idx);
-        let name_lbl = name.clone();
+        let name_lbl = item.name.clone();
         list = list.child(
             row()
                 .key(format!("share-item-{idx}"))
@@ -824,7 +1000,6 @@ fn share_checklist<S: 'static>(
                     move |s: &mut S| {
                         if let Some(m) = write(s).share_modal_mut()
                             && !m.busy
-                            && m.generated_code.is_none()
                         {
                             m.toggle_item(idx);
                         }
@@ -841,7 +1016,6 @@ fn share_checklist<S: 'static>(
                 .on_press(move |s: &mut S| {
                     if let Some(m) = write(s).share_modal_mut()
                         && !m.busy
-                        && m.generated_code.is_none()
                     {
                         m.toggle_item(idx);
                     }
@@ -868,47 +1042,226 @@ fn share_checklist<S: 'static>(
             col()
                 .key("prof-share-list-scroll")
                 .w_full()
-                .max_h(180.0)
+                .max_h(160.0)
                 .scroll(ScrollSpec::default())
                 .child(list.pr(8.0))
                 .scroll_bar_styled(ui_kit::scrollbar_style(p, kit)),
         )
 }
 
-fn share_code_ready_row<S: 'static>(
-    code: &str,
+fn share_outcome_view<S: 'static>(
+    outcome: &ShareOutcome,
     copied: bool,
     p: &Palette,
     kit: &Kit,
     hooks: Hooks<S>,
 ) -> El {
-    row()
-        .w_full()
-        .padding(10.0)
-        .gap(8.0)
-        .center_y()
-        .radius(radius::SM)
-        .fill(p.ok_soft)
-        .border(1.0, p.ok.alpha(0.45))
-        .child(
-            text(i18n::profiles_share_code_ready(code))
-                .font(MICRO_MONO)
-                .color(p.ok)
-                .grow(1.0)
-                .min_w(0.0),
-        )
-        .child(
-            Button::new(if copied {
-                i18n::profiles_share_copied()
-            } else {
-                i18n::profiles_share_copy()
-            })
-            .variant(ButtonVariant::Outline)
-            .control_size(ControlSize::Small)
-            .icon(if copied { &icons::CHECK } else { &icons::COPY })
-            .on_press(move |s: &mut S| copy_share_code(s, hooks))
+    match outcome {
+        ShareOutcome::Mp1Code { code, char_count } => {
+            let discord_ok = *char_count <= 2000;
+            let discord_badge = ui_kit::pill(
+                &if discord_ok {
+                    i18n::profiles_share_discord_ready(*char_count)
+                } else {
+                    i18n::profiles_share_discord_over(*char_count)
+                },
+                if discord_ok { p.ok_soft } else { p.warn_soft },
+                if discord_ok {
+                    p.ok.alpha(0.45)
+                } else {
+                    p.warn.alpha(0.45)
+                },
+                if discord_ok { p.ok } else { p.warn },
+            );
+            col()
+                .w_full()
+                .padding(10.0)
+                .gap(8.0)
+                .radius(radius::SM)
+                .fill(p.ok_soft)
+                .border(1.0, p.ok.alpha(0.45))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(discord_badge)
+                        .child(el().grow(1.0))
+                        .child(
+                            Button::new(if copied {
+                                i18n::profiles_share_copied()
+                            } else {
+                                i18n::profiles_share_copy()
+                            })
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .icon(if copied { &icons::CHECK } else { &icons::COPY })
+                            .on_press(move |s: &mut S| copy_share_code(s, hooks))
+                            .build(kit),
+                        ),
+                )
+                .child(
+                    text(code.clone())
+                        .font(MICRO_MONO)
+                        .color(p.text)
+                        .w_full()
+                        .truncate(),
+                )
+        }
+        ShareOutcome::ModProfileSaved { path } => row()
+            .w_full()
+            .padding(10.0)
+            .gap(8.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(p.ok_soft)
+            .border(1.0, p.ok.alpha(0.45))
+            .child(icon(&icons::CHECK, 14.0).color(p.ok))
+            .child(
+                text(i18n::profiles_share_file_saved(&path.display().to_string()))
+                    .font(MICRO_MONO)
+                    .color(p.ok)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            ),
+        ShareOutcome::DmmCode { code } => row()
+            .w_full()
+            .padding(10.0)
+            .gap(8.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(p.ok_soft)
+            .border(1.0, p.ok.alpha(0.45))
+            .child(
+                text(i18n::profiles_share_code_ready(code))
+                    .font(MICRO_MONO)
+                    .color(p.ok)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                Button::new(if copied {
+                    i18n::profiles_share_copied()
+                } else {
+                    i18n::profiles_share_copy()
+                })
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .icon(if copied { &icons::CHECK } else { &icons::COPY })
+                .on_press(move |s: &mut S| copy_share_code(s, hooks))
+                .build(kit),
+            ),
+    }
+}
+
+fn share_modal_toggles<S: 'static>(
+    modal: &ShareCodeModal,
+    kit: &Kit,
+    write: fn(&mut S) -> &mut ProfilesState,
+    card: El,
+) -> El {
+    let inc_gi = modal.include.gameinfo;
+    let inc_xh = modal.include.crosshair;
+    card.child(
+        el().key("prof-share-inc-gameinfo").child(
+            Switch::new(inc_gi)
+                .label(i18n::profiles_share_include_gameinfo())
+                .on_toggle(move |s: &mut S| {
+                    if let Some(m) = write(s).share_modal_mut()
+                        && !m.busy
+                    {
+                        m.include.gameinfo = !inc_gi;
+                        m.outcome = None;
+                        m.copied = false;
+                        m.error = None;
+                    }
+                })
+                .build(kit),
+        ),
+    )
+    .child(
+        el().key("prof-share-inc-crosshair").child(
+            Switch::new(inc_xh)
+                .label(i18n::profiles_share_include_crosshair())
+                .on_toggle(move |s: &mut S| {
+                    if let Some(m) = write(s).share_modal_mut()
+                        && !m.busy
+                    {
+                        m.include.crosshair = !inc_xh;
+                        m.outcome = None;
+                        m.copied = false;
+                        m.error = None;
+                    }
+                })
+                .build(kit),
+        ),
+    )
+}
+
+fn share_modal_footer<S: 'static>(modal: &ShareCodeModal, kit: &Kit, hooks: Hooks<S>) -> El {
+    let write = hooks.write;
+    let mut actions = vec![
+        Button::new(i18n::close_label())
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut S| write(s).close_modal())
             .build(kit),
-        )
+    ];
+    let has_portable_content =
+        !modal.selected_indices.is_empty() || modal.include.gameinfo || modal.include.crosshair;
+    match modal.format {
+        ShareFormat::Mp1Code => {
+            if modal.outcome.is_none() {
+                let mut gen_btn = Button::new(if modal.busy {
+                    i18n::profiles_share_generating()
+                } else {
+                    i18n::profiles_share_generate()
+                })
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Regular)
+                .icon(&icons::SHARE)
+                .on_press(move |s: &mut S| generate_share_output(s, hooks));
+                if modal.busy || !has_portable_content {
+                    gen_btn = gen_btn.state(KitState::Disabled);
+                }
+                actions.push(el().key("prof-share-generate").child(gen_btn.build(kit)));
+            }
+        }
+        ShareFormat::ModProfileFile => {
+            let mut save_btn = Button::new(if modal.busy {
+                i18n::profiles_share_saving()
+            } else {
+                i18n::profiles_share_save_file()
+            })
+            .variant(ButtonVariant::Submit)
+            .control_size(ControlSize::Regular)
+            .icon(&icons::IMPORT)
+            .on_press(move |s: &mut S| generate_share_output(s, hooks));
+            if modal.busy || !has_portable_content {
+                save_btn = save_btn.state(KitState::Disabled);
+            }
+            actions.push(el().key("prof-share-save-file").child(save_btn.build(kit)));
+        }
+        ShareFormat::DmmHosted => {
+            if modal.outcome.is_none() {
+                let mut gen_btn = Button::new(if modal.busy {
+                    i18n::profiles_share_generating()
+                } else {
+                    i18n::profiles_share_upload_dmm()
+                })
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Regular)
+                .icon(&icons::SHARE)
+                .on_press(move |s: &mut S| generate_share_output(s, hooks));
+                if modal.busy || modal.selected_indices.is_empty() {
+                    gen_btn = gen_btn.state(KitState::Disabled);
+                }
+                actions.push(el().key("prof-share-upload-dmm").child(gen_btn.build(kit)));
+            }
+        }
+    }
+    ui_kit::modal_footer(actions)
 }
 
 fn share_modal_view<S: 'static>(
@@ -918,6 +1271,41 @@ fn share_modal_view<S: 'static>(
     hooks: Hooks<S>,
 ) -> El {
     let write = hooks.write;
+    let formats = [
+        i18n::profiles_share_format_mp1(),
+        i18n::profiles_share_format_file(),
+        i18n::profiles_share_format_dmm(),
+    ];
+    let format_idx = match modal.format {
+        ShareFormat::Mp1Code => 0,
+        ShareFormat::ModProfileFile => 1,
+        ShareFormat::DmmHosted => 2,
+    };
+    let format_switcher = SegmentedControl::new(&formats, Some(format_idx))
+        .fit()
+        .on_pick(move |s: &mut S, i, _tx| {
+            let mut auto_gen = false;
+            if let Some(m) = write(s).share_modal_mut()
+                && !m.busy
+            {
+                m.format = match i {
+                    0 => {
+                        auto_gen = true;
+                        ShareFormat::Mp1Code
+                    }
+                    1 => ShareFormat::ModProfileFile,
+                    _ => ShareFormat::DmmHosted,
+                };
+                m.outcome = None;
+                m.copied = false;
+                m.error = None;
+            }
+            if auto_gen {
+                generate_share_output(s, hooks);
+            }
+        })
+        .build(kit);
+
     let mut card = col()
         .w_full()
         .gap(12.0)
@@ -937,7 +1325,8 @@ fn share_modal_view<S: 'static>(
                         .font(ui_kit::CARD_TITLE)
                         .color(p.text),
                 ),
-        );
+        )
+        .child(format_switcher);
 
     if modal.shareable_items.is_empty() {
         card = card.child(
@@ -955,41 +1344,23 @@ fn share_modal_view<S: 'static>(
         card = card.child(share_excluded_box(&modal.excluded_names, p, kit));
     }
 
-    if let Some(code) = &modal.generated_code {
-        card = card.child(share_code_ready_row(code, modal.copied, p, kit, hooks));
+    if modal.format != ShareFormat::DmmHosted {
+        card = share_modal_toggles(modal, kit, write, card);
+    }
+
+    if let Some(outcome) = &modal.outcome {
+        card = card.child(share_outcome_view(outcome, modal.copied, p, kit, hooks));
     }
 
     if let Some(err) = &modal.error {
         card = card.child(text(err.clone()).font(type_::LABEL).color(p.danger).wrap());
     }
 
-    let mut actions = vec![
-        Button::new(i18n::close_label())
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut S| write(s).close_modal())
-            .build(kit),
-    ];
-    if !modal.shareable_items.is_empty() && modal.generated_code.is_none() {
-        let mut gen_btn = Button::new(if modal.busy {
-            i18n::profiles_share_generating()
-        } else {
-            i18n::profiles_share_generate()
-        })
-        .variant(ButtonVariant::Submit)
-        .control_size(ControlSize::Regular)
-        .icon(&icons::SHARE)
-        .on_press(move |s: &mut S| generate_share_code(s, hooks));
-        if modal.busy || modal.selected_indices.is_empty() {
-            gen_btn = gen_btn.state(KitState::Disabled);
-        }
-        actions.push(el().key("prof-share-generate").child(gen_btn.build(kit)));
-    }
-    card = card.child(ui_kit::modal_footer(actions));
+    card = card.child(share_modal_footer(modal, kit, hooks));
 
     ui_kit::modal_backdrop(
         "profile-share-modal",
-        ui_kit::DialogSize::Normal,
+        ui_kit::DialogSize::Large,
         p,
         card,
         Some(Box::new(move |s: &mut S| write(s).close_modal())),

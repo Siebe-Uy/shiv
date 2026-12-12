@@ -2220,52 +2220,72 @@ pub(crate) fn performance_err_remove_complock() -> &'static str {
 
 // ---- Profiles ----
 
-pub(crate) fn profiles_subtitle() -> &'static str {
-    tr(k!("profiles.subtitle"))
-}
-
-pub(crate) fn profiles_turn_on() -> &'static str {
-    tr(k!("profiles.turn_on"))
-}
-
-pub(crate) fn profiles_enable_kicker() -> &'static str {
-    tr(k!("profiles.enable_kicker"))
-}
-
-pub(crate) fn profiles_enable_body() -> &'static str {
-    tr(k!("profiles.enable_body"))
-}
-
-pub(crate) fn profiles_unsupported_title() -> &'static str {
-    tr(k!("profiles.unsupported_title"))
-}
-
-pub(crate) fn profiles_unsupported_body() -> &'static str {
-    tr(k!("profiles.unsupported_body"))
-}
-
-pub(crate) fn profiles_game_running_locked() -> &'static str {
-    tr(k!("profiles.game_running_locked"))
-}
-
-pub(crate) fn profiles_create() -> &'static str {
-    tr(k!("profiles.create"))
+tr_fns! {
+    profiles_subtitle => "profiles.subtitle",
+    profiles_turn_on => "profiles.turn_on",
+    profiles_enable_kicker => "profiles.enable_kicker",
+    profiles_enable_body => "profiles.enable_body",
+    profiles_unsupported_title => "profiles.unsupported_title",
+    profiles_unsupported_body => "profiles.unsupported_body",
+    profiles_game_running_locked => "profiles.game_running_locked",
+    profiles_create => "profiles.create",
+    profiles_switch => "profiles.switch",
+    profiles_duplicate => "profiles.duplicate",
+    profiles_name_placeholder => "profiles.name_placeholder",
+    profiles_new_profile => "profiles.new_profile",
+    profiles_edit => "profiles.edit",
+    profiles_edit_modal_create => "profiles.edit_modal_create",
+    profiles_edit_modal_edit => "profiles.edit_modal_edit",
+    profiles_description_placeholder => "profiles.description_placeholder",
+    profiles_hide_mods => "profiles.hide_mods",
+    profiles_no_mods => "profiles.no_mods",
+    profiles_open_folder => "profiles.open_folder",
+    profiles_export => "profiles.export",
+    profiles_sync => "profiles.sync",
+    profiles_manage_link => "profiles.manage_link",
+    profiles_active_badge => "profiles.active_badge",
+    profiles_default_badge => "profiles.default_badge",
+    profiles_import_btn => "profiles.import_btn",
+    profiles_import_title => "profiles.import_title",
+    profiles_import_tab_bundle => "profiles.import_tab_bundle",
+    profiles_import_tab_share => "profiles.import_tab_share",
+    profiles_import_choose_folder => "profiles.import_choose_folder",
+    profiles_import_dest_new => "profiles.import_dest_new",
+    profiles_import_dest_active => "profiles.import_dest_active",
+    profiles_import_run => "profiles.import_run",
+    profiles_share_code_placeholder => "profiles.share_code_placeholder",
+    profiles_share_fetch => "profiles.share_fetch",
+    profiles_share_fetching => "profiles.share_fetching",
+    profiles_share_cancelled => "profiles.share_cancelled",
+    profiles_share_btn => "profiles.share_btn",
+    profiles_share_modal_title => "profiles.share_modal_title",
+    profiles_share_none_eligible => "profiles.share_none_eligible",
+    profiles_share_generate => "profiles.share_generate",
+    profiles_share_generating => "profiles.share_generating",
+    profiles_share_copy => "profiles.share_copy",
+    profiles_share_copied => "profiles.share_copied",
+    profiles_err_name_required => "profiles.err_name_required",
+    profiles_share_format_mp1 => "profiles.share.format_mp1",
+    profiles_share_format_file => "profiles.share.format_file",
+    profiles_share_format_dmm => "profiles.share.format_dmm",
+    profiles_share_include_gameinfo => "profiles.share.include_gameinfo",
+    profiles_share_include_crosshair => "profiles.share.include_crosshair",
+    profiles_share_save_file => "profiles.share.save_file",
+    profiles_share_saving => "profiles.share.saving",
+    profiles_share_upload_dmm => "profiles.share.upload_dmm",
+    profiles_import_choose_file => "profiles.import.choose_file",
+    profiles_import_status_exact => "profiles.import.status_exact",
+    profiles_import_status_upgraded => "profiles.import.status_upgraded",
+    profiles_import_status_vault => "profiles.import.status_vault",
+    profiles_import_status_unresolvable => "profiles.import.status_unresolvable",
+    profiles_import_apply_crosshair => "profiles.import.apply_crosshair",
+    profiles_import_autoexec_title => "profiles.import.autoexec_title",
+    profiles_import_submit => "profiles.import.submit",
+    profiles_import_err_none_installed => "profiles.import.err_none_installed",
 }
 
 pub(crate) fn profiles_mod_count(count: usize) -> String {
     I18N.plural_format(p_k!("profiles.mod_count"), count as u64, &[])
-}
-
-pub(crate) fn profiles_switch() -> &'static str {
-    tr(k!("profiles.switch"))
-}
-
-pub(crate) fn profiles_duplicate() -> &'static str {
-    tr(k!("profiles.duplicate"))
-}
-
-pub(crate) fn profiles_name_placeholder() -> &'static str {
-    tr(k!("profiles.name_placeholder"))
 }
 
 pub(crate) fn profiles_delete_confirm(name: &str) -> String {
@@ -2278,26 +2298,6 @@ pub(crate) fn profiles_created_banner(name: &str) -> String {
 
 pub(crate) fn profiles_duplicated_banner(name: &str) -> String {
     fmt(k!("profiles.duplicated_banner"), &[("name", &name)])
-}
-
-pub(crate) fn profiles_new_profile() -> &'static str {
-    tr(k!("profiles.new_profile"))
-}
-
-pub(crate) fn profiles_edit() -> &'static str {
-    tr(k!("profiles.edit"))
-}
-
-pub(crate) fn profiles_edit_modal_create() -> &'static str {
-    tr(k!("profiles.edit_modal_create"))
-}
-
-pub(crate) fn profiles_edit_modal_edit() -> &'static str {
-    tr(k!("profiles.edit_modal_edit"))
-}
-
-pub(crate) fn profiles_description_placeholder() -> &'static str {
-    tr(k!("profiles.description_placeholder"))
 }
 
 pub(crate) fn profiles_updated_banner(name: &str) -> String {
@@ -2331,22 +2331,6 @@ pub(crate) fn profiles_show_mods(count: usize) -> String {
     I18N.plural_format(p_k!("profiles.show_mods"), count as u64, &[])
 }
 
-pub(crate) fn profiles_hide_mods() -> &'static str {
-    tr(k!("profiles.hide_mods"))
-}
-
-pub(crate) fn profiles_no_mods() -> &'static str {
-    tr(k!("profiles.no_mods"))
-}
-
-pub(crate) fn profiles_open_folder() -> &'static str {
-    tr(k!("profiles.open_folder"))
-}
-
-pub(crate) fn profiles_export() -> &'static str {
-    tr(k!("profiles.export"))
-}
-
 pub(crate) fn profiles_exported_banner(count: usize, path: &str) -> String {
     I18N.plural_format(
         p_k!("profiles.exported_banner"),
@@ -2355,45 +2339,9 @@ pub(crate) fn profiles_exported_banner(count: usize, path: &str) -> String {
     )
 }
 
-pub(crate) fn profiles_sync() -> &'static str {
-    tr(k!("profiles.sync"))
-}
-
-pub(crate) fn profiles_manage_link() -> &'static str {
-    tr(k!("profiles.manage_link"))
-}
-
-pub(crate) fn profiles_active_badge() -> &'static str {
-    tr(k!("profiles.active_badge"))
-}
-
-pub(crate) fn profiles_default_badge() -> &'static str {
-    tr(k!("profiles.default_badge"))
-}
-
 pub(crate) fn profiles_mod_pak(pak: u32) -> String {
     let padded = format!("{pak:02}");
     fmt(k!("profiles.mod_pak"), &[("pak", &padded)])
-}
-
-pub(crate) fn profiles_import_btn() -> &'static str {
-    tr(k!("profiles.import_btn"))
-}
-
-pub(crate) fn profiles_import_title() -> &'static str {
-    tr(k!("profiles.import_title"))
-}
-
-pub(crate) fn profiles_import_tab_bundle() -> &'static str {
-    tr(k!("profiles.import_tab_bundle"))
-}
-
-pub(crate) fn profiles_import_tab_share() -> &'static str {
-    tr(k!("profiles.import_tab_share"))
-}
-
-pub(crate) fn profiles_import_choose_folder() -> &'static str {
-    tr(k!("profiles.import_choose_folder"))
 }
 
 pub(crate) fn profiles_import_source_summary(
@@ -2413,18 +2361,6 @@ pub(crate) fn profiles_import_source_summary(
     )
 }
 
-pub(crate) fn profiles_import_dest_new() -> &'static str {
-    tr(k!("profiles.import_dest_new"))
-}
-
-pub(crate) fn profiles_import_dest_active() -> &'static str {
-    tr(k!("profiles.import_dest_active"))
-}
-
-pub(crate) fn profiles_import_run() -> &'static str {
-    tr(k!("profiles.import_run"))
-}
-
 pub(crate) fn profiles_import_bundle_done(
     imported: usize,
     adopted: usize,
@@ -2440,37 +2376,6 @@ pub(crate) fn profiles_import_bundle_done(
     )
 }
 
-pub(crate) fn profiles_share_code_placeholder() -> &'static str {
-    tr(k!("profiles.share_code_placeholder"))
-}
-
-pub(crate) fn profiles_share_fetch() -> &'static str {
-    tr(k!("profiles.share_fetch"))
-}
-
-pub(crate) fn profiles_share_fetching() -> &'static str {
-    tr(k!("profiles.share_fetching"))
-}
-
-pub(crate) fn profiles_share_preview_summary(
-    version: &str,
-    matched: usize,
-    total: usize,
-) -> String {
-    fmt(
-        k!("profiles.share_preview_summary"),
-        &[
-            ("version", &version),
-            ("matched", &matched),
-            ("total", &total),
-        ],
-    )
-}
-
-pub(crate) fn profiles_share_missing_header(count: usize) -> String {
-    I18N.plural_format(p_k!("profiles.share_missing_header"), count as u64, &[])
-}
-
 pub(crate) fn profiles_share_download_import(count: usize) -> String {
     I18N.plural_format(p_k!("profiles.share_download_import"), count as u64, &[])
 }
@@ -2482,59 +2387,77 @@ pub(crate) fn profiles_share_progress(done: usize, total: usize, name: &str) -> 
     )
 }
 
-pub(crate) fn profiles_share_done_banner(installed: usize, skipped: usize, name: &str) -> String {
-    fmt(
-        k!("profiles.share_done_banner"),
-        &[
-            ("installed", &installed),
-            ("skipped", &skipped),
-            ("name", &name),
-        ],
-    )
-}
-
-pub(crate) fn profiles_share_cancelled() -> &'static str {
-    tr(k!("profiles.share_cancelled"))
-}
-
-pub(crate) fn profiles_share_btn() -> &'static str {
-    tr(k!("profiles.share_btn"))
-}
-
-pub(crate) fn profiles_share_modal_title() -> &'static str {
-    tr(k!("profiles.share_modal_title"))
-}
-
 pub(crate) fn profiles_share_excluded(count: usize) -> String {
     I18N.plural_format(p_k!("profiles.share_excluded"), count as u64, &[])
-}
-
-pub(crate) fn profiles_share_none_eligible() -> &'static str {
-    tr(k!("profiles.share_none_eligible"))
-}
-
-pub(crate) fn profiles_share_generate() -> &'static str {
-    tr(k!("profiles.share_generate"))
-}
-
-pub(crate) fn profiles_share_generating() -> &'static str {
-    tr(k!("profiles.share_generating"))
 }
 
 pub(crate) fn profiles_share_code_ready(code: &str) -> String {
     fmt(k!("profiles.share_code_ready"), &[("code", &code)])
 }
 
-pub(crate) fn profiles_share_copy() -> &'static str {
-    tr(k!("profiles.share_copy"))
+pub(crate) fn profiles_vault_disk(size: &str) -> String {
+    fmt(k!("profiles.vault_disk"), &[("size", &size)])
 }
 
-pub(crate) fn profiles_share_copied() -> &'static str {
-    tr(k!("profiles.share_copied"))
+pub(crate) fn profiles_share_file_saved(path: &str) -> String {
+    fmt(k!("profiles.share.file_saved"), &[("path", &path)])
 }
 
-pub(crate) fn profiles_err_name_required() -> &'static str {
-    tr(k!("profiles.err_name_required"))
+pub(crate) fn profiles_share_discord_ready(chars: usize) -> String {
+    fmt(k!("profiles.share.discord_ready"), &[("chars", &chars)])
+}
+
+pub(crate) fn profiles_share_discord_over(chars: usize) -> String {
+    fmt(k!("profiles.share.discord_over"), &[("chars", &chars)])
+}
+
+pub(crate) fn profiles_import_preview_counts(
+    schema: &str,
+    download: usize,
+    vault: usize,
+    unresolvable: usize,
+) -> String {
+    fmt(
+        k!("profiles.import.preview_counts"),
+        &[
+            ("schema", &schema),
+            ("download", &download),
+            ("vault", &vault),
+            ("unresolvable", &unresolvable),
+        ],
+    )
+}
+
+pub(crate) fn profiles_import_apply_gameinfo(preset: &str) -> String {
+    fmt(k!("profiles.import.apply_gameinfo"), &[("preset", &preset)])
+}
+
+pub(crate) fn profiles_import_apply_autoexec(count: usize) -> String {
+    fmt(k!("profiles.import.apply_autoexec"), &[("count", &count)])
+}
+
+pub(crate) fn profiles_import_done_vault_banner(
+    name: &str,
+    downloaded: usize,
+    vault: usize,
+    skipped: usize,
+) -> String {
+    fmt(
+        k!("profiles.import.done_vault_banner"),
+        &[
+            ("name", &name),
+            ("downloaded", &downloaded),
+            ("vault", &vault),
+            ("skipped", &skipped),
+        ],
+    )
+}
+
+pub(crate) fn profiles_import_integrity_warning(details: &str) -> String {
+    fmt(
+        k!("profiles.import.integrity_warning"),
+        &[("details", &details)],
+    )
 }
 
 // ---- Repair ----

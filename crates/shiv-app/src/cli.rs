@@ -1,5 +1,7 @@
 //! Command-line flag and subcommand parsing for `shiv`.
 
+use std::path::PathBuf;
+
 use crate::link_target::is_manager_uri;
 
 /// Headless CLI subcommands executed before opening the GUI.
@@ -21,6 +23,24 @@ pub enum CliCommand {
     ProfilesList,
     /// Switch to a profile by id or exact name.
     ProfilesSwitch { target: String },
+    /// Export a profile as a portable `mp1:` share code.
+    ProfileExportCode {
+        target: String,
+        include_gameinfo: bool,
+        include_crosshair: bool,
+    },
+    /// Export a profile as a `.modprofile.json` file.
+    ProfileExportFile {
+        target: String,
+        path: PathBuf,
+        include_gameinfo: bool,
+        include_crosshair: bool,
+    },
+    /// Import a profile from an `mp1:` share code or `.modprofile(.json)` file.
+    ProfileImport {
+        source: String,
+        name: Option<String>,
+    },
     /// Run Discord Rich Presence headlessly until Deadlock closes.
     Rpc,
     /// Launch Steam's `%command%` with `-condebug` and run Discord Rich Presence headlessly.
@@ -65,6 +85,12 @@ SUBCOMMANDS:
         List local mod profiles
     profiles switch <name|id>
         Activate another local mod profile
+    profile export-code <name|id> [--include-gameinfo] [--include-crosshair]
+        Print a portable mp1: share code for a profile
+    profile export-file <name|id> <path> [--include-gameinfo] [--include-crosshair]
+        Write a portable .modprofile.json file for a profile
+    profile import <code-or-path> [--name <name>]
+        Import a profile from an mp1: share code or .modprofile(.json) file
     rpc | --rpc
         Run Discord Rich Presence headlessly until Deadlock closes
     --launch-with-command -- <cmd...>
@@ -114,7 +140,7 @@ where
                 Cli::Fail(format!("unexpected argument to `update`: {}", items[1]))
             }
         }
-        "profiles" => parse_profiles(&items[1..]),
+        "profile" | "profiles" => parse_profiles(&items[1..]),
         "rpc" | "--rpc" => {
             if items.len() == 1 {
                 Cli::Command(CliCommand::Rpc)
@@ -178,16 +204,140 @@ fn parse_repair(args: &[String]) -> Cli {
 }
 
 fn parse_profiles(args: &[String]) -> Cli {
-    match args {
-        [sub] if sub == "list" => Cli::Command(CliCommand::ProfilesList),
-        [sub, target] if sub == "switch" && !target.trim().is_empty() => {
-            Cli::Command(CliCommand::ProfilesSwitch {
+    let Some((sub, rest)) = args.split_first() else {
+        return Cli::Fail(format!("invalid arguments for `profiles`\n\n{USAGE}"));
+    };
+    match sub.as_str() {
+        "list" if rest.is_empty() => Cli::Command(CliCommand::ProfilesList),
+        "switch" => match rest {
+            [target] if !target.trim().is_empty() => Cli::Command(CliCommand::ProfilesSwitch {
                 target: target.clone(),
-            })
-        }
-        [flag] if flag == "-h" || flag == "--help" => Cli::Print(USAGE.to_owned()),
+            }),
+            _ => Cli::Fail(format!(
+                "invalid arguments for `profiles switch`\n\n{USAGE}"
+            )),
+        },
+        "export-code" => parse_profile_export_code(rest),
+        "export-file" => parse_profile_export_file(rest),
+        "import" => parse_profile_import(rest),
+        "-h" | "--help" if rest.is_empty() => Cli::Print(USAGE.to_owned()),
         _ => Cli::Fail(format!("invalid arguments for `profiles`\n\n{USAGE}")),
     }
+}
+
+fn parse_profile_export_code(args: &[String]) -> Cli {
+    let mut target: Option<String> = None;
+    let mut include_gameinfo = false;
+    let mut include_crosshair = false;
+    for arg in args {
+        match arg.as_str() {
+            "--include-gameinfo" => include_gameinfo = true,
+            "--include-crosshair" => include_crosshair = true,
+            "-h" | "--help" => return Cli::Print(USAGE.to_owned()),
+            other if other.starts_with('-') => {
+                return Cli::Fail(format!("unknown option for `profile export-code`: {other}"));
+            }
+            other if !other.trim().is_empty() && target.is_none() => {
+                target = Some(other.to_owned());
+            }
+            other => {
+                return Cli::Fail(format!(
+                    "unexpected argument to `profile export-code`: {other}"
+                ));
+            }
+        }
+    }
+    let Some(target) = target else {
+        return Cli::Fail("`profile export-code` requires a profile name or id".to_owned());
+    };
+    Cli::Command(CliCommand::ProfileExportCode {
+        target,
+        include_gameinfo,
+        include_crosshair,
+    })
+}
+
+fn parse_profile_export_file(args: &[String]) -> Cli {
+    let mut target: Option<String> = None;
+    let mut path: Option<PathBuf> = None;
+    let mut include_gameinfo = false;
+    let mut include_crosshair = false;
+    for arg in args {
+        match arg.as_str() {
+            "--include-gameinfo" => include_gameinfo = true,
+            "--include-crosshair" => include_crosshair = true,
+            "-h" | "--help" => return Cli::Print(USAGE.to_owned()),
+            other if other.starts_with('-') => {
+                return Cli::Fail(format!("unknown option for `profile export-file`: {other}"));
+            }
+            other if !other.trim().is_empty() && target.is_none() => {
+                target = Some(other.to_owned());
+            }
+            other if !other.trim().is_empty() && path.is_none() => {
+                path = Some(PathBuf::from(other));
+            }
+            other => {
+                return Cli::Fail(format!(
+                    "unexpected argument to `profile export-file`: {other}"
+                ));
+            }
+        }
+    }
+    let (Some(target), Some(path)) = (target, path) else {
+        return Cli::Fail(
+            "`profile export-file` requires a profile name/id and output path".to_owned(),
+        );
+    };
+    Cli::Command(CliCommand::ProfileExportFile {
+        target,
+        path,
+        include_gameinfo,
+        include_crosshair,
+    })
+}
+
+fn parse_profile_import(args: &[String]) -> Cli {
+    let mut source: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--name" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Cli::Fail("--name requires a value".to_owned());
+                };
+                if val.trim().is_empty() {
+                    return Cli::Fail("--name requires a non-empty value".to_owned());
+                }
+                name = Some(val.clone());
+            }
+            arg if arg.starts_with("--name=") => {
+                let val = &arg["--name=".len()..];
+                if val.trim().is_empty() {
+                    return Cli::Fail("--name requires a non-empty value".to_owned());
+                }
+                name = Some(val.to_owned());
+            }
+            "-h" | "--help" => return Cli::Print(USAGE.to_owned()),
+            other if other.starts_with('-') => {
+                return Cli::Fail(format!("unknown option for `profile import`: {other}"));
+            }
+            other if !other.trim().is_empty() && source.is_none() => {
+                source = Some(other.to_owned());
+            }
+            other => {
+                return Cli::Fail(format!("unexpected argument to `profile import`: {other}"));
+            }
+        }
+        idx += 1;
+    }
+    let Some(source) = source else {
+        return Cli::Fail(
+            "`profile import` requires an mp1: share code or .modprofile(.json) path".to_owned(),
+        );
+    };
+    Cli::Command(CliCommand::ProfileImport { source, name })
 }
 
 fn parse_launch_with_command(args: &[String]) -> Cli {
@@ -298,6 +448,62 @@ mod tests {
         ));
         assert!(matches!(
             parse(["--launch-with-command", "--"], "0.1.0"),
+            Cli::Fail(_)
+        ));
+    }
+
+    #[test]
+    fn profile_export_and_import_parse() {
+        assert_eq!(
+            parse(["profile", "export-code", "comp"], "0.1.0"),
+            Cli::Command(CliCommand::ProfileExportCode {
+                target: "comp".to_owned(),
+                include_gameinfo: false,
+                include_crosshair: false,
+            })
+        );
+        assert_eq!(
+            parse(
+                ["profile", "export-file", "comp", "out.modprofile.json"],
+                "0.1.0"
+            ),
+            Cli::Command(CliCommand::ProfileExportFile {
+                target: "comp".to_owned(),
+                path: std::path::PathBuf::from("out.modprofile.json"),
+                include_gameinfo: false,
+                include_crosshair: false,
+            })
+        );
+        assert_eq!(
+            parse(
+                [
+                    "profile",
+                    "import",
+                    "mp1:H4sIAAAAAAAA",
+                    "--name",
+                    "Imported"
+                ],
+                "0.1.0"
+            ),
+            Cli::Command(CliCommand::ProfileImport {
+                source: "mp1:H4sIAAAAAAAA".to_owned(),
+                name: Some("Imported".to_owned()),
+            })
+        );
+        assert!(matches!(
+            parse(["profile", "export-code"], "0.1.0"),
+            Cli::Fail(_)
+        ));
+        assert!(matches!(
+            parse(["profile", "export-file", "comp"], "0.1.0"),
+            Cli::Fail(_)
+        ));
+        assert!(matches!(
+            parse(["profile", "import"], "0.1.0"),
+            Cli::Fail(_)
+        ));
+        assert!(matches!(
+            parse(["profile", "import", "mp1:abc", "--name"], "0.1.0"),
             Cli::Fail(_)
         ));
     }
