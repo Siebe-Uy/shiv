@@ -66,7 +66,7 @@ pub(crate) fn cover_box(
         let size = if width.is_some() { 20.0 } else { 24.0 };
         box_el
             .center()
-            .child(icon(glyph, size).color(p.text_subtle))
+            .child(icon(glyph, size).key("placeholder").color(p.text_subtle))
     }
 }
 

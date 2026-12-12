@@ -277,22 +277,17 @@ fn card_cover<S: 'static>(
     let is_installed = state.installed_ids.contains(&mod_dto.id);
     let is_map = meta.is_some_and(|rm| rm.is_map);
 
-    let mut overlay_col =
-        col()
+    let mut overlay_col = col().key("overlay").w_full().h_full().padding(8.0).child(
+        row()
             .w_full()
-            .h_full()
-            .padding(8.0)
-            .child(
-                row()
-                    .w_full()
-                    .child(spacer())
-                    .child(favorite_overlay_button(
-                        &mod_dto.id,
-                        is_fav,
-                        p,
-                        toggle_favorite,
-                    )),
-            );
+            .child(spacer())
+            .child(favorite_overlay_button(
+                &mod_dto.id,
+                is_fav,
+                p,
+                toggle_favorite,
+            )),
+    );
 
     if is_installed || is_map || mod_dto.is_nsfw {
         let mut overlay_badges = row().gap(4.0).center_y();
