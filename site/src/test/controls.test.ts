@@ -63,13 +63,13 @@ test('InstallTabs auto-detects OS, links direct downloads, and copies NixOS/CLI 
     value: 'Win32',
   });
 
-  render(InstallTabs, { props: { version: '0.22.0' } });
+  render(InstallTabs, { props: { version: '0.30.0' } });
   assertAllNamed();
 
   expect(screen.getByText('Detected: Windows')).toBeTruthy();
-  const winLink = screen.getByRole('link', { name: 'Download Installer (v0.22.0)' });
+  const winLink = screen.getByRole('link', { name: 'Download Installer (v0.30.0)' });
   expect(winLink.getAttribute('href')).toBe(
-    'https://github.com/baxter-society/shiv/releases/download/v0.22.0/Shiv-0.22.0-x64-setup.exe',
+    'https://github.com/baxter-society/shiv/releases/download/v0.30.0/Shiv-0.30.0-x64-setup.exe',
   );
 
   const res = await agent.act({

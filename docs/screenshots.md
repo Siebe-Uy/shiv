@@ -1,6 +1,6 @@
 # Screenshots
 
-Real captures of Shiv (`v0.28.0`) running natively on Linux (Wayland) in the Brass Noir theme.
+Real captures of Shiv (`v0.30.0`) running natively on Linux (Wayland) in the Brass Noir theme.
 
 ## CompLock Pack Studio
 
@@ -13,6 +13,14 @@ Real captures of Shiv (`v0.28.0`) running natively on Linux (Wayland) in the Bra
 ## Installed Mods
 
 ![Shiv Installed Mods](./assets/shiv-installed.webp)
+
+## Mod Profiles
+
+![Shiv Vault-backed Mod Profiles](./assets/shiv-profiles.webp)
+
+## Profile Sharing (`mp1:` & `.modprofile.json`)
+
+![Shiv Profile Share Modal](./assets/shiv-profiles-share.webp)
 
 ## Gameinfo.gi Editor
 
