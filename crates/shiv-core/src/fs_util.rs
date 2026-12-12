@@ -5,6 +5,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+fn sibling_temp_path(path: &Path) -> PathBuf {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    path.with_file_name(format!(
+        ".{name}.shiv-{}-{}.tmp",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Strategy used by [`clone_or_link`] to materialize a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkStrategy {
+    Reflink,
+    Hardlink,
+    Copy,
+}
+
 /// Write `bytes` to `path` via a unique sibling temporary file, flushing and
 /// renaming into place. On any error the temporary file is removed.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -18,12 +35,7 @@ pub(crate) fn write_atomic_with_permissions(
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
 ) -> io::Result<()> {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = path.with_file_name(format!(
-        ".{name}.shiv-{}-{}.tmp",
-        std::process::id(),
-        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let tmp = sibling_temp_path(path);
     let written = (|| -> io::Result<()> {
         let mut file = File::create(&tmp)?;
         file.write_all(bytes)?;
@@ -34,14 +46,403 @@ pub(crate) fn write_atomic_with_permissions(
         Ok(())
     })();
     if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
+        let _ = remove_file_readonly(&tmp);
         return Err(e);
     }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
+    commit_temp_file(&tmp, path)
+}
+
+#[cfg(target_os = "linux")]
+fn try_reflink(src: &Path, tmp: &Path) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+
+    let src_file = File::open(src)?;
+    let dst_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)?;
+    // SAFETY: `dst_file` and `src_file` are valid open file descriptors for this ioctl.
+    let rc = unsafe { libc::ioctl(dst_file.as_raw_fd(), libc::FICLONE, src_file.as_raw_fd()) };
+    if rc == 0 {
+        drop(dst_file);
+        return Ok(true);
+    }
+    let err = io::Error::last_os_error();
+    drop(dst_file);
+    let _ = fs::remove_file(tmp);
+    match err.raw_os_error() {
+        Some(
+            libc::EOPNOTSUPP
+            | libc::EXDEV
+            | libc::EINVAL
+            | libc::ENOSYS
+            | libc::ENOTTY
+            | libc::EPERM,
+        ) => Ok(false),
+        _ => Err(err),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn try_reflink(src: &Path, tmp: &Path) -> io::Result<bool> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let src_c = CString::new(src.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "source path contains NUL byte")
+    })?;
+    let tmp_c = CString::new(tmp.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "temp path contains NUL byte"))?;
+    // SAFETY: `src_c` and `tmp_c` are valid NUL-terminated C strings for the call.
+    let rc = unsafe { libc::clonefile(src_c.as_ptr(), tmp_c.as_ptr(), 0) };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let err = io::Error::last_os_error();
+    let _ = fs::remove_file(tmp);
+    match err.raw_os_error() {
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EXDEV | libc::ENOSYS | libc::EINVAL) => {
+            Ok(false)
+        }
+        _ => Err(err),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "matches fallible signature of Linux/macOS try_reflink implementations"
+)]
+fn try_reflink(_src: &Path, _tmp: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+#[cfg(windows)]
+mod win_posix {
+    use std::ffi::c_void;
+    use std::fs;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_SHARE_ALL: u32 = 0x0000_0007;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const INVALID_HANDLE_VALUE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
+
+    const FILE_DISPOSITION_INFO_EX: i32 = 21;
+    const FILE_RENAME_INFO_EX: i32 = 22;
+
+    const FILE_DISPOSITION_DELETE: u32 = 0x0000_0001;
+    const FILE_DISPOSITION_POSIX_SEMANTICS: u32 = 0x0000_0002;
+    const FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE: u32 = 0x0000_0010;
+
+    const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 0x0000_0001;
+    const FILE_RENAME_POSIX_SEMANTICS: u32 = 0x0000_0002;
+    const FILE_RENAME_IGNORE_READONLY_ATTRIBUTE: u32 = 0x0000_0040;
+
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+
+    unsafe extern "system" {
+        fn CreateFileW(
+            lp_file_name: *const u16,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            lp_security_attributes: *const c_void,
+            dw_creation_disposition: u32,
+            dw_flags_and_attributes: u32,
+            h_template_file: *mut c_void,
+        ) -> *mut c_void;
+        fn SetFileInformationByHandle(
+            h_file: *mut c_void,
+            file_information_class: i32,
+            lp_file_information: *const c_void,
+            dw_buffer_size: u32,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    struct WinHandle(*mut c_void);
+
+    impl Drop for WinHandle {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is an open handle from `CreateFileW` closed once here.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn open_delete_handle(path: &Path) -> io::Result<WinHandle> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: `wide` is NUL-terminated UTF-16 and outlives `CreateFileW`.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                DELETE,
+                FILE_SHARE_ALL,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(WinHandle(handle))
+    }
+
+    fn is_unsupported_info_ex(err: &io::Error) -> bool {
+        matches!(
+            err.raw_os_error(),
+            Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+        )
+    }
+
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows-only fallback clearing FILE_ATTRIBUTE_READONLY"
+    )]
+    pub(super) fn clear_readonly_attribute(path: &Path) {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(path, perms);
+            }
+        }
+    }
+
+    /// Unlink a read-only file via `FileDispositionInfoEx` without stripping
+    /// `FILE_ATTRIBUTE_READONLY` from hardlinked siblings; returns `Ok(false)`
+    /// when the OS/FS rejects `FileDispositionInfoEx`.
+    pub(super) fn try_dispose_readonly_ex(path: &Path) -> io::Result<bool> {
+        #[repr(C)]
+        struct FileDispositionInfoEx {
+            flags: u32,
+        }
+
+        let handle = open_delete_handle(path)?;
+        let info = FileDispositionInfoEx {
+            flags: FILE_DISPOSITION_DELETE
+                | FILE_DISPOSITION_POSIX_SEMANTICS
+                | FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE,
+        };
+        let size = u32::try_from(std::mem::size_of::<FileDispositionInfoEx>()).unwrap_or(u32::MAX);
+        // SAFETY: `handle.0` has `DELETE` access and `info` is valid for `size` bytes.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                handle.0,
+                FILE_DISPOSITION_INFO_EX,
+                (&raw const info).cast(),
+                size,
+            )
+        };
+        if ok != 0 {
+            return Ok(true);
+        }
+        let err = io::Error::last_os_error();
+        if is_unsupported_info_ex(&err) {
+            return Ok(false);
+        }
+        Err(err)
+    }
+
+    /// Rename `tmp` over a read-only `dst` via `FileRenameInfoEx` without
+    /// mutating shared MFT attributes; returns `Ok(false)` when unsupported.
+    pub(super) fn try_rename_readonly_ex(tmp: &Path, dst: &Path) -> io::Result<bool> {
+        #[repr(C)]
+        struct FileRenameInfoHeader {
+            flags: u32,
+            root_directory: *mut c_void,
+            file_name_length: u32,
+            file_name: [u16; 1],
+        }
+
+        let abs_dst = std::path::absolute(dst)?;
+        let wide: Vec<u16> = abs_dst.as_os_str().encode_wide().collect();
+        if wide.is_empty() || wide.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "destination path is empty or contains NUL",
+            ));
+        }
+        let name_bytes = u32::try_from(wide.len() * 2).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long")
+        })?;
+        let name_offset = std::mem::offset_of!(FileRenameInfoHeader, file_name);
+        let total_bytes =
+            (name_offset + (wide.len() + 1) * 2).max(std::mem::size_of::<FileRenameInfoHeader>());
+        let total_u32 = u32::try_from(total_bytes).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "destination path is too long")
+        })?;
+
+        let mut buf = vec![0u64; total_bytes.div_ceil(8)];
+        let header = FileRenameInfoHeader {
+            flags: FILE_RENAME_REPLACE_IF_EXISTS
+                | FILE_RENAME_POSIX_SEMANTICS
+                | FILE_RENAME_IGNORE_READONLY_ATTRIBUTE,
+            root_directory: std::ptr::null_mut(),
+            file_name_length: name_bytes,
+            file_name: [0],
+        };
+        let name_offset_units = name_offset / 2;
+        // SAFETY: `buf` is 8-byte aligned and sized for `FileRenameInfoHeader` plus `wide`.
+        unsafe {
+            std::ptr::write(buf.as_mut_ptr().cast::<FileRenameInfoHeader>(), header);
+            let dst_units = buf.as_mut_ptr().cast::<u16>().add(name_offset_units);
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst_units, wide.len());
+        }
+
+        let handle = open_delete_handle(tmp)?;
+        // SAFETY: `handle.0` has `DELETE` access and `buf` holds `total_bytes` valid bytes.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                handle.0,
+                FILE_RENAME_INFO_EX,
+                buf.as_ptr().cast(),
+                total_u32,
+            )
+        };
+        if ok != 0 {
+            return Ok(true);
+        }
+        let err = io::Error::last_os_error();
+        if is_unsupported_info_ex(&err) {
+            return Ok(false);
+        }
+        Err(err)
+    }
+}
+
+fn rename_replacing_readonly(tmp: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        match fs::rename(tmp, dst) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                if win_posix::try_rename_readonly_ex(tmp, dst)? {
+                    return Ok(());
+                }
+                win_posix::clear_readonly_attribute(dst);
+                fs::rename(tmp, dst)
+            }
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp, dst)
+    }
+}
+
+fn commit_temp_file(tmp: &Path, dst: &Path) -> io::Result<()> {
+    if let Err(err) = rename_replacing_readonly(tmp, dst) {
+        let _ = remove_file_readonly(tmp);
+        return Err(err);
     }
     Ok(())
+}
+
+/// Materialize `src` at `dst` using the cheapest atomic strategy available
+/// (`Reflink` -> `Hardlink` -> `Copy`) via a sibling temporary file so `dst`
+/// is never half-written.
+pub(crate) fn clone_or_link(src: &Path, dst: &Path) -> io::Result<LinkStrategy> {
+    let tmp = sibling_temp_path(dst);
+    if try_reflink(src, &tmp)? {
+        commit_temp_file(&tmp, dst)?;
+        return Ok(LinkStrategy::Reflink);
+    }
+
+    match fs::hard_link(src, &tmp) {
+        Ok(()) => {
+            commit_temp_file(&tmp, dst)?;
+            return Ok(LinkStrategy::Hardlink);
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(err),
+        Err(_) => {
+            let _ = remove_file_readonly(&tmp);
+        }
+    }
+
+    if let Err(err) = fs::copy(src, &tmp) {
+        let _ = remove_file_readonly(&tmp);
+        return Err(err);
+    }
+    commit_temp_file(&tmp, dst)?;
+    Ok(LinkStrategy::Copy)
+}
+
+/// Mark `path` read-only (`0o444` on Unix; `readonly` attribute on Windows).
+pub(crate) fn set_readonly_file(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to mark symlink read-only",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o444))
+    }
+    #[cfg(not(unix))]
+    {
+        let mut perms = meta.permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms)
+    }
+}
+
+/// Remove `path`, bypassing a Windows read-only attribute via POSIX
+/// disposition semantics (preserving hardlinked siblings' attributes).
+pub(crate) fn remove_file_readonly(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                if win_posix::try_dispose_readonly_ex(path)? {
+                    return Ok(());
+                }
+                win_posix::clear_readonly_attribute(path);
+                fs::remove_file(path)
+            }
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_file(path)
+    }
+}
+
+/// True when `a` and `b` refer to the same regular file inode on Unix.
+///
+/// Returns `false` for missing files, symlinks, non-hardlinked copies/reflinks,
+/// and non-Unix platforms so callers fall back to size/mtime/hash checks.
+pub(crate) fn same_file_identity(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(meta_a), Ok(meta_b)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else {
+            return false;
+        };
+        meta_a.is_file()
+            && meta_b.is_file()
+            && meta_a.dev() == meta_b.dev()
+            && meta_a.ino() == meta_b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
 }
 
 /// The file a symlink points at. A path that is not a symlink is returned
@@ -187,80 +588,6 @@ pub(crate) fn strip_windows_verbatim(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Build an NTFS `REPARSE_DATA_BUFFER` (`IO_REPARSE_TAG_MOUNT_POINT`) for a directory junction.
-#[cfg(any(windows, test))]
-pub(crate) fn encode_junction_reparse_buffer(abs_target: &str) -> io::Result<Vec<u8>> {
-    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
-    const MAX_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
-
-    if abs_target.is_empty() || abs_target.contains('\0') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "junction target must be non-empty without NUL bytes",
-        ));
-    }
-    let clean = strip_windows_verbatim(Path::new(abs_target));
-    let print_str = clean.to_str().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "junction target is not UTF-8")
-    })?;
-    let sub_str = if let Some(unc) = print_str.strip_prefix(r"\\") {
-        format!(r"\??\UNC\{unc}")
-    } else {
-        format!(r"\??\{print_str}")
-    };
-
-    let sub_units: Vec<u16> = sub_str.encode_utf16().collect();
-    let print_units: Vec<u16> = print_str.encode_utf16().collect();
-    let sub_len = u16::try_from(sub_units.len() * 2).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "junction target path is too long",
-        )
-    })?;
-    let print_len = u16::try_from(print_units.len() * 2).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "junction target path is too long",
-        )
-    })?;
-    let reparse_data_len = 8u16
-        .checked_add(sub_len)
-        .and_then(|n| n.checked_add(2))
-        .and_then(|n| n.checked_add(print_len))
-        .and_then(|n| n.checked_add(2))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "junction target exceeds buffer",
-            )
-        })?;
-    let total_len = 8 + usize::from(reparse_data_len);
-    if total_len > MAX_REPARSE_DATA_BUFFER_SIZE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "junction reparse buffer exceeds 16 KiB limit",
-        ));
-    }
-
-    let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
-    out.extend_from_slice(&reparse_data_len.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&sub_len.to_le_bytes());
-    out.extend_from_slice(&(sub_len + 2).to_le_bytes());
-    out.extend_from_slice(&print_len.to_le_bytes());
-    for unit in sub_units {
-        out.extend_from_slice(&unit.to_le_bytes());
-    }
-    out.extend_from_slice(&0u16.to_le_bytes());
-    for unit in print_units {
-        out.extend_from_slice(&unit.to_le_bytes());
-    }
-    out.extend_from_slice(&0u16.to_le_bytes());
-    Ok(out)
-}
-
 /// True when `meta` describes a directory symlink or Windows NTFS junction point.
 pub(crate) fn is_dir_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -277,7 +604,6 @@ pub(crate) fn is_dir_link(meta: &fs::Metadata) -> bool {
 }
 
 /// Remove a directory link without deleting the target directory's contents.
-#[cfg(any(windows, test))]
 pub(crate) fn remove_dir_link(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -289,102 +615,33 @@ pub(crate) fn remove_dir_link(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Create an NTFS directory junction at `link` pointing to `target`.
-#[cfg(windows)]
-pub(crate) fn create_dir_junction(target: &Path, link: &Path) -> io::Result<()> {
-    use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
-
-    const GENERIC_WRITE: u32 = 0x4000_0000;
-    const FILE_SHARE_ALL: u32 = 0x0000_0007;
-    const OPEN_EXISTING: u32 = 3;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
-    const INVALID_HANDLE_VALUE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
-
-    unsafe extern "system" {
-        fn CreateFileW(
-            lp_file_name: *const u16,
-            dw_desired_access: u32,
-            dw_share_mode: u32,
-            lp_security_attributes: *const c_void,
-            dw_creation_disposition: u32,
-            dw_flags_and_attributes: u32,
-            h_template_file: *mut c_void,
-        ) -> *mut c_void;
-        fn DeviceIoControl(
-            h_device: *mut c_void,
-            dw_io_control_code: u32,
-            lp_in_buffer: *const c_void,
-            n_in_buffer_size: u32,
-            lp_out_buffer: *mut c_void,
-            n_out_buffer_size: u32,
-            lp_bytes_returned: *mut u32,
-            lp_overlapped: *mut c_void,
-        ) -> i32;
-        fn CloseHandle(h_object: *mut c_void) -> i32;
-    }
-
-    let abs = fs::canonicalize(target)?;
-    let clean = strip_windows_verbatim(&abs);
-    let abs_str = clean.to_str().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "junction target path is not valid UTF-8",
-        )
-    })?;
-    let buf = encode_junction_reparse_buffer(abs_str)?;
-
-    fs::create_dir(link)?;
-    let wide: Vec<u16> = link.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: `wide` is NUL-terminated UTF-16 and outlives the CreateFileW call.
-    let handle = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            GENERIC_WRITE,
-            FILE_SHARE_ALL,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            std::ptr::null_mut(),
-        )
+/// Recursively remove `dir`, clearing read-only attributes on Windows and unlinking
+/// directory symlinks/junctions without following them.
+pub(crate) fn remove_dir_all_readonly(dir: &Path) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
     };
-    if handle == INVALID_HANDLE_VALUE {
-        let err = io::Error::last_os_error();
-        let _ = fs::remove_dir(link);
-        return Err(err);
+    if is_dir_link(&meta) {
+        return remove_dir_link(dir);
     }
-
-    let mut returned = 0u32;
-    let in_len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
-    // SAFETY: `handle` is an open directory reparse handle and `buf` lives for the call.
-    let ok = unsafe {
-        DeviceIoControl(
-            handle,
-            FSCTL_SET_REPARSE_POINT,
-            buf.as_ptr().cast(),
-            in_len,
-            std::ptr::null_mut(),
-            0,
-            &raw mut returned,
-            std::ptr::null_mut(),
-        )
-    };
-    let io_err = if ok == 0 {
-        Some(io::Error::last_os_error())
-    } else {
-        None
-    };
-    // SAFETY: `handle` is valid and closed once here.
-    unsafe {
-        CloseHandle(handle);
+    if !meta.is_dir() {
+        return remove_file_readonly(dir);
     }
-    if let Some(err) = io_err {
-        let _ = fs::remove_dir(link);
-        return Err(err);
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let child_meta = fs::symlink_metadata(&path)?;
+        if is_dir_link(&child_meta) {
+            remove_dir_link(&path)?;
+        } else if child_meta.is_dir() {
+            remove_dir_all_readonly(&path)?;
+        } else {
+            remove_file_readonly(&path)?;
+        }
     }
-    Ok(())
+    fs::remove_dir(dir)
 }
 
 #[cfg(test)]
@@ -411,46 +668,16 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn encode_junction_reparse_buffer_sets_tag_offsets_and_utf16() {
-        let buf = encode_junction_reparse_buffer(r"\\?\C:\Deadlock\addons").unwrap();
-        let tag = u32::from_le_bytes(buf[0..4].try_into().unwrap());
-        let data_len = u16::from_le_bytes(buf[4..6].try_into().unwrap());
-        let sub_off = u16::from_le_bytes(buf[8..10].try_into().unwrap());
-        let sub_len = u16::from_le_bytes(buf[10..12].try_into().unwrap());
-        let print_off = u16::from_le_bytes(buf[12..14].try_into().unwrap());
-        let print_len = u16::from_le_bytes(buf[14..16].try_into().unwrap());
-
-        assert_eq!(tag, 0xA000_0003);
-        assert_eq!(sub_off, 0);
-        assert_eq!(print_off, sub_len + 2);
-        assert_eq!(usize::from(data_len) + 8, buf.len());
-        assert_eq!(
-            usize::from(sub_len),
-            r"\??\C:\Deadlock\addons".encode_utf16().count() * 2
-        );
-        assert_eq!(
-            usize::from(print_len),
-            r"C:\Deadlock\addons".encode_utf16().count() * 2
-        );
-    }
-
-    #[test]
-    fn encode_junction_reparse_buffer_rejects_empty_and_nul() {
-        assert!(encode_junction_reparse_buffer("").is_err());
-        assert!(encode_junction_reparse_buffer("C:\\bad\0path").is_err());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn create_and_remove_windows_junction_round_trip() {
+    fn remove_dir_link_unlinks_symlink_without_touching_target() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("target");
         let link = dir.path().join("addons");
         fs::create_dir(&target).unwrap();
         fs::write(target.join("pak01_dir.vpk"), b"vpk").unwrap();
 
-        create_dir_junction(&target, &link).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
         let meta = fs::symlink_metadata(&link).unwrap();
         assert!(is_dir_link(&meta));
         assert!(link.join("pak01_dir.vpk").is_file());
@@ -481,5 +708,148 @@ mod tests {
         assert!(open_regular_untrusted(&target).is_ok());
         assert!(open_regular_untrusted(&link).is_err());
         assert!(open_regular_untrusted(dir.path()).is_err());
+    }
+
+    #[test]
+    fn clone_or_link_preserves_bytes_and_uses_zero_copy_on_local_fs() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("vault.vpk");
+        let dst = dir.path().join("pak01_dir.vpk");
+        fs::write(&src, b"vpk-blob-contents").unwrap();
+        set_readonly_file(&src).unwrap();
+
+        let strategy = clone_or_link(&src, &dst).unwrap();
+        assert!(matches!(
+            strategy,
+            LinkStrategy::Reflink | LinkStrategy::Hardlink
+        ));
+        assert_eq!(fs::read(&dst).unwrap(), b"vpk-blob-contents");
+        #[cfg(unix)]
+        assert_eq!(
+            same_file_identity(&src, &dst),
+            strategy == LinkStrategy::Hardlink
+        );
+
+        let other = dir.path().join("other.vpk");
+        fs::write(&other, b"updated-vpk-contents").unwrap();
+        clone_or_link(&other, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"updated-vpk-contents");
+        assert_eq!(fs::read(&src).unwrap(), b"vpk-blob-contents");
+        assert!(fs::metadata(&src).unwrap().permissions().readonly());
+    }
+
+    #[test]
+    fn clone_or_link_missing_source_fails_without_leaving_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.vpk");
+        let dst = dir.path().join("dst.vpk");
+
+        assert!(clone_or_link(&missing, &dst).is_err());
+        assert!(!dst.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn set_readonly_file_blocks_write_and_remove_file_readonly_unlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blob.vpk");
+        fs::write(&path, b"immutable").unwrap();
+
+        set_readonly_file(&path).unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
+
+        remove_file_readonly(&path).unwrap();
+        assert!(!path.exists());
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target.vpk");
+            let link = dir.path().join("link.vpk");
+            fs::write(&target, b"target").unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(set_readonly_file(&link).is_err());
+            assert!(!fs::metadata(&target).unwrap().permissions().readonly());
+        }
+    }
+
+    #[test]
+    fn write_atomic_over_hardlinked_destination_preserves_readonly_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("vault-blob.vpk");
+        let dst = dir.path().join("pak01_dir.vpk");
+        fs::write(&src, b"vault-original").unwrap();
+        set_readonly_file(&src).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+        #[cfg(unix)]
+        assert!(same_file_identity(&src, &dst));
+
+        write_atomic(&dst, b"new-content").unwrap();
+
+        assert_eq!(fs::read(&dst).unwrap(), b"new-content");
+        assert_eq!(fs::read(&src).unwrap(), b"vault-original");
+        assert!(fs::metadata(&src).unwrap().permissions().readonly());
+        #[cfg(unix)]
+        assert!(!same_file_identity(&src, &dst));
+    }
+
+    #[test]
+    fn hardlinked_readonly_dst_replace_and_remove_preserve_source_readonly() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("vault-blob.vpk");
+        let other = dir.path().join("replacement.vpk");
+        let dst = dir.path().join("pak01_dir.vpk");
+        let dst2 = dir.path().join("pak02_dir.vpk");
+        fs::write(&src, b"vault-original").unwrap();
+        fs::write(&other, b"replacement-content").unwrap();
+        set_readonly_file(&src).unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+        fs::hard_link(&src, &dst2).unwrap();
+
+        clone_or_link(&other, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"replacement-content");
+        assert_eq!(fs::read(&src).unwrap(), b"vault-original");
+        assert!(fs::metadata(&src).unwrap().permissions().readonly());
+
+        remove_file_readonly(&dst2).unwrap();
+        assert!(!dst2.exists());
+        assert_eq!(fs::read(&src).unwrap(), b"vault-original");
+        assert!(fs::metadata(&src).unwrap().permissions().readonly());
+    }
+
+    #[test]
+    fn same_file_identity_rejects_copies_missing_files_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.vpk");
+        let b = dir.path().join("b.vpk");
+        let missing = dir.path().join("missing.vpk");
+        fs::write(&a, b"same-bytes").unwrap();
+        fs::write(&b, b"same-bytes").unwrap();
+
+        assert!(!same_file_identity(&a, &b));
+        assert!(!same_file_identity(&a, &missing));
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.vpk");
+            std::os::unix::fs::symlink(&a, &link).unwrap();
+            assert!(!same_file_identity(&a, &link));
+        }
+    }
+
+    #[test]
+    fn remove_dir_all_readonly_removes_nested_readonly_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("tree");
+        let nested = root.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        let f1 = root.join("a.vpk");
+        let f2 = nested.join("b.vpk");
+        fs::write(&f1, b"a").unwrap();
+        fs::write(&f2, b"b").unwrap();
+        set_readonly_file(&f1).unwrap();
+        set_readonly_file(&f2).unwrap();
+
+        remove_dir_all_readonly(&root).unwrap();
+        assert!(!root.exists());
     }
 }

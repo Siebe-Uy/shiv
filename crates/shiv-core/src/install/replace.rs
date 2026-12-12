@@ -440,7 +440,7 @@ struct ReplacementSwap {
 impl ReplacementSwap {
     fn undo(&self, backup: &Path) {
         for p in &self.placed {
-            let _ = fs::remove_file(p);
+            let _ = crate::fs_util::remove_file_readonly(p);
         }
         for (from, to) in &self.retired {
             let _ = fs::rename(to, from);

@@ -469,7 +469,7 @@ fn place_numbered_with_spec(
     let mut moved: Vec<PathBuf> = Vec::new();
     let rollback = |moved: &[PathBuf]| {
         for p in moved {
-            let _ = fs::remove_file(p);
+            let _ = crate::fs_util::remove_file_readonly(p);
         }
     };
     for (from, to) in &plan {
@@ -816,7 +816,7 @@ pub fn uninstall_with(
 }
 
 pub(super) fn remove_if_exists(path: &Path) -> Result<(), InstallError> {
-    match fs::remove_file(path) {
+    match crate::fs_util::remove_file_readonly(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io_err(path)(e)),
