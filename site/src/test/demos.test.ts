@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import CrosshairDemo from '../components/CrosshairDemo.svelte';
@@ -93,15 +93,17 @@ test('ThemePickerDemo live-previews on hover, restores on leave, and commits on 
 
   await user.click(screen.getByRole('button', { name: 'Light' }));
   expect(document.documentElement.dataset.mode).toBe('light');
+  expect(screen.getByText('Paper slate & signal vermilion')).toBeTruthy();
 });
 
-test('mp1 share code codec round-trips real v1.1 Deadlock profiles', async () => {
+test('mp1 share code codec round-trips v1.1 and decodes legacy flat codes with validation', async () => {
   const sample = INITIAL_DEMO_PROFILES[0];
   const doc = buildMp1Document(sample);
   expect(doc.format).toBe('mod-profile');
   expect(doc.schemaVersion).toBe('1.1');
   expect(doc.game.steamAppId).toBe(1422450);
   expect(doc.mods).toHaveLength(sample.mods.length);
+  expect(doc.mods[0].source).toBe('complock');
 
   const code = await encodeMp1ShareCode(sample);
   expect(code.startsWith('mp1:')).toBe(true);
@@ -109,11 +111,34 @@ test('mp1 share code codec round-trips real v1.1 Deadlock profiles', async () =>
   const decoded = await decodeMp1ShareCode(code);
   expect(decoded.name).toBe(sample.name);
   expect(decoded.mods.map((m) => m.name)).toEqual(sample.mods.map((m) => m.name));
+  expect(decoded.mods[0].source).toBe('complock');
 
+  // Legacy flat JSON (uncompressed, uppercase MP1: prefix) matching migrate.rs
+  const legacyJson = JSON.stringify({
+    name: 'Legacy Pack',
+    mods: [
+      { remoteId: '543210', name: 'Legacy HUD', enabled: true },
+      ['543211', 'sound', false],
+    ],
+  });
+  const legacyB64 = btoa(legacyJson).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const legacyDecoded = await decodeMp1ShareCode(`MP1:${legacyB64}`);
+  expect(legacyDecoded.name).toBe('Legacy Pack');
+  expect(legacyDecoded.mods).toHaveLength(2);
+  expect(legacyDecoded.mods[0].submissionId).toBe(543210);
+  expect(legacyDecoded.mods[1].category).toBe('Audio');
+  expect(legacyDecoded.mods[1].enabled).toBe(false);
+
+  // Rejects invalid prefix and missing mod IDs
   await expect(decodeMp1ShareCode('invalid:abc')).rejects.toThrow(/mp1:/);
+  const badModB64 = btoa(JSON.stringify({ name: 'Bad', mods: [{ name: 'No ID' }] }))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  await expect(decodeMp1ShareCode(`mp1:${badModB64}`)).rejects.toThrow(/missing mod ID/i);
 });
 
-test('InteractiveStudio connects Mod Catalog search with Profiles and switches tabs', async () => {
+test('InteractiveStudio connects Catalog, Profiles, preserves Crosshair state, and updates pak slots', async () => {
   const user = userEvent.setup();
   render(InteractiveStudio);
 
@@ -125,15 +150,34 @@ test('InteractiveStudio connects Mod Catalog search with Profiles and switches t
   const addBtn = screen.getByRole('button', { name: 'Add Brass Bulwark Abrams to profile' });
   await user.click(addBtn);
   expect(
-    screen.getByRole('button', { name: 'Remove Brass Bulwark Abrams from profile' }).getAttribute('aria-pressed'),
+    screen
+      .getByRole('button', { name: 'Remove Brass Bulwark Abrams from profile' })
+      .getAttribute('aria-pressed'),
   ).toBe('true');
 
+  // Switch to Profiles and verify disabling a mod removes its pakNN badge
   await user.click(screen.getByRole('tab', { name: /Profiles/ }));
-  expect(screen.getByText('Brass Bulwark Abrams')).toBeTruthy();
+  const loadOrder = screen.getByRole('list', { name: 'Profile load order' });
+  expect(within(loadOrder).getByText('Brass Bulwark Abrams')).toBeTruthy();
+  expect(within(loadOrder).getByText('pak04')).toBeTruthy();
 
+  await user.click(screen.getByRole('switch', { name: 'Toggle Brass Bulwark Abrams' }));
+  expect(within(loadOrder).queryByText('pak04')).toBeNull();
+  expect(within(loadOrder).getByText('Disabled')).toBeTruthy();
+
+  // Customize Crosshair Studio, switch tabs away and back, verify state is preserved
   await user.click(screen.getByRole('tab', { name: 'Crosshair Studio' }));
   expect(screen.getByRole('region', { name: 'Interactive Crosshair Studio' })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Crisp Dot' }));
+  expect(screen.getByRole('button', { name: 'Crisp Dot' }).getAttribute('aria-pressed')).toBe(
+    'true',
+  );
 
   await user.click(screen.getByRole('tab', { name: 'Themes' }));
   expect(screen.getByRole('region', { name: 'Interactive Theme Picker' })).toBeTruthy();
+
+  await user.click(screen.getByRole('tab', { name: 'Crosshair Studio' }));
+  expect(screen.getByRole('button', { name: 'Crisp Dot' }).getAttribute('aria-pressed')).toBe(
+    'true',
+  );
 });

@@ -202,30 +202,6 @@
   }
 }
 
-.activeMeta {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  padding: 0 0.25rem;
-}
-
-.activeLabel {
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-subtle);
-}
-
-.activeValue {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .launchBtn {
   display: inline-flex;
   align-items: center;
@@ -255,6 +231,17 @@
   flex-direction: column;
   min-width: 0;
   background-color: var(--bg);
+}
+
+.panelPane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.panelPane[hidden] {
+  display: none;
 }
 
 .viewHeader {
@@ -660,6 +647,12 @@
   color: var(--text-muted);
 }
 
+.cardActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 .profileBar {
   display: flex;
   flex-wrap: wrap;
@@ -848,6 +841,12 @@
 .importOk {
   font-size: 0.78rem;
   color: var(--ok);
+}
+
+.shareHint {
+  font-size: 0.74rem;
+  color: var(--text-subtle);
+  margin: 0;
 }
 
 .embeddedPane {

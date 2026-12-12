@@ -24,8 +24,9 @@
     'vindicta-midnight-cloak': ['#1a1324', '#39224d', '#c084fc'],
   };
 
+  const uid = $props.id();
   const colors = $derived(PALETTES[id] ?? ['#16181d', '#282c36', '#c9a44c']);
-  const gradId = $derived(`thumb-g-${id.replace(/[^a-z0-9]/gi, '')}`);
+  const gradId = `${uid}-grad`;
 </script>
 
 <div class="thumb-wrap" data-blurred={blurred ? 'true' : 'false'} aria-hidden="true">

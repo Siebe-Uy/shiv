@@ -15,6 +15,7 @@ export interface DemoCatalogMod {
 
 export interface DemoProfileEntry {
   id: string;
+  source: string;
   submissionId: number;
   fileId: number;
   name: string;
@@ -211,6 +212,7 @@ export const INITIAL_DEMO_PROFILES: DemoProfile[] = [
     mods: [
       {
         id: 'complock-engine-preset',
+        source: 'complock',
         submissionId: 582104,
         fileId: 1384215,
         name: 'CompLock Sweaty FPS Pack',
@@ -220,6 +222,7 @@ export const INITIAL_DEMO_PROFILES: DemoProfile[] = [
       },
       {
         id: 'complock-hud-plus',
+        source: 'complock',
         submissionId: 582101,
         fileId: 1384210,
         name: 'CompLock HUD++ Damage Numbers',
@@ -229,6 +232,7 @@ export const INITIAL_DEMO_PROFILES: DemoProfile[] = [
       },
       {
         id: 'crisp-soul-confirm',
+        source: 'gamebanana',
         submissionId: 579330,
         fileId: 1378820,
         name: 'Crisp Soul Confirm Audio',
@@ -245,6 +249,7 @@ export const INITIAL_DEMO_PROFILES: DemoProfile[] = [
     mods: [
       {
         id: 'haze-noir-trench',
+        source: 'gamebanana',
         submissionId: 571420,
         fileId: 1351902,
         name: 'Noir Trench Haze',
@@ -254,6 +259,7 @@ export const INITIAL_DEMO_PROFILES: DemoProfile[] = [
       },
       {
         id: 'lash-belltower-sfx',
+        source: 'gamebanana',
         submissionId: 568220,
         fileId: 1341900,
         name: 'Belltower Slam Audio',

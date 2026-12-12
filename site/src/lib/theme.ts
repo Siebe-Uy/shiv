@@ -53,7 +53,7 @@ export function applyColorMode(mode: ColorMode): void {
   }
 }
 
-export function applyThemeId(theme: ThemeId): void {
+export function setDocumentTheme(theme: ThemeId): void {
   if (typeof document !== 'undefined') {
     if (theme === 'brass-noir') {
       delete document.documentElement.dataset.theme;
@@ -61,6 +61,10 @@ export function applyThemeId(theme: ThemeId): void {
       document.documentElement.dataset.theme = theme;
     }
   }
+}
+
+export function applyThemeId(theme: ThemeId): void {
+  setDocumentTheme(theme);
   try {
     if (theme === 'brass-noir') {
       localStorage.removeItem(THEME_STORAGE_KEY);

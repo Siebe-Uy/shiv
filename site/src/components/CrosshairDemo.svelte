@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
   import {
     cloneCrosshair,
     computeCrosshairLayout,
@@ -32,8 +34,12 @@
   let zoom = $state<number>(2);
   let backdrop = $state<BackdropId>('night');
   let aimOffset = $state<{ x: number; y: number }>({ x: 0, y: 0 });
-  let copied = $state(false);
+  let copyState = $state<'idle' | 'copied' | 'failed'>('idle');
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onDestroy(() => {
+    clearTimeout(copyTimer);
+  });
 
   const layout = $derived(computeCrosshairLayout(config, 1));
   const commands = $derived(toCrosshairCommands(config));
@@ -66,6 +72,7 @@
   }
 
   function onStagePointerMove(event: PointerEvent) {
+    if (event.pointerType === 'touch') return;
     const el = event.currentTarget as HTMLElement;
     const rect = el.getBoundingClientRect();
     const dx = event.clientX - (rect.left + rect.width / 2);
@@ -85,14 +92,14 @@
   async function copyCommands() {
     try {
       await navigator.clipboard.writeText(commands);
-      copied = true;
-      clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => {
-        copied = false;
-      }, 1800);
+      copyState = 'copied';
     } catch {
-      copied = false;
+      copyState = 'failed';
     }
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyState = 'idle';
+    }, 1800);
   }
 </script>
 
@@ -155,17 +162,25 @@
                   {@const b = layout.pipOutlineBorder}
                   {@const fill = rgbToCss(config.outlineColor, config.pipOutlineOpacity)}
                   {#if rect.w <= 2 * b || rect.h <= 2 * b}
-                    <rect x={rect.x} y={rect.y} width={rect.w} height={rect.h} {fill} />
+                    <rect
+                      x={rect.x}
+                      y={rect.y}
+                      width={rect.w}
+                      height={rect.h}
+                      {fill}
+                      shape-rendering="crispEdges"
+                    />
                   {:else}
-                    <rect x={rect.x} y={rect.y} width={rect.w} height={b} {fill} />
-                    <rect x={rect.x} y={rect.y + rect.h - b} width={rect.w} height={b} {fill} />
-                    <rect x={rect.x} y={rect.y + b} width={b} height={rect.h - 2 * b} {fill} />
+                    <rect x={rect.x} y={rect.y} width={rect.w} height={b} {fill} shape-rendering="crispEdges" />
+                    <rect x={rect.x} y={rect.y + rect.h - b} width={rect.w} height={b} {fill} shape-rendering="crispEdges" />
+                    <rect x={rect.x} y={rect.y + b} width={b} height={rect.h - 2 * b} {fill} shape-rendering="crispEdges" />
                     <rect
                       x={rect.x + rect.w - b}
                       y={rect.y + b}
                       width={b}
                       height={rect.h - 2 * b}
                       {fill}
+                      shape-rendering="crispEdges"
                     />
                   {/if}
                 {/each}
@@ -179,6 +194,7 @@
                     width={rect.w}
                     height={rect.h}
                     fill={rgbToCss(config.color, config.pipOpacity)}
+                    shape-rendering="crispEdges"
                   />
                 {/each}
               {/if}
@@ -226,38 +242,14 @@
     </div>
 
     <div class={styles.controlsCol}>
-      <div class={styles.tabs} role="tablist" aria-label="Crosshair settings">
-        <button
-          type="button"
-          role="tab"
-          class={styles.tabBtn}
-          aria-selected={activeTab === 'lines'}
-          onclick={() => (activeTab = 'lines')}
-        >
-          Lines
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class={styles.tabBtn}
-          aria-selected={activeTab === 'dot'}
-          onclick={() => (activeTab = 'dot')}
-        >
-          Center Dot
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class={styles.tabBtn}
-          aria-selected={activeTab === 'color'}
-          onclick={() => (activeTab = 'color')}
-        >
-          Color
-        </button>
-      </div>
+      <Tabs class={styles.tabsRoot} bind:value={activeTab}>
+        <TabsList class={styles.tabs} aria-label="Crosshair settings">
+          <TabsTab class={styles.tabBtn} value="lines">Lines</TabsTab>
+          <TabsTab class={styles.tabBtn} value="dot">Center Dot</TabsTab>
+          <TabsTab class={styles.tabBtn} value="color">Color</TabsTab>
+        </TabsList>
 
-      <div class={styles.controlBody}>
-        {#if activeTab === 'lines'}
+        <TabsPanel class={styles.controlBody} value="lines">
           <label class={styles.sliderRow}>
             <span class={styles.sliderTop}>
               <span class={styles.sliderLabel}>Pip Gap</span>
@@ -338,6 +330,38 @@
             />
           </label>
 
+          <label class={styles.sliderRow}>
+            <span class={styles.sliderTop}>
+              <span class={styles.sliderLabel}>Outline Gap</span>
+              <span class={styles.sliderVal}>{config.pipOutlineGap}</span>
+            </span>
+            <input
+              class={styles.range}
+              type="range"
+              min="0"
+              max="10"
+              step="1"
+              value={config.pipOutlineGap}
+              oninput={(e) => updateConfig('pipOutlineGap', Number(e.currentTarget.value))}
+            />
+          </label>
+
+          <label class={styles.sliderRow}>
+            <span class={styles.sliderTop}>
+              <span class={styles.sliderLabel}>Outline Opacity</span>
+              <span class={styles.sliderVal}>{Math.round(config.pipOutlineOpacity * 100)}%</span>
+            </span>
+            <input
+              class={styles.range}
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={config.pipOutlineOpacity}
+              oninput={(e) => updateConfig('pipOutlineOpacity', Number(e.currentTarget.value))}
+            />
+          </label>
+
           <label class={styles.checkRow}>
             <input
               type="checkbox"
@@ -346,7 +370,9 @@
             />
             <span>Static gap (don't expand while firing)</span>
           </label>
-        {:else if activeTab === 'dot'}
+        </TabsPanel>
+
+        <TabsPanel class={styles.controlBody} value="dot">
           <label class={styles.sliderRow}>
             <span class={styles.sliderTop}>
               <span class={styles.sliderLabel}>Dot Size</span>
@@ -397,6 +423,22 @@
 
           <label class={styles.sliderRow}>
             <span class={styles.sliderTop}>
+              <span class={styles.sliderLabel}>Dot Outline Gap</span>
+              <span class={styles.sliderVal}>{config.dotOutlineGap}</span>
+            </span>
+            <input
+              class={styles.range}
+              type="range"
+              min="0"
+              max="10"
+              step="1"
+              value={config.dotOutlineGap}
+              oninput={(e) => updateConfig('dotOutlineGap', Number(e.currentTarget.value))}
+            />
+          </label>
+
+          <label class={styles.sliderRow}>
+            <span class={styles.sliderTop}>
               <span class={styles.sliderLabel}>Dot Outline Opacity</span>
               <span class={styles.sliderVal}>{Math.round(config.dotOutlineOpacity * 100)}%</span>
             </span>
@@ -410,7 +452,9 @@
               oninput={(e) => updateConfig('dotOutlineOpacity', Number(e.currentTarget.value))}
             />
           </label>
-        {:else}
+        </TabsPanel>
+
+        <TabsPanel class={styles.controlBody} value="color">
           <div class={styles.colorGroup}>
             <span class={styles.sliderTop}>
               <span class={styles.sliderLabel}>Crosshair Color</span>
@@ -472,8 +516,8 @@
             />
             <span>Disable hero-specific crosshairs</span>
           </label>
-        {/if}
-      </div>
+        </TabsPanel>
+      </Tabs>
     </div>
   </div>
 
@@ -482,7 +526,11 @@
     <div class={styles.commandActions}>
       <button type="button" class={styles.resetBtn} onclick={resetDefault}>Reset</button>
       <button type="button" class={styles.copyBtn} onclick={copyCommands}>
-        {copied ? 'Copied F7 command' : 'Copy F7 command'}
+        {copyState === 'copied'
+          ? 'Copied F7 command'
+          : copyState === 'failed'
+            ? 'Copy unavailable'
+            : 'Copy F7 command'}
       </button>
     </div>
   </div>

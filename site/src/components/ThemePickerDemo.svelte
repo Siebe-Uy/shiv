@@ -5,51 +5,54 @@
     applyThemeId,
     readStoredMode,
     readStoredTheme,
+    resolveEffectiveMode,
+    setDocumentTheme,
+    THEME_OPTIONS,
     THEME_SYNC_EVENT,
     type ColorMode,
     type ThemeId,
   } from '../lib/theme';
   import styles from './ThemePickerDemo.module.css';
 
-  interface ThemeCardSpec {
-    id: ThemeId;
-    label: string;
-    note: string;
-    swatches: [string, string, string, string];
+  interface ThemeMeta {
+    darkNote: string;
+    lightNote: string;
+    darkSwatches: [string, string, string, string];
+    lightSwatches: [string, string, string, string];
   }
 
-  const THEMES: ThemeCardSpec[] = [
-    {
-      id: 'brass-noir',
-      label: 'Brass Noir',
-      note: 'Warm charcoal & antique brass',
-      swatches: ['#121110', '#1E1B17', '#C9A44C', '#EDE6D6'],
+  const THEME_DETAILS: Record<ThemeId, ThemeMeta> = {
+    'brass-noir': {
+      darkNote: 'Warm charcoal & antique brass',
+      lightNote: 'Warm parchment & burnished brass',
+      darkSwatches: ['#121110', '#1E1B17', '#C9A44C', '#EDE6D6'],
+      lightSwatches: ['#F6F2E8', '#FFFFFF', '#9C7B2E', '#121110'],
     },
-    {
-      id: 'complock',
-      label: 'CompLock',
-      note: 'Crisp slate & cyan telemetry',
-      swatches: ['#0F1114', '#161A20', '#38BDF8', '#F2F4F7'],
+    complock: {
+      darkNote: 'Crisp slate & cyan telemetry',
+      lightNote: 'Paper slate & signal vermilion',
+      darkSwatches: ['#0F1114', '#161A20', '#38BDF8', '#F2F4F7'],
+      lightSwatches: ['#F1F1EE', '#FAFAF8', '#C73B00', '#111210'],
     },
-    {
-      id: 'cursed-jade',
-      label: 'Cursed Jade',
-      note: 'Deep abyssal teal & jade',
-      swatches: ['#0C1214', '#131D20', '#2DD4BF', '#EBF4F3'],
+    'cursed-jade': {
+      darkNote: 'Deep abyssal teal & jade',
+      lightNote: 'Pale mist & deep teal',
+      darkSwatches: ['#0C1214', '#131D20', '#2DD4BF', '#EBF4F3'],
+      lightSwatches: ['#EEF4F2', '#F9FCFB', '#0F766E', '#10201E'],
     },
-    {
-      id: 'statlocker',
-      label: 'Statlocker',
-      note: 'Obsidian dark & emerald',
-      swatches: ['#0A0A0A', '#121212', '#69E799', '#F7FAFC'],
+    statlocker: {
+      darkNote: 'Obsidian dark & emerald',
+      lightNote: 'Soft sage & forest green',
+      darkSwatches: ['#0A0A0A', '#121212', '#69E799', '#F7FAFC'],
+      lightSwatches: ['#F2F7F4', '#FFFFFF', '#1D7A49', '#101A14'],
     },
-    {
-      id: 'deadchaps',
-      label: 'Deadchaps',
-      note: 'Pure black & neon violet',
-      swatches: ['#0A0A0A', '#141415', '#9D74F7', '#FFFFFF'],
+    deadchaps: {
+      darkNote: 'Pure black & neon violet',
+      lightNote: 'Soft lavender & royal violet',
+      darkSwatches: ['#0A0A0A', '#141415', '#9D74F7', '#FFFFFF'],
+      lightSwatches: ['#F6F5FB', '#FFFFFF', '#6D28D9', '#161321'],
     },
-  ];
+  };
 
   const MODES: { id: ColorMode; label: string }[] = [
     { id: 'dark', label: 'Dark' },
@@ -61,14 +64,7 @@
   let hoveredTheme = $state<ThemeId | null>(null);
   let mode = $state<ColorMode>('system');
 
-  function setDomTheme(theme: ThemeId) {
-    if (typeof document === 'undefined') return;
-    if (theme === 'brass-noir') {
-      delete document.documentElement.dataset.theme;
-    } else {
-      document.documentElement.dataset.theme = theme;
-    }
-  }
+  const effectiveMode = $derived(resolveEffectiveMode(mode));
 
   onMount(() => {
     committedTheme = readStoredTheme();
@@ -88,20 +84,20 @@
     return () => {
       window.removeEventListener(THEME_SYNC_EVENT, onSync);
       if (hoveredTheme) {
-        setDomTheme(committedTheme);
+        setDocumentTheme(committedTheme);
       }
     };
   });
 
   function previewTheme(theme: ThemeId) {
     hoveredTheme = theme;
-    setDomTheme(theme);
+    setDocumentTheme(theme);
   }
 
   function clearPreview() {
     if (hoveredTheme !== null) {
       hoveredTheme = null;
-      setDomTheme(committedTheme);
+      setDocumentTheme(committedTheme);
     }
   }
 
@@ -141,7 +137,10 @@
   </div>
 
   <div class={styles.grid} role="group" aria-label="Shiv themes" onpointerleave={clearPreview}>
-    {#each THEMES as theme (theme.id)}
+    {#each THEME_OPTIONS as theme (theme.id)}
+      {@const details = THEME_DETAILS[theme.id]}
+      {@const swatches = effectiveMode === 'light' ? details.lightSwatches : details.darkSwatches}
+      {@const note = effectiveMode === 'light' ? details.lightNote : details.darkNote}
       {@const isSelected = committedTheme === theme.id}
       {@const isPreviewing = hoveredTheme === theme.id && !isSelected}
       <button
@@ -162,11 +161,11 @@
           {/if}
         </span>
         <span class={styles.swatches} aria-hidden="true">
-          {#each theme.swatches as hex, i (i)}
+          {#each swatches as hex, i (i)}
             <span class={styles.swatch} style={`background-color: ${hex};`}></span>
           {/each}
         </span>
-        <span class={styles.cardNote}>{theme.note}</span>
+        <span class={styles.cardNote}>{note}</span>
       </button>
     {/each}
   </div>

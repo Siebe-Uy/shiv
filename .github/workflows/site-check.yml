@@ -1,0 +1,47 @@
+name: Site Check
+
+on:
+  pull_request:
+    paths:
+      - "site/**"
+      - "scripts/build_site_docs.py"
+      - ".github/workflows/site-check.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SITE_BASE: "/shiv"
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Stage Astro site content and assets
+        run: |
+          python3 scripts/build_site_docs.py \
+            --out site/src/content/docs \
+            --meta site/src/generated/site-meta.json \
+            --public site/public/assets \
+            --base "$SITE_BASE" \
+            --repo "$GITHUB_REPOSITORY"
+      - name: Install site dependencies
+        working-directory: site
+        run: npm ci
+      - name: Typecheck, test, and build site
+        working-directory: site
+        run: |
+          npm run check
+          npm test
+          npm run build

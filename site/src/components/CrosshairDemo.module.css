@@ -101,7 +101,7 @@
   overflow: hidden;
   cursor: crosshair;
   user-select: none;
-  touch-action: none;
+  touch-action: pan-y;
 }
 
 .stage[data-bg='night'] {
@@ -139,7 +139,6 @@
 
 .reticleSvg {
   overflow: visible;
-  shape-rendering: crispEdges;
 }
 
 .stageHint {
@@ -205,6 +204,12 @@
 .controlsCol {
   display: flex;
   flex-direction: column;
+}
+
+.tabsRoot {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
 }
 
 .tabs {
