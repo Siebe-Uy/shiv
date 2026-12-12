@@ -605,9 +605,11 @@ fn on_app_rest(s: &mut State, _tx: &mut Tx) -> bool {
 fn on_memory_warning(s: &mut State, tx: &mut Tx) -> bool {
     let _ = on_app_rest(s, tx);
     if !matches!(s.screen, Screen::Browse | Screen::Installed) {
+        s.browse.thumbs.clear();
         s.browse.thumb_pixels.clear_and_trim();
     }
     if s.screen != Screen::Browse {
+        s.browse.hero_icons.clear();
         s.browse.hero_icon_pixels.clear_and_trim();
     }
     tx.request_cold_trim();

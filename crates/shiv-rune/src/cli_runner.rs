@@ -67,6 +67,9 @@ fn match_rune_tooling_flag(arg: &str) -> Option<rune::tooling::FlagValue> {
         .iter()
         .find(|f| f.name == name || f.short == Some(name))?;
     if has_inline_value {
+        if matches!(spec.value, rune::tooling::FlagValue::None) {
+            return None;
+        }
         Some(rune::tooling::FlagValue::None)
     } else {
         Some(spec.value)
@@ -76,6 +79,7 @@ fn match_rune_tooling_flag(arg: &str) -> Option<rune::tooling::FlagValue> {
 fn collect_cli_args() -> CollectedArgs {
     let mut after_update = false;
     let mut is_scene_arg = false;
+    let mut after_double_dash = false;
     let mut utf8_args = Vec::new();
     let mut raw_iter = std::env::args_os().skip(1).peekable();
     while let Some(raw) = raw_iter.next() {
@@ -84,6 +88,15 @@ fn collect_cli_args() -> CollectedArgs {
             eprintln!("error: non-UTF-8 command-line argument");
             process::exit(2);
         };
+        if after_double_dash {
+            utf8_args.push(s);
+            continue;
+        }
+        if s == "--" {
+            after_double_dash = true;
+            utf8_args.push(s);
+            continue;
+        }
         if s == "--after-update" {
             after_update = true;
             continue;
