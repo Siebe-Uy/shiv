@@ -7,7 +7,8 @@ use rune::tok::{radius, type_};
 use rune::{Cursor, El, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar,
-    SortableDragPresentation, SortableItem, SortableList, SortableMove, State as KitState,
+    SortableDragPresentation, SortableHandle, SortableItem, SortableList, SortableMove,
+    State as KitState,
 };
 use shiv_core::sidecar::{self, InstalledMod, PakRenamePreview};
 
@@ -329,31 +330,48 @@ fn reorder_row<S: 'static>(
         ));
     }
 
-    let content = row()
-        .w_full()
-        .h(44.0)
-        .px(10.0)
-        .gap(8.0)
-        .center_y()
-        .radius(radius::SM)
-        .fill(if locked { p.sunken } else { p.surface })
-        .border(
-            1.0,
-            if changed {
-                p.accent.alpha(0.55)
-            } else if locked {
-                p.warn.alpha(0.35)
-            } else {
-                p.border
-            },
-        )
-        .hover_fill(if locked { p.sunken } else { p.surface_raised })
-        .child(grip_or_lock)
-        .child(pak_badge)
-        .child(el().grow(1.0).min_w(0.0).shrink().child(meta_row))
-        .child(reorder_lock_button(entry, busy, kit, hooks.write));
+    let fill_col = if locked { p.sunken } else { p.surface };
+    let border_col = if changed {
+        p.accent.alpha(0.55)
+    } else if locked {
+        p.warn.alpha(0.35)
+    } else {
+        p.border
+    };
+    let hover_col = if locked { p.sunken } else { p.surface_raised };
+    let lock_btn = reorder_lock_button(entry, busy, kit, hooks.write);
 
-    SortableItem::new(entry.mod_id.clone(), entry.name.clone(), content).draggable(!locked && !busy)
+    let build_row = move |leading: El| {
+        row()
+            .w_full()
+            .h(44.0)
+            .px(10.0)
+            .gap(8.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(fill_col)
+            .border(1.0, border_col)
+            .hover_fill(hover_col)
+            .child(leading)
+            .child(pak_badge)
+            .child(el().grow(1.0).min_w(0.0).shrink().child(meta_row))
+            .child(lock_btn)
+    };
+
+    if locked || busy {
+        SortableItem::new(
+            entry.mod_id.clone(),
+            entry.name.clone(),
+            build_row(grip_or_lock),
+        )
+        .draggable(false)
+    } else {
+        SortableItem::with_handle(
+            entry.mod_id.clone(),
+            entry.name.clone(),
+            move |handle: SortableHandle| build_row(handle.bind(grip_or_lock)),
+        )
+    }
 }
 
 fn preview_item_card(item: &PakRenamePreview, p: &Palette) -> El {

@@ -2,7 +2,8 @@
 
 use rune::tok::{TextStyle, radius, type_};
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, Shadow, TextEdit, Tx, col, el, icon, row, spacer, text,
+    Color, Cursor, El, Icon, ScrollSpec, Shadow, Spring, SpringPair, TextEdit, Transition, Tx, col,
+    el, icon, row, spacer, text,
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, ScrollBarStyle, TextInput,
@@ -312,6 +313,9 @@ impl DialogSize {
     }
 }
 
+const MODAL_SPRINGS: SpringPair = SpringPair::new(Spring::new(0.18, 0.0), Spring::new(0.14, 0.0));
+const POPOVER_SPRINGS: SpringPair = SpringPair::new(Spring::new(0.12, 0.0), Spring::NONE);
+
 /// Full-window translucent backdrop holding a centered modal card sized by [`DialogSize`].
 pub(crate) fn modal_backdrop<S: 'static>(
     key: &'static str,
@@ -322,6 +326,7 @@ pub(crate) fn modal_backdrop<S: 'static>(
 ) -> El {
     let mut overlay = el()
         .key(key)
+        .transition(Transition::opacity().springs(MODAL_SPRINGS))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -337,6 +342,7 @@ pub(crate) fn modal_backdrop<S: 'static>(
     let shadow_alpha = if p.is_dark { 0.55 } else { 0.16 };
     let card = el()
         .key(format!("{key}-card"))
+        .transition(Transition::scale(0.96).springs(MODAL_SPRINGS))
         .w_full()
         .max_w(size.width())
         .padding(20.0)
@@ -539,6 +545,7 @@ pub(crate) fn anchored_popover<S: 'static>(
     let surface = glass(
         col()
             .key(format!("{key}-surface"))
+            .transition(Transition::scale(0.96).springs(POPOVER_SPRINGS))
             .role("menu")
             .w(clamped_w)
             .max_h((vh - 24.0).max(120.0))
