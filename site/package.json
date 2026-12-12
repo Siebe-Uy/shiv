@@ -1,7 +1,7 @@
 {
   "name": "shiv-site",
   "private": true,
-  "version": "0.21.0",
+  "version": "0.30.0",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"

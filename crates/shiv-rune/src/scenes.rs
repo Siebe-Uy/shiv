@@ -40,6 +40,7 @@ pub(crate) fn scene_table() -> &'static [SceneEntry] {
         ("gameinfo", load_gameinfo_scene),
         ("repair", load_repair_scene),
         ("profiles", load_profiles_scene),
+        ("profiles-share", load_profiles_share_scene),
         ("activity", load_activity_scene),
         ("settings-dark", load_settings_dark),
         ("settings-brass", load_settings_brass),
@@ -237,6 +238,22 @@ pub(crate) fn load_profiles_scene(s: &mut State) {
         Screen::Profiles,
     );
     s.profiles.seed_showcase();
+}
+
+pub(crate) fn load_profiles_share_scene(s: &mut State) {
+    load_profiles_scene(s);
+    seed_browse_samples(&mut s.browse);
+    s.profiles
+        .open_share_modal("default", &s.browse.bundle.mods);
+    if let Some(m) = s.profiles.share_modal_mut() {
+        let code = "mp1:eJzLSM3JyVcozy_KSQEAG4AEbQ".to_owned();
+        m.include.gameinfo = true;
+        m.include.crosshair = true;
+        m.outcome = Some(crate::profiles::ShareOutcome::Mp1Code {
+            char_count: code.len(),
+            code,
+        });
+    }
 }
 
 pub(crate) fn load_activity_scene(s: &mut State) {

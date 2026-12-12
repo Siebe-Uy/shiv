@@ -6,7 +6,7 @@ Each Deadlock mod manager focuses on different priorities. Shiv is much newer th
 
 - **New project (started November 2026):** Shiv is much younger than DMM and Grimoire, so you can still run into occasional bugs or rough edges. It is backed by a well-suited automated test suite and bugs get fixed quickly; Linux is the best-tested platform right now.
 - **No 3D models or mature skin support:** There is no 3D model/particle preview, no Hero Locker, no skin shuffling, and no VFX recoloring. If cosmetics and skins are your focus, **Grimoire** is far ahead.
-- **Profiles have less field mileage:** Profile switching and cross-manager imports are covered by integration tests (`crates/shiv-core/tests/profiles.rs`), but have not had the years of real-world mileage that DMM and Grimoire have.
+- **Profiles have less field mileage:** Vault-backed profile switching and cross-manager imports are covered by integration tests (`crates/shiv-core/tests/profiles.rs`), but have not had the years of real-world mileage that DMM and Grimoire have.
 - **No community suite extras:** No server browser, server picker, or match stats. If you want an all-in-one community suite, **Deadlock Mod Manager** is the better fit.
 - **Unsigned Windows builds:** Windows `.exe` downloads currently trigger SmartScreen (`.minisig` and `.sha256` verification files are provided; planned signing is in `CODE-SIGNING-POLICY.md`).
 
@@ -28,12 +28,12 @@ Full run-by-run logs, methodology, and Shiv's scroll/search probes are in [Bench
 
 ## Feature comparison
 
-| Area | Deadlock Mod Manager | Grimoire | Shiv (`v0.28.0`) |
+| Area | Deadlock Mod Manager | Grimoire | Shiv (`v0.30.0`) |
 | --- | --- | --- | --- |
 | **UI stack** | Tauri + React (WebKitGTK / WebView2) | Electron + Chromium | Native Rust GPU UI (`rune`) |
 | **Installing mods** | DMM store, 1-click links, local files, custom sources | GameBanana browse, collections, 1-click links, local files | Catalog + GameBanana fallback, drag-and-drop archives, pasted links, custom sources |
 | **CompLock (`deadlockconfig.com`)** | Manual install & manual file swaps on update | Manual install & manual file swaps on update | **Built in:** detects CompLock config & mod updates and updates them in place without replacing `gameinfo.gi` or swapping pak files; direct HP Bar & Hitsound builder loading |
-| **Gameinfo.gi & FPS presets** | Performance / autoexec tools | Autoexec editor | Built-in FPS presets (`Pretty`, `Balanced`, `Sweaty`, `Potato`) as an alternative to CompLock + searchable `gameinfo.gi` ConVar editor |
+| **Config & FPS presets** | Performance / autoexec tools | Autoexec editor | Built-in FPS presets (`Pretty`, `Balanced`, `Sweaty`, `Potato`) as an alternative to CompLock + unified `gameinfo.gi` ConVar, `autoexec.cfg`, and Launch Options editor |
 | **Skins & cosmetics** | Hero Skins tab, Mod Foundry | **Best in class:** Hero Locker, 3D previews, VFX recoloring, skin shuffle | Basic mod install only (no 3D viewer, no Hero Locker) |
 | **99-pak limit & conflicts** | Basic load-order list | Overflow folders, VPK merge, overlap view | Overflow shards (`addons2..10`, up to 990 paks) + VPK file conflict dialog |
 | **Patch repair & Vanilla** | Experimental fixes | Targeted patchers | Scanner with diff preview, backup/undo, and 1-click Vanilla launch |

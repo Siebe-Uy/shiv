@@ -29,6 +29,20 @@ const SAMPLE_SCREENS: ShowcaseScreen[] = [
     caption: 'Manage load order and update installed mods.',
   },
   {
+    id: 'profiles',
+    label: 'Profiles',
+    src: '/shiv/assets/shiv-profiles.webp',
+    alt: 'Vault-backed Mod Profiles in Shiv',
+    caption: 'Manage Vault-backed mod loadouts with deduplicated storage and per-mod toggles.',
+  },
+  {
+    id: 'profiles-share',
+    label: 'Profile Sharing',
+    src: '/shiv/assets/shiv-profiles-share.webp',
+    alt: 'Profile Share Modal in Shiv',
+    caption: 'Export loadouts as mp1: codes, .modprofile.json files, or DMM Share IDs.',
+  },
+  {
     id: 'performance',
     label: 'Gameinfo.gi',
     src: '/shiv/assets/shiv-performance.webp',
@@ -164,7 +178,7 @@ test('agent discovers named Carousel controls and indicators', () => {
   expect(screen.getByRole('tablist', { name: 'Choose screenshot' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Previous screenshot' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Next screenshot' })).toBeTruthy();
-  expect(screen.getAllByRole('tab')).toHaveLength(6);
+  expect(screen.getAllByRole('tab')).toHaveLength(8);
   expect(screen.getByRole('tab', { name: 'CompLock' }).getAttribute('aria-selected')).toBe('true');
 });
 
@@ -177,6 +191,14 @@ test('clicking indicators, next button, and play toggle updates carousel state c
   expect(screen.getByRole('tab', { name: 'Mod Catalog' }).getAttribute('aria-selected')).toBe(
     'true',
   );
+
+  const profilesTab = screen.getByRole('tab', { name: 'Profiles' });
+  await user.click(profilesTab);
+  expect(profilesTab.getAttribute('aria-selected')).toBe('true');
+
+  const shareTab = screen.getByRole('tab', { name: 'Profile Sharing' });
+  await user.click(shareTab);
+  expect(shareTab.getAttribute('aria-selected')).toBe('true');
 
   const gameinfoTab = screen.getByRole('tab', { name: 'Gameinfo.gi' });
   await user.click(gameinfoTab);

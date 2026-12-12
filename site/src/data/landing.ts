@@ -84,9 +84,14 @@ export const MAIN_FEATURES: MainFeature[] = [
 
 export const EXTRA_TOOLS: ExtraTool[] = [
   {
-    name: 'Gameinfo.gi editor and FPS presets',
+    name: 'Vault-backed profiles and sharing',
     detail:
-      'Prefer not to use CompLock? Search and edit gameinfo.gi ConVars directly or apply built-in presets (Pretty, Balanced, Sweaty, Potato).',
+      'Content-addressed VPK Vault with reflink/hardlink/copy deduplication (plain citadel/addons/ folder, no symlinks), plus Discord-ready mp1: share codes, .modprofile.json, DMM share IDs, and Interchange imports.',
+  },
+  {
+    name: 'Config editor and FPS presets',
+    detail:
+      'Prefer not to use CompLock? Search and edit gameinfo.gi ConVars, manage autoexec.cfg and Steam Launch Options, or apply built-in FPS presets (Pretty, Balanced, Sweaty, Potato).',
   },
   {
     name: 'Themes and languages',
@@ -99,9 +104,9 @@ export const EXTRA_TOOLS: ExtraTool[] = [
       'Scan mods broken by Deadlock updates with a preview and undo, or launch without mods in one click.',
   },
   {
-    name: 'Crosshair editor and profiles',
+    name: 'Crosshair Studio',
     detail:
-      'Live-preview crosshair builder with 1x–6x zoom and backdrop toggles, plus symlink/junction profiles with cross-manager imports.',
+      'Live-preview crosshair builder with 1x–6x zoom, backdrop toggles, and direct Steam config or console command export.',
   },
 ];
 
@@ -181,7 +186,7 @@ export const HONEST_GAPS: HonestGap[] = [
   {
     title: 'Profiles have less field mileage',
     detail:
-      'Profile switching and cross-manager imports are covered by automated integration tests, but have not seen the years of real-world mileage that DMM and Grimoire have.',
+      'The new Vault-backed profile switching and cross-manager imports are covered by automated integration tests, but have not seen the years of real-world mileage that DMM and Grimoire have.',
   },
   {
     title: 'No community suite extras',
@@ -222,7 +227,7 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
     dimension: 'Profiles',
     dmm: 'Mature profiles, share codes, Interchange bundles',
     grimoire: 'Mature profiles, mp1: codes, .modprofile',
-    shiv: 'Symlinks/junctions + imports (integration-tested, less field mileage)',
+    shiv: 'Content-addressed Vault (reflink/hardlink/copy dedup, plain addons/ dir), mp1: share codes, .modprofile.json, DMM share IDs, and Interchange bundles (integration-tested, newer in the field)',
   },
   {
     category: 'Performance & config',
@@ -233,10 +238,10 @@ export const COMPARISON_ROWS: ComparisonRow[] = [
   },
   {
     category: 'Performance & config',
-    dimension: 'Gameinfo.gi and FPS presets',
+    dimension: 'Config and FPS presets',
     dmm: 'Performance / autoexec settings',
     grimoire: 'Autoexec editor',
-    shiv: 'Built-in FPS presets (Pretty/Balanced/Sweaty/Potato) as an alternative to CompLock, plus a searchable gameinfo.gi editor',
+    shiv: 'Built-in FPS presets (Pretty/Balanced/Sweaty/Potato) as an alternative to CompLock, plus unified gameinfo.gi, autoexec.cfg, and Launch Options editor',
   },
   {
     category: 'Performance & config',
@@ -477,8 +482,8 @@ export function getInstallMethods(
         },
         {
           id: 'cli-profiles',
-          label: 'List mod profiles',
-          code: 'shiv profiles list',
+          label: 'List and share mod profiles',
+          code: 'shiv profiles list\nshiv profile export-code Default',
         },
       ],
       note: 'Once your mods and configs are applied, you can launch Deadlock directly from Steam.',
@@ -515,7 +520,7 @@ export const FAQ_ITEMS: FaqEntry[] = [
     value: 'migration',
     question: 'Can I switch from Deadlock Mod Manager or Grimoire?',
     answer: [
-      'Yes. Shiv scans your existing Deadlock addons directory and adopts VPK files already on disk, and supports importing DMM, Grimoire, and Interchange formats. Profile switching is backed by integration tests, though it has less long-term field mileage than DMM or Grimoire.',
+      'Yes. Shiv scans your existing Deadlock addons directory and adopts VPK files already on disk, and supports importing Grimoire mp1: share codes and .modprofile.json files, DMM share IDs, and Interchange bundles. Vault-backed profile switching is covered by integration tests, though it has less long-term field mileage than DMM or Grimoire.',
     ],
   },
   {
