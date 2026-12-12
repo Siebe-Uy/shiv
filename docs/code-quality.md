@@ -100,7 +100,8 @@ every byte untouched. Pinned by
 ## One lock for everything that touches pak numbers
 
 Every function that allocates a pak number or renames a `pakNN` file takes
-`install::InstallPermit` (including `complock::claim_reusable`).
+`install::InstallPermit` (including `complock::claim_reusable`,
+`profiles::switch_with_permit`, and `profiles::materialize_active`).
 `InstallGuard::acquire` holds the lock until drop, and `permit` is the only
 constructor, so the call does not compile without it.
 `forgotten_pak_change_does_not_compile` and `public_pak_entrypoints_require_install_permit`
@@ -238,7 +239,7 @@ All 8 locale files under `crates/shiv-rune/locales/app/` (`en`, `de`, `nl`, `fr`
 
 ## Compact layouts & explicit UI state machines
 
-Hot error enums (`InstallError`, `ApiError`, `ProfileError`, `InterchangeError`, `SidecarError`, `ResetError`, `RegistryError`, `PerfError`, `CrosshairError`, `LaunchError`, `AddonsError`, `MigrateError`) and dense catalog DTOs/sidecars (`ModDto`, `Sidecar`) carry compile-time 64-bit `size_of` assertions so large multi-field cold variants stay boxed and outlined with `#[cold] #[inline(never)]`. Stateful UI workflows use explicit mutually exclusive `enum` state machines (`RepairPhase`, `ProfilesAvailability`, `CatalogPhase`, `ApplyPhase`, `ComplockDiskState`, `InstalledLoadPhase`, `BatchQueueState`, `GameActivity`, `LaunchOverlay`, `LaunchNotice`, `ThemePickerState`) rather than parallel boolean flags.
+Hot error enums (`InstallError`, `ApiError`, `ProfileError`, `ModProfileError`, `InterchangeError`, `SidecarError`, `ResetError`, `RegistryError`, `PerfError`, `CrosshairError`, `LaunchError`, `AddonsError`, `MigrateError`) and dense catalog DTOs/sidecars (`ModDto`, `Sidecar`) carry compile-time 64-bit `size_of` assertions so large multi-field cold variants stay boxed and outlined with `#[cold] #[inline(never)]`. Stateful UI workflows use explicit mutually exclusive `enum` state machines (`RepairPhase`, `ProfilesAvailability`, `ShareFormat`, `CatalogPhase`, `ApplyPhase`, `ComplockDiskState`, `InstalledLoadPhase`, `BatchQueueState`, `GameActivity`, `LaunchOverlay`, `LaunchNotice`, `ThemePickerState`) rather than parallel boolean flags.
 
 ## A second pair of eyes for every feature
 

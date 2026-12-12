@@ -12,7 +12,7 @@ Shiv draws calm, high-contrast native chrome around Deadlock mods, profiles, Com
   - Focus draws a `2 pt` `accent` ring outside the control.
 - **Quiet when healthy, explicit when something needs attention.** Use rounded-rectangle state chips (`20 pt`, `6 pt` radius) with clear words (`Registered`, `Detected`, `Not found`, `Connected`) rather than ambiguous status dots.
 - **Instant theme swaps.** Changing color mode, theme, or Omarchy palette takes effect on the next frame with no crossfade.
-- **Honest platform boundaries.** Platform-specific controls (such as 1-click URI registration on Linux/Windows or directory-symlink Profiles) are omitted or clearly explained where unsupported.
+- **Honest platform boundaries.** Platform-specific controls (such as 1-click URI registration on Linux/Windows) are omitted or clearly explained where unsupported.
 
 ## Color & Themes
 
