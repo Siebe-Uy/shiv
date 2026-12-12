@@ -1,7 +1,8 @@
 //! Explicit state machine and anchored popover view for the Settings theme selector,
 //! with live hover preview (180 ms warmup / 35 ms settle) and keyboard arrow navigation.
 
-use std::time::{Duration, Instant};
+use rune::time::Instant;
+use std::time::Duration;
 
 use rune::{Cursor, El, ScrollSpec, TextCase, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, ScrollBar as _, TextInput};

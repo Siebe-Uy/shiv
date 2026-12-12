@@ -1,9 +1,194 @@
 //! Mod Profiles state, showcase fixtures, modal state, and host hooks.
 
 pub(crate) mod modals;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod share_worker;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod share_worker {
+    use super::{Hooks, ShareFormat, ShareOutcome};
+    use crate::i18n;
+    use shiv_core::modprofile::{self, EncodeMode, ModHint, ModProfileDoc, ModRef, PortableMod};
+    use shiv_core::perf::Tier;
+    use shiv_core::profiles::GameinfoPresetKind;
+    use std::path::PathBuf;
+
+    pub(crate) fn fetch_share_code<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn pick_modprofile_file<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn load_modprofile_file<S: 'static>(_s: &mut S, _path: PathBuf, _hooks: Hooks<S>) {}
+    pub(crate) fn run_share_import<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn copy_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+        if let Some(m) = (hooks.write)(s).share_modal_mut() {
+            m.copied = true;
+        }
+    }
+    pub(crate) fn generate_share_output<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+        let Some(m) = (hooks.write)(s).share_modal_mut() else {
+            return;
+        };
+        if !matches!(m.format, ShareFormat::Mp1Code) {
+            m.error = Some("File & DMM exports require the desktop app.".to_owned());
+            return;
+        }
+        let mut doc = ModProfileDoc::new(m.profile_name.clone());
+        doc.mods = m
+            .selected_indices
+            .iter()
+            .filter_map(|&idx| m.shareable_items.get(idx))
+            .enumerate()
+            .map(|(order, item)| PortableMod {
+                source: "gamebanana".to_owned(),
+                mod_ref: ModRef::GameBanana {
+                    submission_id: item.shared.remote_id.parse().unwrap_or(1000),
+                    file_id: 1,
+                    section: item.shared.submission_type.clone(),
+                    vpk_index: None,
+                    vpk_stem: None,
+                },
+                enabled: true,
+                priority: u32::try_from(order + 1).unwrap_or(u32::MAX),
+                hint: Some(ModHint {
+                    name: Some(item.name.clone()),
+                    ..ModHint::default()
+                }),
+            })
+            .collect();
+        match modprofile::encode_share_code(&doc, EncodeMode::PortableShare) {
+            Ok(code) => {
+                let char_count = code.len();
+                m.outcome = Some(ShareOutcome::Mp1Code { code, char_count });
+                m.error = None;
+            }
+            Err(err) => m.error = Some(err.to_string()),
+        }
+    }
+    pub(crate) fn preset_label(preset: GameinfoPresetKind) -> &'static str {
+        match preset {
+            GameinfoPresetKind::Stock | GameinfoPresetKind::Custom => {
+                i18n::profiles_gameinfo_custom()
+            }
+            GameinfoPresetKind::CompLock => i18n::complock_title(),
+            GameinfoPresetKind::Pretty => i18n::perf_tier_label(Tier::Pretty),
+            GameinfoPresetKind::Balanced => i18n::perf_tier_label(Tier::Balanced),
+            GameinfoPresetKind::Sweaty => i18n::perf_tier_label(Tier::Sweaty),
+            GameinfoPresetKind::Potato => i18n::perf_tier_label(Tier::Potato),
+        }
+    }
+}
 pub(crate) mod view;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod worker;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod worker {
+    use super::{Hooks, ProfileRow};
+    use shiv_core::profiles::{Profile, ProfileSummary};
+    use std::path::PathBuf;
+
+    pub(crate) fn refresh<S: 'static>(_s: &mut S, _auto_load_if_setup: bool, _hooks: Hooks<S>) {}
+    pub(crate) fn enable_profiles<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn submit_edit_modal<S: 'static>(s: &mut S, hooks: Hooks<S>) {
+        let p = (hooks.write)(s);
+        let Some(modal) = p.edit_modal_mut() else {
+            return;
+        };
+        let name = modal.name_input.text.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let desc = modal.desc_input.text.trim().to_owned();
+        let desc_opt = (!desc.is_empty()).then_some(desc);
+        let editing_id = modal.profile_id.clone();
+        let clone_from_id = modal.clone_from_id.clone();
+        if let Some(id) = editing_id {
+            if let Some(row) = p.rows.iter_mut().find(|r| r.profile.id == id) {
+                row.profile.name = name;
+                row.profile.description = desc_opt;
+            }
+        } else {
+            let id = format!("preview-{}", p.rows.len() + 1);
+            let summary = clone_from_id
+                .as_deref()
+                .and_then(|src| p.rows.iter().find(|r| r.profile.id == src))
+                .map_or_else(ProfileSummary::default, |r| r.summary.clone());
+            p.rows.push(ProfileRow {
+                profile: Profile {
+                    id,
+                    name,
+                    description: desc_opt,
+                    created_at: Some("2026-12-12T00:00:00Z".into()),
+                    last_used: None,
+                },
+                summary,
+            });
+        }
+        p.close_modals();
+    }
+    pub(crate) fn toggle_profile_mod<S: 'static>(
+        s: &mut S,
+        profile_id: String,
+        mod_id: String,
+        enable: bool,
+        hooks: Hooks<S>,
+    ) {
+        let p = (hooks.write)(s);
+        if let Some(row) = p.rows.iter_mut().find(|r| r.profile.id == profile_id) {
+            if let Some(m) = row.summary.mods.iter_mut().find(|m| m.mod_id == mod_id) {
+                m.enabled = enable;
+            }
+            row.summary.enabled_mods = row.summary.mods.iter().filter(|m| m.enabled).count();
+        }
+    }
+    pub(crate) fn switch_profile<S: 'static>(s: &mut S, id: String, hooks: Hooks<S>) {
+        let p = (hooks.write)(s);
+        p.active_id = id;
+    }
+    pub(crate) fn duplicate_profile<S: 'static>(
+        s: &mut S,
+        source_id: String,
+        source_name: &str,
+        hooks: Hooks<S>,
+    ) {
+        let p = (hooks.write)(s);
+        let copy_name = p.next_copy_name(source_name);
+        if let Some(src) = p.rows.iter().find(|r| r.profile.id == source_id).cloned() {
+            let id = format!("preview-{}", p.rows.len() + 1);
+            p.rows.push(ProfileRow {
+                profile: Profile {
+                    id,
+                    name: copy_name,
+                    description: src.profile.description,
+                    created_at: Some("2026-12-12T00:00:00Z".into()),
+                    last_used: None,
+                },
+                summary: src.summary,
+            });
+        }
+    }
+    pub(crate) fn delete_profile<S: 'static>(
+        s: &mut S,
+        id: String,
+        _name: String,
+        hooks: Hooks<S>,
+    ) {
+        let p = (hooks.write)(s);
+        if p.active_id != id {
+            p.rows.retain(|r| r.profile.id != id);
+        }
+        p.close_modals();
+    }
+    pub(crate) fn fetch_share_code<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn open_profile_folder<S: 'static>(_s: &mut S, _id: String, _hooks: Hooks<S>) {}
+    pub(crate) fn export_profile_bundle<S: 'static>(
+        _s: &mut S,
+        _profile_id: String,
+        _profile_name: String,
+        _hooks: Hooks<S>,
+    ) {
+    }
+    pub(crate) fn pick_interchange_bundle<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn run_bundle_import<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn scan_detected_managers<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn load_detected_bundle<S: 'static>(_s: &mut S, _path: PathBuf, _hooks: Hooks<S>) {}
+}
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

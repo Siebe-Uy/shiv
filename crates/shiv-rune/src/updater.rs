@@ -1,19 +1,21 @@
 //! Self-updater: release checks, `PackStore` version gating, SHA-256 verification, and binary swap.
 
+use rune::time::Instant;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::tok::TextStyle;
 use rune::{
     AppHandle, Color, Cursor, El, Shadow, Spring, SpringPair, Transition, col, el, icon, row, text,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use shiv_api::{
-    ASSET_ORIGINS, Client, Release, ReleaseCheck, UPDATE_PUBLIC_KEY, asset_signature,
-    latest_release_cached, release_json_conditional, tag_is_at_least, tag_is_newer,
-    verify_release_signature,
+    ASSET_ORIGINS, Client, ReleaseCheck, UPDATE_PUBLIC_KEY, asset_signature, latest_release_cached,
+    release_json_conditional, verify_release_signature,
 };
+use shiv_api::{Release, tag_is_at_least, tag_is_newer};
 use shiv_app::pack_store::PackStore;
 use shiv_app::runtime::{open_system_link, spawn_open_link, spawn_worker};
 use shiv_app::update_target::{
@@ -399,6 +401,18 @@ fn apply_release_result(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn check_for_updates<S: 'static>(
+    _s: &mut S,
+    _silent: bool,
+    _pack_store: Arc<PackStore>,
+    _lens: fn(&mut S) -> &mut UpdaterState,
+    _on_manual_available: Option<fn(&mut S, &str)>,
+    _handle: Option<AppHandle<S>>,
+) {
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn check_for_updates<S: 'static>(
     s: &mut S,
     silent: bool,
@@ -501,6 +515,7 @@ fn install_staged_update(
     clippy::too_many_arguments,
     reason = "update worker carries asset metadata, target, cancellation flag, attempt fence, and UI handle"
 )]
+#[cfg(not(target_arch = "wasm32"))]
 fn apply_self_update_blocking<S: 'static>(
     tag: &str,
     asset_name: &str,
@@ -583,6 +598,15 @@ fn apply_self_update_blocking<S: 'static>(
     install_staged_update(&staged, asset_name, target)
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn start_apply<S: 'static>(
+    _s: &mut S,
+    _lens: fn(&mut S) -> &mut UpdaterState,
+    _handle: Option<AppHandle<S>>,
+) {
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn start_apply<S: 'static>(
     s: &mut S,
     lens: fn(&mut S) -> &mut UpdaterState,

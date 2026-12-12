@@ -1,6 +1,7 @@
 //! Toolkit-agnostic application logic shared across Shiv frontends.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #![cfg_attr(
     test,
     allow(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)

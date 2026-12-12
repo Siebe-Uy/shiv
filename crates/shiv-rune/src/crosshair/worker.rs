@@ -1,6 +1,7 @@
 //! Background workers for Crosshair Studio: Steam/game config I/O, `machine_convars` import,
 //! saved presets persistence, and DL. share-code encode/decode over clipboard + deadlock-api.
 
+#[cfg(not(target_arch = "wasm32"))]
 use arboard::Clipboard;
 use rune::TextEdit;
 use shiv_app::game_locator::locate_game;
@@ -246,6 +247,10 @@ pub(super) fn apply_crosshair<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     );
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) fn copy_share_code<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn copy_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     if write(s).code_busy {
@@ -286,11 +291,16 @@ pub(super) fn copy_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum PasteCodeOutcome {
     Decoded(CrosshairConfig),
     NotAShareCode,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) fn paste_share_code<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn paste_share_code<S: 'static>(s: &mut S, hooks: Hooks<S>) {
     let write = hooks.write;
     if write(s).code_busy {

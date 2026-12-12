@@ -3,17 +3,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 #![cfg_attr(
+    target_arch = "wasm32",
+    allow(dead_code, unused_imports, clippy::pedantic)
+)]
+#![cfg_attr(
     test,
     allow(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)
 )]
 
-#[cfg(feature = "perf-diag")]
+#[cfg(all(feature = "perf-diag", not(target_arch = "wasm32")))]
 #[global_allocator]
 static ALLOC: procwatch::alloc::Counting = procwatch::alloc::Counting::system();
 
 mod activity;
+#[cfg(not(target_arch = "wasm32"))]
 mod boot;
 mod browse;
+#[cfg(not(target_arch = "wasm32"))]
 mod cli_runner;
 mod clipboard;
 mod complock;
@@ -489,10 +495,10 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.complock.drain_completed();
-    changed |= s.crosshair.poll_flash(std::time::Instant::now(), tx);
-    changed |= s.config.poll_flash(std::time::Instant::now(), tx);
+    changed |= s.crosshair.poll_flash(rune::time::Instant::now(), tx);
+    changed |= s.config.poll_flash(rune::time::Instant::now(), tx);
     if s.boot.is_live() && matches!(s.probe, ActiveProbe::None) {
-        let now = std::time::Instant::now();
+        let now = rune::time::Instant::now();
         changed |= if s.window_visible && s.window_focused {
             s.launch.poll_blink(now, tx)
         } else {
@@ -502,7 +508,7 @@ fn poll_state(s: &mut State, _now: f64, tx: &mut Tx) -> bool {
     if s.settings_ui.theme_picker.has_pending_timer() {
         changed |= s.dispatch_theme_picker(
             ThemePickerEvent::Tick {
-                now: std::time::Instant::now(),
+                now: rune::time::Instant::now(),
             },
             tx,
         );
@@ -578,6 +584,97 @@ fn on_app_rest(s: &mut State, _tx: &mut Tx) -> bool {
     false
 }
 
+#[cfg(target_arch = "wasm32")]
+impl State {
+    pub(crate) fn open_builder(&mut self, _kind: BuilderKind) {}
+    pub(crate) fn confirm_builder_upload(&mut self) {
+        self.pending_builder_upload = None;
+    }
+    pub(crate) fn cancel_builder_upload(&mut self) {
+        self.pending_builder_upload = None;
+    }
+    pub(crate) fn open_builder_restore_modal(&mut self, _mod_id: String, _fallback_name: String) {}
+    pub(crate) fn update_installed_mod(&mut self, _id: String) {}
+    pub(crate) fn retry_load(_s: &mut Self) {}
+    pub(crate) fn on_mods_changed(&mut self) {}
+}
+
+#[cfg(target_arch = "wasm32")]
+fn seed_web_preview_state(initial_screen: Screen) -> State {
+    let mut s = State::minimal(DEFAULT_API_URL.to_owned(), None, ActiveProbe::None);
+    scenes::seed_all_showcase_base(
+        &mut s,
+        UiPrefs {
+            theme: crate::theme::ThemeId::BrassNoir,
+            mode: crate::theme::ColorMode::Dark,
+            font: crate::theme::FontChoice::System,
+            lang: crate::i18n::LangPref::Fixed("en"),
+            sidebar_collapsed: false,
+            browse_list_view: false,
+        },
+        initial_screen,
+    );
+    scenes::seed_browse_samples(&mut s.browse);
+    s.installed.seed_showcase();
+    s.crosshair.seed_showcase();
+    s.complock.seed_showcase(
+        crate::complock::CompLockSection::All,
+        "2.15",
+        Some("particles"),
+        false,
+        0.50,
+    );
+    s.perf.seed_showcase();
+    s.repair.seed_showcase();
+    s.profiles.seed_showcase();
+    s.activity.seed_showcase();
+    s.omarchy_theme = scenes::showcase_omarchy();
+    s
+}
+
+#[cfg(target_arch = "wasm32")]
+fn parse_preview_screen(name: &str) -> Screen {
+    match name {
+        "installed" => Screen::Installed,
+        "crosshair" => Screen::Crosshair,
+        "complock" => Screen::CompLock,
+        "config" | "performance" | "gameinfo" => Screen::Performance,
+        "repair" => Screen::Repair,
+        "profiles" => Screen::Profiles,
+        "activity" => Screen::Activity,
+        "settings" => Screen::Settings,
+        _ => Screen::Browse,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn mount_shiv_preview(canvas_id: &str, screen_name: &str) {
+    let initial_screen = parse_preview_screen(screen_name);
+    let spec = AppSpec {
+        families: (DEFAULT_SANS_FAMILY, DEFAULT_MONO_FAMILY),
+        min_size: Some((MIN_WINDOW_W, MIN_WINDOW_H)),
+        setup: Some(setup_state),
+        poll: Some(poll_state),
+        ..AppSpec::new(
+            "Shiv Live Preview",
+            (1280.0, 800.0),
+            || unreachable!(),
+            shell::view,
+        )
+    };
+    let app = App::new(spec)
+        .canvas_id(canvas_id)
+        .on_focus(on_window_focus)
+        .on_key_capture(on_key_capture_event)
+        .init(move || seed_web_preview_state(initial_screen));
+    let _ = app.try_run();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     tune_allocator();
     #[cfg(target_os = "macos")]

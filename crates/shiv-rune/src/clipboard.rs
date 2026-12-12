@@ -3,8 +3,10 @@
 
 use std::path::PathBuf;
 
+#[cfg(not(target_arch = "wasm32"))]
 use arboard::Clipboard;
 use rune::{AppHandle, TextEdit};
+#[cfg(not(target_arch = "wasm32"))]
 use shiv_api::DeadlockerClient;
 use shiv_app::link_target::{self, ClipboardTarget, LinkTarget};
 use shiv_app::runtime::spawn_worker;
@@ -27,6 +29,16 @@ pub(crate) struct ResolvedClipboard {
     pub(crate) local_suggested_name: Option<String>,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn trigger_paste<S: 'static>(
+    _s: &mut S,
+    _lens: fn(&mut S) -> &mut ClipboardState,
+    _handle: Option<AppHandle<S>>,
+    _open_target: fn(&mut S, ResolvedClipboard),
+) {
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn trigger_paste<S: 'static>(
     s: &mut S,
     lens: fn(&mut S) -> &mut ClipboardState,
@@ -71,6 +83,7 @@ fn expand_home(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_target(target: ClipboardTarget) -> Option<ResolvedClipboard> {
     match target {
         ClipboardTarget::DeadlockerPage { slug } => {
@@ -118,8 +131,16 @@ pub(crate) fn copy_text<S: 'static>(
     spawn_worker(
         "shiv-rune-clip-copy",
         move || -> Result<(), String> {
-            let mut board = Clipboard::new().map_err(|e| e.to_string())?;
-            board.set_text(text).map_err(|e| e.to_string())
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = text;
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut board = Clipboard::new().map_err(|e| e.to_string())?;
+                board.set_text(text).map_err(|e| e.to_string())
+            }
         },
         move |res| {
             let flattened = match res {

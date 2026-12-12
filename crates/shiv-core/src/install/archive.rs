@@ -380,7 +380,8 @@ fn extract_7z(
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
-    let mut reader = sevenz_rust2::ArchiveReader::open(archive, sevenz_rust2::Password::empty())?;
+    let file = fs::File::open(archive).map_err(io_err(archive))?;
+    let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())?;
 
     let mut seen = 0;
     let mut declared: u64 = 0;
@@ -449,6 +450,18 @@ fn extract_7z(
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
+fn extract_rar(
+    _archive: &Path,
+    _dest: &Path,
+    _limits: Limits,
+    _budget: &mut Budget,
+    _cancel: &AtomicBool,
+) -> Result<(), InstallError> {
+    Err(InstallError::RarUnsupported)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn extract_rar(
     archive: &Path,
     dest: &Path,
@@ -595,6 +608,7 @@ pub(super) fn collect_vpks(root: &Path) -> Result<Vec<StagedVpk>, InstallError> 
 }
 
 /// No existing directory between `root` (exclusive) and `dir` (inclusive) may be a symlink.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(super) fn ensure_no_symlink_chain(root: &Path, dir: &Path) -> Result<(), InstallError> {
     let rel = dir.strip_prefix(root).unwrap_or(dir);
     let mut cur = root.to_path_buf();

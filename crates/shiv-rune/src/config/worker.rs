@@ -1,5 +1,6 @@
 //! Background worker actions for Config (`Autoexec.cfg` read/save/copy and Steam `Launch Options` sync).
 
+#[cfg(not(target_arch = "wasm32"))]
 use arboard::Clipboard;
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
@@ -105,39 +106,46 @@ pub(crate) fn save_autoexec<S: 'static>(s: &mut S, hooks: Hooks<S>) {
 }
 
 pub(crate) fn copy_autoexec<S: 'static>(s: &mut S, hooks: Hooks<S>) {
-    let Some(handle) = (hooks.handle_of)(s) else {
-        return;
-    };
-    let write = hooks.write;
-    let st = write(s);
-    if st.autoexec.copy_busy {
-        return;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, hooks);
     }
-    let text = st.autoexec.all_commands_text();
-    if text.is_empty() {
-        return;
-    }
-    st.autoexec.copy_busy = true;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(handle) = (hooks.handle_of)(s) else {
+            return;
+        };
+        let write = hooks.write;
+        let st = write(s);
+        if st.autoexec.copy_busy {
+            return;
+        }
+        let text = st.autoexec.all_commands_text();
+        if text.is_empty() {
+            return;
+        }
+        st.autoexec.copy_busy = true;
 
-    spawn_worker(
-        "shiv-rune-autoexec-copy",
-        move || -> Result<(), String> {
-            let mut board = Clipboard::new().map_err(|e| e.to_string())?;
-            board.set_text(text).map_err(|e| e.to_string())
-        },
-        move |res| {
-            handle.update(move |app, tx| {
-                let ax = &mut write(app).autoexec;
-                ax.copy_busy = false;
-                match res {
-                    Ok(Ok(())) => ax.set_copied(tx),
-                    Ok(Err(err)) | Err(err) => {
-                        ax.banner = Some((Tone::Danger, err));
+        spawn_worker(
+            "shiv-rune-autoexec-copy",
+            move || -> Result<(), String> {
+                let mut board = Clipboard::new().map_err(|e| e.to_string())?;
+                board.set_text(text).map_err(|e| e.to_string())
+            },
+            move |res| {
+                handle.update(move |app, tx| {
+                    let ax = &mut write(app).autoexec;
+                    ax.copy_busy = false;
+                    match res {
+                        Ok(Ok(())) => ax.set_copied(tx),
+                        Ok(Err(err)) | Err(err) => {
+                            ax.banner = Some((Tone::Danger, err));
+                        }
                     }
-                }
-            });
-        },
-    );
+                });
+            },
+        );
+    }
 }
 
 pub(crate) fn reload_launch_options<S: 'static>(s: &mut S, force: bool, hooks: Hooks<S>) {

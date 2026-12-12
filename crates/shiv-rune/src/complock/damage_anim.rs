@@ -5,10 +5,11 @@
 //! via:
 //! `ffmpeg -y -i <clip>.mp4 -vf "fps=15,scale=320:180:flags=lanczos" -vcodec libwebp -loop 0 -lossless 0 -q:v 55 -compression_level 6 -an <clip>.webp`
 
+use rune::time::Instant;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use image::AnimationDecoder;
 use image::codecs::webp::WebPDecoder;

@@ -1,13 +1,17 @@
 //! Deadlock hero metadata client (`api.deadlock-api.com`) for Discord Rich Presence and Browse hero icons.
 
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read as _;
 
 use serde::Deserialize;
 use serde::de::{SeqAccess, Visitor};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::error::ApiError;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::http::{encode_segment, get_with_redirects, shared_api_agent};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::native::origin_of;
 
 /// Production origin for the community Deadlock assets API.
@@ -230,6 +234,7 @@ fn sanitize_https_url(raw: Option<String>) -> Option<String> {
 /// # Errors
 ///
 /// Returns [`ApiError`] on network, redirect, size-limit, or JSON parse failure.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_hero_icons() -> Result<Vec<HeroIconEntry>, ApiError> {
     fetch_hero_icons_from(DEADLOCK_API_ORIGIN)
 }
@@ -240,6 +245,7 @@ pub fn fetch_hero_icons() -> Result<Vec<HeroIconEntry>, ApiError> {
 /// # Errors
 ///
 /// Returns [`ApiError`] when `base_origin` is invalid or the response cannot be read/parsed.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_hero_icons_from(base_origin: &str) -> Result<Vec<HeroIconEntry>, ApiError> {
     let Some(origin) = origin_of(base_origin) else {
         return Err(ApiError::RedirectRefused(format!(
@@ -280,6 +286,7 @@ pub fn fetch_hero_icons_from(base_origin: &str) -> Result<Vec<HeroIconEntry>, Ap
 /// # Errors
 ///
 /// Returns the last [`ApiError`] if none of the candidate names resolve.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_hero_asset(hero_key: &str) -> Result<HeroAsset, ApiError> {
     fetch_hero_asset_from(DEADLOCK_API_ORIGIN, hero_key)
 }
@@ -290,6 +297,7 @@ pub fn fetch_hero_asset(hero_key: &str) -> Result<HeroAsset, ApiError> {
 /// # Errors
 ///
 /// Returns [`ApiError`] when `base_origin` is invalid or all lookup candidates fail.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_hero_asset_from(base_origin: &str, hero_key: &str) -> Result<HeroAsset, ApiError> {
     let Some(origin) = origin_of(base_origin) else {
         return Err(ApiError::RedirectRefused(format!(
@@ -322,6 +330,7 @@ pub fn fetch_hero_asset_from(base_origin: &str, hero_key: &str) -> Result<HeroAs
     Err(last_err)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_candidate(
     base: &str,
     allowed_origins: &[String],

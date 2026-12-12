@@ -5,29 +5,40 @@
 //! `GameBanana`'s side degrades one tab instead of breaking the page. Text
 //! (`text`) is the HTML `GameBanana` sends; the UI converts it to plain text.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+#[cfg(not(target_arch = "wasm32"))]
 use ureq::Agent;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::dto::{DownloadFile, ModDto};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::error::ApiError;
-use crate::http::{deserialize_null_default, get_with_redirects, shared_api_agent};
+use crate::http::deserialize_null_default;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::http::{get_with_redirects, shared_api_agent};
 
+#[cfg(not(target_arch = "wasm32"))]
 const DEFAULT_BASE: &str = "https://gamebanana.com/apiv11";
 /// GameBanana's game ID for Valve's Deadlock.
 pub const DEADLOCK_GAME_ID: u32 = 20_948;
+#[cfg(not(target_arch = "wasm32"))]
 const PER_PAGE: u32 = 15;
+#[cfg(not(target_arch = "wasm32"))]
 const BODY_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// Client for GameBanana's public API v11 endpoints.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct GameBananaClient {
     base: String,
     agent: Agent,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for GameBananaClient {
     fn default() -> Self {
         Self::new(DEFAULT_BASE)
@@ -409,6 +420,7 @@ struct PosterWire {
     name: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl GameBananaClient {
     /// Construct a client targeting `base_url`.
     #[must_use]

@@ -9,6 +9,7 @@
 /site/src/content/docs/
 /site/src/generated/
 /site/public/assets/
+/site/public/preview/
 
 # AI assistant tooling and plans
 .claude/

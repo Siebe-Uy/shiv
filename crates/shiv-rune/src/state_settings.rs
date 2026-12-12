@@ -111,7 +111,7 @@ impl State {
         let _ = self.dispatch_theme_picker(
             ThemePickerEvent::PointerEntered {
                 theme,
-                now: std::time::Instant::now(),
+                now: rune::time::Instant::now(),
             },
             tx,
         );
@@ -535,24 +535,31 @@ impl State {
     }
 
     pub(crate) fn browse_game_path(&mut self) {
-        if self.boot.is_sample() {
-            return;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = self;
         }
-        let Some(handle) = self.handle.clone() else {
-            return;
-        };
-        spawn_worker(
-            "shiv-rune-game-picker",
-            || rfd::FileDialog::new().pick_folder(),
-            move |res| {
-                if let Ok(Some(folder)) = res {
-                    handle.update(move |s, _| {
-                        s.settings_ui.game_path_input = TextEdit::new(folder.to_string_lossy());
-                        s.apply_game_path();
-                    });
-                }
-            },
-        );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.boot.is_sample() {
+                return;
+            }
+            let Some(handle) = self.handle.clone() else {
+                return;
+            };
+            spawn_worker(
+                "shiv-rune-game-picker",
+                || rfd::FileDialog::new().pick_folder(),
+                move |res| {
+                    if let Ok(Some(folder)) = res {
+                        handle.update(move |s, _| {
+                            s.settings_ui.game_path_input = TextEdit::new(folder.to_string_lossy());
+                            s.apply_game_path();
+                        });
+                    }
+                },
+            );
+        }
     }
 
     pub(crate) fn apply_game_path(&mut self) {

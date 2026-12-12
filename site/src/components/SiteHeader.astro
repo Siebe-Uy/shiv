@@ -13,6 +13,7 @@ const { transparent = false, currentPath = '' } = Astro.props;
 const meta = getSiteMeta();
 
 const navLinks = [
+  { label: 'Live Preview', href: withBase('/preview/') },
   { label: 'Features', href: withBase('/docs/features/') },
   { label: 'Install', href: withBase('/docs/install/') },
   { label: 'Comparison', href: withBase('/docs/comparison/') },

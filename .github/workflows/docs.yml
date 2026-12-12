@@ -11,6 +11,7 @@ on:
       - "cliff.toml"
       - "style/**"
       - "scripts/build_site_docs.py"
+      - "scripts/build_web_preview.py"
       - ".github/workflows/docs.yml"
   release:
     types: [published]
@@ -34,16 +35,29 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Install wasm32 Rust target
+        run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "docs-wasm"
+          cache-on-failure: true
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: site/package-lock.json
+      - name: Install wasm-bindgen-cli
+        run: |
+          if ! command -v wasm-bindgen >/dev/null 2>&1 || ! wasm-bindgen --version | grep -q "0.2.130"; then
+            cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          fi
+      - name: Build WebAssembly live preview
+        run: python3 scripts/build_web_preview.py --profile release-quick --out site/public/preview
       - name: Install git-cliff
         run: |
           mkdir -p "$RUNNER_TEMP/git-cliff"

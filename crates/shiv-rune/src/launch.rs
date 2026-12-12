@@ -1,9 +1,10 @@
 //! Deadlock launching, pre-launch health inspection, vanilla launch, and running-game watcher.
 
+use rune::time::Instant;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::tok::{radius, type_};
 use rune::{AppHandle, Cursor, El, col, el, icon, row, text};

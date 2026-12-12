@@ -84,6 +84,9 @@ const showcaseScreens = [
           <a class="primary-cta" href="#download">
             Download v{meta.version}
           </a>
+          <a class="secondary-cta" href={withBase('/preview/')}>
+            Try Live Preview
+          </a>
           <a class="secondary-link" href="#benchmarks">See benchmarks</a>
         </div>
       </div>
@@ -290,6 +293,31 @@ const showcaseScreens = [
   .primary-cta:hover {
     background-color: var(--accent-hover);
     color: var(--on-accent);
+    transform: translateY(-1px);
+  }
+
+  .secondary-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.85rem 1.45rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background-color: var(--surface);
+    color: var(--text);
+    font-family: var(--font-body);
+    font-size: var(--text-body);
+    font-weight: 600;
+    text-decoration: none;
+    transition-property: background-color, border-color, transform;
+    transition-duration: 160ms;
+    transition-timing-function: var(--ease-out);
+  }
+
+  .secondary-cta:hover {
+    background-color: var(--surface-raised);
+    border-color: var(--accent);
+    color: var(--text);
     transform: translateY(-1px);
   }
 

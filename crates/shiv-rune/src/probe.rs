@@ -1,9 +1,10 @@
 //! Env-gated frame-budget, scroll, and search probes matching `shiv-ui`.
 
+use rune::time::Instant;
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::{FrameEncoded, FrameOutcome};
 

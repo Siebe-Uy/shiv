@@ -33,7 +33,6 @@ zip = { version = "9.9.0", default-features = false, features = [
 # the same flate2/zlib-rs build zip already compiles in, so this adds no
 # code to the binary, only names the dependency shiv-core now uses itself.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-unrar = "0.5.8"
 # Reading only: `compress` is the lzma encoder and `util` the
 # extract-to-path helpers; `aes256` cannot help without a password UI
 # (Password::empty()). LZMA/LZMA2 decode is core; bzip2 and ppmd are the
@@ -44,6 +43,9 @@ sevenz-rust2 = { version = "0.27.0", default-features = false, features = [
 ] }
 md-5 = "0.11"
 crc32fast = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+unrar = "0.5.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

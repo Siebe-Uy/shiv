@@ -1,21 +1,34 @@
 use std::fmt::Write as _;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use ureq::Agent;
+#[cfg(not(target_arch = "wasm32"))]
 use ureq::http::Response;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::error::ApiError;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::native::{origin_allowed, resolve_url};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_REDIRECTS: usize = 5;
 
+#[cfg(not(target_arch = "wasm32"))]
 const API_IN_BUF: usize = 16 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const DOWNLOAD_IN_BUF: usize = 32 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const OUT_BUF: usize = 4 * 1024;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn shared_tls_config() -> ureq::tls::TlsConfig {
     static TLS: OnceLock<ureq::tls::TlsConfig> = OnceLock::new();
     TLS.get_or_init(|| {
@@ -30,6 +43,7 @@ fn shared_tls_config() -> ureq::tls::TlsConfig {
     .clone()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn build_agent(
     body_timeout: Duration,
     global_timeout: Option<Duration>,
@@ -54,6 +68,7 @@ pub(crate) fn build_agent(
     cfg.build().into()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn shared_api_agent() -> Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT
@@ -69,6 +84,7 @@ pub(crate) fn shared_api_agent() -> Agent {
         .clone()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn shared_download_agent() -> Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT
@@ -76,6 +92,7 @@ pub(crate) fn shared_download_agent() -> Agent {
         .clone()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cold]
 #[inline(never)]
 pub(crate) fn map_transport_error(e: ureq::Error, url: &str) -> ApiError {
@@ -100,6 +117,7 @@ pub(crate) fn encode_segment(s: &str) -> String {
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn get_with_redirects(
     agent: &Agent,
     url: &str,
@@ -153,6 +171,7 @@ pub(crate) fn get_with_redirects(
     Err(ApiError::Network(format!("too many redirects for {url}")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn post_json_with_redirects(
     agent: &Agent,
     url: &str,
@@ -195,6 +214,7 @@ pub(crate) fn post_json_with_redirects(
     Err(ApiError::Network(format!("too many redirects for {url}")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn is_https(url: &str) -> bool {
     url.get(..8)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))

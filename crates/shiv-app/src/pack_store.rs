@@ -219,12 +219,22 @@ impl PackStore {
 /// Whether `pack` should prompt [`complock::UPDATE_NEEDED`] given `latest_release`.
 #[must_use]
 pub fn pack_needs_update(pack: &complock::PackLoad, latest_release: Option<&str>) -> bool {
-    pack.needs_update(|min| latest_release.is_some_and(|tag| shiv_api::tag_is_at_least(tag, min)))
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (pack, latest_release);
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pack.needs_update(|min| {
+            latest_release.is_some_and(|tag| shiv_api::tag_is_at_least(tag, min))
+        })
+    }
 }
 
 /// Fetches CompLock mirror or GitHub Releases metadata with origin pinning and
 /// explicit byte caps (called only inside [`PackStore::refresh`] worker threads).
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
 fn fetch_artifact(url: &str, user_agent: &str) -> Result<String, String> {
     if url == complock::MIRROR_META_URL {
         let cap = u64::try_from(complock::MAX_META_BYTES).unwrap_or(u64::MAX);
@@ -251,6 +261,11 @@ fn fetch_artifact(url: &str, user_agent: &str) -> Result<String, String> {
         return shiv_api::release_asset_text(url, user_agent, cap).map_err(|e| e.to_string());
     }
     Err(format!("refused unexpected CompLock artifact URL: {url}"))
+}
+
+#[cfg(all(target_arch = "wasm32", not(any(test, feature = "test-support"))))]
+fn fetch_artifact(_url: &str, _user_agent: &str) -> Result<String, String> {
+    Err("network fetches are unavailable in WebAssembly preview".to_owned())
 }
 
 #[cfg(test)]

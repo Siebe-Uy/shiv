@@ -5,7 +5,8 @@ mod launch_options_view;
 mod view;
 pub(crate) mod worker;
 
-use std::time::{Duration, Instant};
+use rune::time::Instant;
+use std::time::Duration;
 
 use rune::{AppHandle, TextEdit, Tx};
 use shiv_core::autoexec::AutoexecStatus;

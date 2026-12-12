@@ -2,8 +2,9 @@
 //! single/batch/custom-resolution applies, opt-out toggling, mod disabling,
 //! combined compatibility review, folder health repairs, backup management, and clipboard export.
 
+use rune::time::Instant;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use shiv_app::game_locator::{game_running_here, locate_game};
 use shiv_app::runtime::{open_system_folder, release_freed_memory, spawn_worker};
@@ -60,6 +61,12 @@ struct VdataSyncState {
 
 /// Worker body: keeps the minisign-verified `VData` history cache synced against
 /// the `repair-data` release before scanning or applying repairs.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn ensure_vdata_history_ready() {}
+
+/// Worker body: keeps the minisign-verified `VData` history cache synced against
+/// the `repair-data` release before scanning or applying repairs.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn ensure_vdata_history_ready() {
     const REFRESH_INTERVAL: Duration = Duration::from_hours(6);
     const FAILURE_BACKOFF: Duration = Duration::from_secs(60);

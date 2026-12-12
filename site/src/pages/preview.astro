@@ -1,0 +1,97 @@
+---
+import LivePreview from '../components/LivePreview.svelte';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { getSiteMeta } from '../lib/meta';
+import { withBase } from '../lib/paths';
+
+const meta = getSiteMeta();
+const previewHref = withBase('/preview/');
+---
+
+<BaseLayout
+  title="Live Preview | Shiv"
+  description="Try Shiv's native Rust + Rune UI directly in your browser via WebAssembly (WebGPU / WebGL2) with offline showcase data."
+  transparentHeader={false}
+  currentPath={previewHref}
+>
+  <section class="preview-band">
+    <div class="container preview-inner">
+      <div class="preview-header">
+        <div>
+          <h1>Interactive Live Preview</h1>
+          <p class="preview-sub">
+            The real Shiv v{meta.version} Rust UI compiled to WebAssembly and rendered via Rune (WebGPU / WebGL2). Click through Profiles, CompLock, Crosshair Studio, Mod Catalog, Config, and all 47+ themes &amp; 8 languages in Settings — completely offline in your browser.
+          </p>
+        </div>
+        <div class="preview-actions">
+          <a class="download-btn" href={withBase('/#download')}>Download Desktop App</a>
+        </div>
+      </div>
+
+      <LivePreview
+        client:only="svelte"
+        moduleUrl={withBase('/preview/shiv.js')}
+        initialScreen="profiles"
+        fallbackUrl={withBase('/')}
+      />
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .preview-band {
+    padding-block: 2rem 3.5rem;
+  }
+
+  .preview-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+  }
+
+  .preview-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem 2rem;
+  }
+
+  .preview-header h1 {
+    font-family: var(--font-display);
+    font-size: clamp(1.65rem, 2.8vw, 2.35rem);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+
+  .preview-sub {
+    margin-top: 0.45rem;
+    max-width: 74ch;
+    font-size: var(--text-sm);
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+
+  .preview-actions {
+    flex-shrink: 0;
+  }
+
+  .download-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.65rem 1.2rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--accent);
+    color: var(--on-accent);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .download-btn:hover {
+    background-color: var(--accent-hover);
+    color: var(--on-accent);
+  }
+</style>

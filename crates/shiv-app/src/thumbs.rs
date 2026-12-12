@@ -271,8 +271,15 @@ impl<P: PixelBuffer> Cache<P> {
     /// Fetching over HTTP, decoding to `shape`.
     #[must_use]
     pub fn fetching(max_bytes: usize, shape: Shape) -> Self {
-        let agent = shiv_api::shared_http_agent();
-        Self::with_fetcher(max_bytes, move |url| http_get(&agent, url)).shaped(shape)
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::with_fetcher(max_bytes, |_| None).shaped(shape)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let agent = shiv_api::shared_http_agent();
+            Self::with_fetcher(max_bytes, move |url| http_get(&agent, url)).shaped(shape)
+        }
     }
 
     /// Construct a cache backed by a custom byte fetcher.
@@ -397,6 +404,7 @@ impl<P: PixelBuffer> Cache<P> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum FetchOutcome {
     Bytes(Vec<u8>),
     Retryable,
@@ -405,6 +413,7 @@ enum FetchOutcome {
 
 /// GET with at most [`MAX_REDIRECTS`] redirects, single retry on transient errors,
 /// and fallback from `530-90_` `GameBanana` thumbnail variants to the full URL.
+#[cfg(not(target_arch = "wasm32"))]
 fn http_get(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
     if let Some(bytes) = http_get_with_retry(agent, url) {
         return Some(bytes);
@@ -415,6 +424,7 @@ fn http_get(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn http_get_with_retry(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
     for attempt in 0..2 {
         match http_get_once(agent, url) {
@@ -426,6 +436,7 @@ fn http_get_with_retry(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
     None
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn http_get_once(agent: &ureq::Agent, url: &str) -> FetchOutcome {
     let mut url = url.to_owned();
     for _ in 0..=MAX_REDIRECTS {

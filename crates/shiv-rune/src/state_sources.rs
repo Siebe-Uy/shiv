@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rune::TextEdit;
-use shiv_api::{ModDto, NativeListing, NativeSourceClient, is_https_or_loopback};
+#[cfg(not(target_arch = "wasm32"))]
+use shiv_api::NativeSourceClient;
+use shiv_api::{ModDto, NativeListing, is_https_or_loopback};
 use shiv_app::game_locator::locate_game;
 use shiv_app::runtime::spawn_worker;
 use shiv_core::registry::{AddedSource, Registry, SourceDescriptorUpdate};
@@ -40,6 +42,13 @@ pub(crate) struct SourceMeta {
 }
 
 /// Worker body: fetches enabled native-registry descriptors and catalogs.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
+    Err("custom sources are unavailable in WebAssembly preview".to_owned())
+}
+
+/// Worker body: fetches enabled native-registry descriptors and catalogs.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn fetch_sources_blocking() -> Result<SourceLoadResult, String> {
     let paths = locate_game().map_err(|e| e.to_string())?;
     let detected = Some(paths.root.clone());
@@ -282,8 +291,16 @@ impl State {
         let started = spawn_worker(
             "shiv-rune-review-source",
             move || {
-                let client = NativeSourceClient::new();
-                client.fetch_descriptor(&url).map_err(|e| e.to_string())
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = url;
+                    Err("custom sources are unavailable in WebAssembly preview".to_owned())
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let client = NativeSourceClient::new();
+                    client.fetch_descriptor(&url).map_err(|e| e.to_string())
+                }
             },
             move |res| {
                 handle.update(move |s, _| {

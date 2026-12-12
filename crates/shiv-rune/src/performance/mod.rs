@@ -1,7 +1,38 @@
 //! Shared `CompLock` & `Gameinfo.gi` deployment, `ConVar` catalog editor, presets, and sticky pending-changes drawer.
 
 mod view;
+#[cfg(not(target_arch = "wasm32"))]
 mod worker;
+#[cfg(target_arch = "wasm32")]
+mod worker {
+    use super::Hooks;
+    use shiv_core::complock::{PackLoad, Pak};
+    use std::sync::Arc;
+    #[derive(Clone)]
+    pub(crate) struct PackInstallRequest {
+        pub(crate) mod_id: String,
+        pub(crate) title: String,
+        pub(crate) pak: Pak,
+        pub(crate) auto_stage_fov: String,
+        pub(crate) is_update: bool,
+    }
+    pub(crate) fn refresh_disk_state<S: 'static>(
+        _s: &mut S,
+        _load_catalog: bool,
+        _hooks: Hooks<S>,
+    ) {
+    }
+    pub(crate) fn install_pack<S: 'static>(
+        _s: &mut S,
+        _req: PackInstallRequest,
+        _pack_snapshot: Arc<PackLoad>,
+        _hooks: Hooks<S>,
+    ) {
+    }
+    pub(crate) fn apply_pending<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn restore_gameinfo<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn remove_all_complock<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+}
 
 use std::borrow::Cow;
 use std::cell::RefCell;

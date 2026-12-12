@@ -244,6 +244,7 @@ fn thumb_worker(cache: &Cache<RgbaImage>, shared: &(Mutex<ThumbQueue>, Condvar))
 
 /// UI-thread true-LRU of `rune::Pixels` handles so Rune's `ImageAtlas` reuses slots
 /// across frames without re-uploading unchanged thumbnails.
+#[cfg(not(target_arch = "wasm32"))]
 static THUMB_PIXELS_GAUGE: procwatch::Gauge = procwatch::Gauge::heap("shiv.thumb_pixels");
 
 fn rgba_byte_len(width: u32, height: u32) -> usize {
@@ -285,10 +286,12 @@ impl ThumbPixels {
         if new > old {
             let delta = new - old;
             self.tracked_bytes += delta;
+            #[cfg(not(target_arch = "wasm32"))]
             THUMB_PIXELS_GAUGE.add(delta);
         } else if old > new {
             let delta = old - new;
             self.tracked_bytes -= delta;
+            #[cfg(not(target_arch = "wasm32"))]
             THUMB_PIXELS_GAUGE.sub(delta);
         }
     }

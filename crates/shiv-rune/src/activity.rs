@@ -1,8 +1,8 @@
 //! Activity screen: live download transfers + persistent `activity.json` history.
 
+use rune::time::Instant;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::Instant;
 
 use rune::tok::{radius, type_};
 use rune::{El, ScrollSpec, col, el, row, spacer, text};

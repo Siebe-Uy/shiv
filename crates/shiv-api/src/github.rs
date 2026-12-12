@@ -6,6 +6,7 @@
 //! [`API_ORIGIN`] and [`ASSET_ORIGINS`].
 
 use crate::error::ApiError;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::http::{get_with_redirects, shared_api_agent, shared_download_agent};
 
 /// The repository Shiv's releases are published to.
@@ -166,6 +167,7 @@ pub fn latest_release_cached(
 /// [`ApiError::Http`] for a non-2xx answer; [`ApiError::Network`] for a
 /// transport failure or an oversized body; [`ApiError::Parse`] for a
 /// non-UTF-8 body.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn release_json(url: &str, user_agent: &str) -> Result<String, ApiError> {
     pinned_text(
         url,
@@ -181,6 +183,7 @@ pub fn release_json(url: &str, user_agent: &str) -> Result<String, ApiError> {
 ///
 /// [`ApiError::Http`] for non-2xx/304 responses; [`ApiError::Network`] for transport/size limits;
 /// [`ApiError::RedirectRefused`] for disallowed origins; [`ApiError::Parse`] for non-UTF-8 bodies.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn release_json_conditional(
     url: &str,
     user_agent: &str,
@@ -200,6 +203,7 @@ pub fn release_json_conditional(
 /// # Errors
 ///
 /// As [`release_json`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn asset_signature(url: &str) -> Result<String, ApiError> {
     pinned_text(url, &asset_origins(), "shiv", SIGNATURE_LIMIT)
 }
@@ -215,6 +219,7 @@ pub fn asset_signature(url: &str) -> Result<String, ApiError> {
 /// [`ApiError::RedirectRefused`] when `url` or any redirect target sits
 /// outside [`ASSET_ORIGINS`]; [`ApiError::Parse`] when the body is not valid
 /// UTF-8.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn release_asset_text(url: &str, user_agent: &str, limit: u64) -> Result<String, ApiError> {
     pinned_text(url, &asset_origins(), user_agent, limit)
 }
@@ -230,6 +235,7 @@ pub fn release_asset_text(url: &str, user_agent: &str, limit: u64) -> Result<Str
 /// [`ApiError::RedirectRefused`] when `url` or any redirect target sits
 /// outside [`COMPLOCK_MIRROR_ORIGIN`]; [`ApiError::Parse`] when the body is
 /// not valid UTF-8.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn complock_mirror_text(url: &str, user_agent: &str, limit: u64) -> Result<String, ApiError> {
     pinned_text(url, &[COMPLOCK_MIRROR_ORIGIN.to_owned()], user_agent, limit)
 }
@@ -248,6 +254,7 @@ pub fn repair_data_asset_url(file_name: &str) -> String {
 /// [`ApiError::Http`] for a non-2xx answer; [`ApiError::Network`] for a
 /// transport failure or a body exceeding `limit`; [`ApiError::RedirectRefused`]
 /// when `url` or any redirect target sits outside [`ASSET_ORIGINS`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn release_asset_bytes(url: &str, user_agent: &str, limit: u64) -> Result<Vec<u8>, ApiError> {
     pinned_bytes(url, &asset_origins(), user_agent, limit)
 }
@@ -259,6 +266,7 @@ fn asset_origins() -> Vec<String> {
         .collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pinned_bytes(
     url: &str,
     origins: &[String],
@@ -274,6 +282,7 @@ fn pinned_bytes(
         .map_err(|e| ApiError::Network(e.to_string()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pinned_text(
     url: &str,
     origins: &[String],
@@ -296,6 +305,7 @@ fn sanitize_header_token(raw: &str) -> Option<String> {
     (!trimmed.is_empty() && !trimmed.chars().any(char::is_control)).then(|| trimmed.to_owned())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pinned_conditional_text(
     url: &str,
     origins: &[String],

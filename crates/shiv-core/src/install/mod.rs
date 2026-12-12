@@ -166,8 +166,12 @@ pub enum InstallError {
     },
     #[error("zip error: {0}")]
     Zip(#[source] Box<zip::result::ZipError>),
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("rar error: {0}")]
     Rar(#[source] Box<unrar::error::UnrarError>),
+    #[cfg(target_arch = "wasm32")]
+    #[error("rar extraction is not supported in WebAssembly")]
+    RarUnsupported,
     #[error("7z error: {0}")]
     SevenZ(#[source] Box<sevenz_rust2::Error>),
     #[error(transparent)]
@@ -197,11 +201,13 @@ macro_rules! impl_boxed_from {
 
 impl_boxed_from!(
     zip::result::ZipError => Zip,
-    unrar::error::UnrarError => Rar,
     sevenz_rust2::Error => SevenZ,
     AddonsError => Addons,
     SidecarError => Sidecar,
 );
+
+#[cfg(not(target_arch = "wasm32"))]
+impl_boxed_from!(unrar::error::UnrarError => Rar);
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<InstallError>() <= 40);

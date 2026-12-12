@@ -8,10 +8,9 @@ use std::sync::Arc;
 use rune::tok::{radius, type_};
 use rune::{AppHandle, Cursor, El, ScrollSpec, TextEdit, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
-use shiv_api::{
-    ChangelogEntry, Comment, Comments, GameBananaClient, ModFile, NativeListing,
-    NativeSourceClient, Page,
-};
+use shiv_api::{ChangelogEntry, Comment, Comments, ModFile, NativeListing, Page};
+#[cfg(not(target_arch = "wasm32"))]
+use shiv_api::{GameBananaClient, NativeSourceClient};
 use shiv_app::describe::{to_plain_text, to_plain_text_limited};
 use shiv_app::format::{fmt_count, fmt_size};
 use shiv_app::game_locator::locate_game;
@@ -117,6 +116,7 @@ pub(crate) struct DetailTabsState {
     pub(crate) pak_filter: TextEdit,
     pak_version: u64,
     pak_rows_cache: RefCell<PakRowsCache>,
+    #[cfg(not(target_arch = "wasm32"))]
     gb_client: Arc<GameBananaClient>,
 }
 
@@ -144,6 +144,7 @@ impl DetailTabsState {
             pak_filter: TextEdit::new(""),
             pak_version: 0,
             pak_rows_cache: RefCell::new(PakRowsCache::default()),
+            #[cfg(not(target_arch = "wasm32"))]
             gb_client: Arc::new(GameBananaClient::default()),
         }
     }
@@ -328,6 +329,7 @@ pub(crate) fn select_tab<S: 'static>(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_changelog_blocking(
     client: &GameBananaClient,
     target: TabTarget,
@@ -370,6 +372,7 @@ fn fetch_changelog_blocking(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_files_tab<S: 'static>(
     st: &mut DetailTabsState,
     generation: u64,
@@ -403,6 +406,7 @@ fn fetch_files_tab<S: 'static>(
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_changelog_tab<S: 'static>(
     st: &mut DetailTabsState,
     generation: u64,
@@ -449,6 +453,7 @@ fn fetch_changelog_tab<S: 'static>(
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch_comments_tab<S: 'static>(
     st: &mut DetailTabsState,
     generation: u64,
@@ -543,6 +548,17 @@ fn fetch_paks_tab<S: 'static>(
     );
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn fetch_tab<S: 'static>(
+    _s: &mut S,
+    _tab: DetailTab,
+    _next_page: bool,
+    _lens: fn(&mut S) -> &mut DetailTabsState,
+    _handle: Option<AppHandle<S>>,
+) {
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn fetch_tab<S: 'static>(
     s: &mut S,
     tab: DetailTab,

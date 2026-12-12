@@ -7,34 +7,48 @@
 //! origins it may talk to, catalog pages must complete, and an artifact,
 //! detail or history URL outside the declared origins is rejected.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use ureq::Agent;
 
 use crate::error::ApiError;
-use crate::http::{deserialize_null_default, encode_segment, get_with_redirects, shared_api_agent};
+use crate::http::{deserialize_null_default, encode_segment};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::http::{get_with_redirects, shared_api_agent};
 
+#[cfg(not(target_arch = "wasm32"))]
 const JSON_LIMIT: u64 = 10 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_CATALOG_PAGES: usize = 100;
+#[cfg(not(target_arch = "wasm32"))]
 const HISTORY_PAGE_LIMIT: usize = 20;
+#[cfg(not(target_arch = "wasm32"))]
 const HISTORY_RELEASE_LIMIT: usize = 500;
 const API_PAGE_SIZE: u32 = 100;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_RESOLVE_WORKERS: usize = 6;
 
 /// Client for native `dmm-source` (protocol 1.0) mod registries.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct NativeSourceClient {
     agent: Agent,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for NativeSourceClient {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl NativeSourceClient {
     /// Construct a client with strict redirect and timeout limits.
     #[must_use]

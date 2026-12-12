@@ -5,14 +5,34 @@ mod cards;
 mod detail_view;
 mod list_view;
 mod taxonomy;
+#[cfg(not(target_arch = "wasm32"))]
 mod worker;
+#[cfg(target_arch = "wasm32")]
+mod worker {
+    use super::{DownloadPickerEntry, Hooks, PickerInstallMode};
+    use shiv_api::ModDto;
+    pub(crate) fn refresh_installed_ids<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn start_install<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<S>) {
+        (hooks.write)(s).installed_ids.insert(mod_id);
+    }
+    pub(crate) fn start_add_files<S: 'static>(_s: &mut S, _mod_id: String, _hooks: Hooks<S>) {}
+    pub(super) fn download_and_install_files<S: 'static>(
+        _s: &mut S,
+        _dto: ModDto,
+        _selected: Vec<DownloadPickerEntry>,
+        _mode: PickerInstallMode,
+        _allowed_origins: Option<Vec<String>>,
+        _hooks: Hooks<S>,
+    ) {
+    }
+}
 
+use rune::time::Instant;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::time::Instant;
 
 use rune::tok::TextStyle;
 use rune::{AppHandle, El, Pixels, TextEdit, col};

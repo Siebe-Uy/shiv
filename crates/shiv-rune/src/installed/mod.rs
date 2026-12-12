@@ -6,7 +6,67 @@ mod cards;
 pub(crate) mod complock_meta;
 mod reorder;
 mod view;
+#[cfg(not(target_arch = "wasm32"))]
 mod worker;
+#[cfg(target_arch = "wasm32")]
+mod worker {
+    use super::Hooks;
+    use shiv_core::complock;
+    use shiv_core::sidecar::{self, InstalledMod, Move};
+    use std::path::PathBuf;
+
+    pub(crate) fn reload<S: 'static>(_s: &mut S, _refresh_pack: bool, _hooks: Hooks<S>) {}
+    pub(super) fn inspect_complock_facts(
+        _m: &InstalledMod,
+        _sc: Option<&sidecar::Sidecar>,
+    ) -> (Option<String>, Option<complock::BuilderPak>) {
+        (None, None)
+    }
+    pub(crate) fn toggle_mod<S: 'static>(s: &mut S, mod_id: String, hooks: Hooks<S>) {
+        let st = (hooks.write)(s);
+        if let Some(row) = st.rows.iter_mut().find(|r| r.id == mod_id) {
+            row.enabled = !row.enabled;
+        }
+    }
+    pub(super) fn run_bulk_set_enabled<S: 'static>(s: &mut S, enable: bool, hooks: Hooks<S>) {
+        let st = (hooks.write)(s);
+        let selected = st.selected_ids.clone();
+        for row in &mut st.rows {
+            if selected.contains(&row.id) {
+                row.enabled = enable;
+            }
+        }
+    }
+    pub(super) fn run_delete_confirmed<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn move_order<S: 'static>(_s: &mut S, _mod_id: &str, _mv: Move, _hooks: Hooks<S>) {}
+    pub(super) fn apply_reorder_modal<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(super) fn submit_link_gamebanana<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(super) fn open_restore_modal<S: 'static>(_s: &mut S, _mod_id: String, _hooks: Hooks<S>) {}
+    pub(crate) fn open_restore_modal_for_id<S: 'static>(
+        _s: &mut S,
+        _mod_id: String,
+        _hooks: Hooks<S>,
+    ) {
+    }
+    pub(super) fn run_restore<S: 'static>(_s: &mut S, _mod_id: String, _hooks: Hooks<S>) {}
+    pub(super) fn run_edit_save<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(super) fn parse_pak_input(raw: &str) -> Option<u32> {
+        let s = raw.trim().trim_start_matches("pak");
+        s.parse::<u32>().ok().filter(|&n| (1..=999).contains(&n))
+    }
+    pub(super) fn browse_local_file<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(super) fn submit_local_install<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn enqueue_dropped_files<S: 'static>(
+        _s: &mut S,
+        _paths: &[PathBuf],
+        _hooks: Hooks<S>,
+    ) {
+    }
+    pub(super) fn process_next_drop<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(super) fn run_replace_local<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn run_update_all<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+    pub(crate) fn pump_batch_queue<S: 'static>(_s: &mut S, _hooks: Hooks<S>) {}
+}
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

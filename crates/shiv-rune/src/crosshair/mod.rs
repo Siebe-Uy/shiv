@@ -6,9 +6,10 @@ mod presets;
 mod stage;
 mod worker;
 
+use rune::time::Instant;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::{AppHandle, El, Live, Pixels, ScrollSpec, TextEdit, Tx, col, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar};
