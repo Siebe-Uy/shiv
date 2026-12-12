@@ -16,7 +16,7 @@ static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// before the permit is used.
 pub struct InstallGuard {
     #[allow(dead_code, reason = "held for RAII cross-process file lock lifetime")]
-    file: FileLock,
+    file: Option<FileLock>,
     #[allow(dead_code, reason = "held for RAII in-process mutex lifetime")]
     guard: std::sync::MutexGuard<'static, ()>,
 }
@@ -32,26 +32,34 @@ impl InstallGuard {
         let guard = INSTALL_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let file = FileLock::acquire(addons)?;
+        let file = Some(FileLock::acquire(addons)?);
         Ok(Self { file, guard })
     }
 
-    /// Acquire the in-process install mutex after verifying no external process
-    /// holds `<addons>/.shiv/lock`, without keeping an open file handle inside
-    /// `addons` (required before renaming `addons` itself on Windows NTFS).
+    /// Temporarily drop the cross-process lock handle inside `addons` while
+    /// replacing a legacy `addons` link with a plain directory, keeping the
+    /// in-process mutex held, then reacquire the lock on the new `addons` dir.
     ///
     /// # Errors
     ///
     /// [`InstallError::AlreadyInstalling`] or [`InstallError::Io`].
-    pub(crate) fn probe_and_lock_in_process(
+    pub(crate) fn replace_addons_dir_locked<F>(
+        &mut self,
         addons: &Path,
-    ) -> Result<std::sync::MutexGuard<'static, ()>, InstallError> {
-        let guard = INSTALL_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let probed = FileLock::acquire(addons)?;
-        drop(probed);
-        Ok(guard)
+        replace: F,
+    ) -> Result<(), InstallError>
+    where
+        F: FnOnce() -> io::Result<()>,
+    {
+        self.file = None;
+        if let Err(err) = replace() {
+            if let Ok(restored) = FileLock::acquire(addons) {
+                self.file = Some(restored);
+            }
+            return Err(io_err(addons)(err));
+        }
+        self.file = Some(FileLock::acquire(addons)?);
+        Ok(())
     }
 
     /// Mint the proof those functions require. It dies with this guard.

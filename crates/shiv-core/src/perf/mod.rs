@@ -58,7 +58,9 @@ pub(crate) const OFF_TAG: &str = "// shiv off: ";
 const CACHE_FILE: &str = "perf-catalog.json";
 const ETAG_FILE: &str = "perf-catalog.etag";
 
-pub use crate::perf_snapshot::{apply_from_original, diff_from_original};
+pub use crate::perf_snapshot::{
+    apply_from_original, check_apply_from_original, diff_from_original,
+};
 
 #[derive(Debug)]
 pub struct PerfUnparsable {

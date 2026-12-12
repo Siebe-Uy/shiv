@@ -14,6 +14,7 @@ use shiv_core::install::{
     self, InstallError, InstallMode, InstallPermit, Limits, ModMeta, Replaced, SlotChoice,
     SlotPlaced,
 };
+use shiv_core::profiles::{self, ProfileError};
 use shiv_core::registry::{self, AddedSource, RegistryError};
 use shiv_core::reset::{self, Backup, ResetError};
 use shiv_core::sidecar::{self, InstalledMod, Move, Sidecar, SidecarError};
@@ -191,6 +192,10 @@ fn public_pak_entrypoints_require_install_permit() {
     ) -> Result<Backup, ResetError> = reset::reset_with;
     let _: fn(&GamePaths, &str, fn() -> bool, InstallPermit<'_>) -> Result<Sidecar, ResetError> =
         reset::restore_previous;
+    let _: fn(&GamePaths, &str, InstallPermit<'_>) -> Result<(), ProfileError> =
+        profiles::switch_with_permit;
+    let _: fn(&GamePaths, InstallPermit<'_>) -> Result<(), ProfileError> =
+        profiles::materialize_active;
 }
 
 fn shared_target_dir(core: &Path) -> Option<std::path::PathBuf> {
