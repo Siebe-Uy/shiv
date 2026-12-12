@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 
 use kv_parser::{SourceDocument, SourceKind};
 
@@ -153,15 +154,17 @@ pub fn diff_from_original(paths: &GamePaths) -> Result<Vec<ConfigEntry>, PerfErr
     Ok(diff)
 }
 
-/// Apply `entries` on top of `gameinfo.gi.shiv-orig` (or the live file when
-/// `.shiv-orig` does not yet exist), preserving the `citadel/addons` mount.
-/// Passing an empty `entries` slice restores stock settings cleanly.
-///
-/// # Errors
-///
-/// Same error contract as [`crate::perf::apply`].
-pub fn apply_from_original(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError> {
-    let _guard = lock_gameinfo();
+struct PreparedGameinfoEdit {
+    path: PathBuf,
+    live_text: String,
+    next: String,
+    orig_path: PathBuf,
+}
+
+fn prepare_apply_from_original(
+    paths: &GamePaths,
+    entries: &[ConfigEntry],
+) -> Result<Option<PreparedGameinfoEdit>, PerfError> {
     if crate::vanilla::is_active(paths) {
         return Err(PerfError::VanillaActive);
     }
@@ -171,7 +174,7 @@ pub fn apply_from_original(paths: &GamePaths, entries: &[ConfigEntry]) -> Result
     let base_text = if orig_path.exists() {
         read_text(&orig_path)?
     } else if entries.is_empty() {
-        return Ok(());
+        return Ok(None);
     } else {
         live_text.clone()
     };
@@ -179,7 +182,7 @@ pub fn apply_from_original(paths: &GamePaths, entries: &[ConfigEntry]) -> Result
     let edited = edit(&path, &base_text, entries)?;
     let next = preserve_live_search_paths(&path, &live_text, &path, edited)?;
     if next == live_text {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(error) = edit_error(&path) {
         return Err(if error.kind() == io::ErrorKind::PermissionDenied {
@@ -188,6 +191,45 @@ pub fn apply_from_original(paths: &GamePaths, entries: &[ConfigEntry]) -> Result
             io_err("open", &path)(error)
         });
     }
+    Ok(Some(PreparedGameinfoEdit {
+        path,
+        live_text,
+        next,
+        orig_path,
+    }))
+}
+
+/// Verify that [`apply_from_original`] would succeed without mutating `gameinfo.gi`.
+///
+/// # Errors
+///
+/// Same error contract as [`apply_from_original`].
+pub fn check_apply_from_original(
+    paths: &GamePaths,
+    entries: &[ConfigEntry],
+) -> Result<(), PerfError> {
+    let _guard = lock_gameinfo();
+    prepare_apply_from_original(paths, entries).map(|_| ())
+}
+
+/// Apply `entries` on top of `gameinfo.gi.shiv-orig` (or the live file when
+/// `.shiv-orig` does not yet exist), preserving the `citadel/addons` mount.
+/// Passing an empty `entries` slice restores stock settings cleanly.
+///
+/// # Errors
+///
+/// Same error contract as [`crate::perf::apply`].
+pub fn apply_from_original(paths: &GamePaths, entries: &[ConfigEntry]) -> Result<(), PerfError> {
+    let _guard = lock_gameinfo();
+    let Some(PreparedGameinfoEdit {
+        path,
+        live_text,
+        next,
+        orig_path,
+    }) = prepare_apply_from_original(paths, entries)?
+    else {
+        return Ok(());
+    };
     let permissions = fs::metadata(&path)
         .map_err(io_err("read", &path))?
         .permissions();

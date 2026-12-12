@@ -1,19 +1,13 @@
 //! Per-profile `gameinfo.gi` configuration snapshots (preset kind + diff entries
-//! against `gameinfo.gi.shiv-orig`), saved on apply/restore/switch and re-applied
-//! when switching profiles.
-
-use std::fs;
-use std::io::{self, Read as _};
-use std::path::PathBuf;
+//! against `gameinfo.gi.shiv-orig`), stored in `extensions.shiv.gameinfo` inside
+//! `<id>.modprofile.json`.
 
 use serde::{Deserialize, Serialize};
 
 use crate::game::GamePaths;
+use crate::install::InstallGuard;
 use crate::perf::{self, ConfigEntry, PerfError, Tier};
-use crate::profiles::{self, ProfileError};
-
-const FILE_NAME: &str = "gameinfo-profile.json";
-const MAX_PROFILE_GAMEINFO_BYTES: u64 = 512 * 1024;
+use crate::profiles::{self, ProfileError, store};
 
 /// Preset or source classification recorded for a profile's `gameinfo.gi` config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,27 +47,11 @@ impl From<PerfError> for ProfileError {
     }
 }
 
-fn snapshot_path(paths: &GamePaths, id: &str) -> Option<PathBuf> {
-    Some(
-        profiles::folder_of(paths, id)?
-            .join(".shiv")
-            .join(FILE_NAME),
-    )
-}
-
 /// Read the saved `gameinfo.gi` snapshot for profile `id`, or `None` when absent/invalid.
 #[must_use]
 pub fn load_profile_gameinfo(paths: &GamePaths, id: &str) -> Option<ProfileGameinfo> {
-    let path = snapshot_path(paths, id)?;
-    let file = fs::File::open(path).ok()?;
-    let mut buf = Vec::new();
-    file.take(MAX_PROFILE_GAMEINFO_BYTES + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() as u64 > MAX_PROFILE_GAMEINFO_BYTES {
-        return None;
-    }
-    serde_json::from_slice(&buf).ok()
+    let doc = store::read_profile_doc(paths, id).ok()?;
+    doc.shiv_extension()?.gameinfo
 }
 
 pub(crate) fn save_profile_gameinfo_for(
@@ -84,15 +62,13 @@ pub(crate) fn save_profile_gameinfo_for(
     if !paths.gameinfo.is_file() || crate::vanilla::is_active(paths) {
         return Ok(None);
     }
-    let Some(path) = snapshot_path(paths, id) else {
-        return Err(ProfileError::Unknown);
-    };
+    let mut doc = store::read_profile_doc(paths, id)?;
     let entries = perf::diff_from_original(paths)?;
     let preset = if entries.is_empty() {
         GameinfoPresetKind::Stock
     } else if let Some(hint) = preset_hint {
         hint
-    } else if let Some(prev) = load_profile_gameinfo(paths, id)
+    } else if let Some(prev) = doc.shiv_extension().and_then(|s| s.gameinfo)
         && prev.preset != GameinfoPresetKind::Stock
     {
         prev.preset
@@ -100,11 +76,11 @@ pub(crate) fn save_profile_gameinfo_for(
         GameinfoPresetKind::Custom
     };
     let snapshot = ProfileGameinfo { preset, entries };
-    let bytes = serde_json::to_vec_pretty(&snapshot).map_err(io::Error::other)?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    crate::fs_util::write_atomic(&path, &bytes)?;
+
+    let mut ext = doc.shiv_extension().unwrap_or_default();
+    ext.gameinfo = Some(snapshot.clone());
+    doc.set_shiv_extension(&ext)?;
+    store::write_profile_doc(paths, id, &doc)?;
     Ok(Some(snapshot))
 }
 
@@ -112,17 +88,46 @@ pub(crate) fn save_profile_gameinfo_for(
 ///
 /// # Errors
 ///
-/// Returns [`ProfileError::Perf`] if `gameinfo.gi` cannot be read/parsed, or
+/// Returns [`ProfileError::Install`] if the install lock cannot be acquired,
+/// [`ProfileError::Perf`] if `gameinfo.gi` cannot be read/parsed,
+/// [`ProfileError::ModProfile`] if the profile document cannot be updated, or
 /// [`ProfileError::Io`] on filesystem failure.
 pub fn save_active_gameinfo(
     paths: &GamePaths,
     preset_hint: Option<GameinfoPresetKind>,
 ) -> Result<Option<ProfileGameinfo>, ProfileError> {
-    if !profiles::is_set_up(paths) {
+    if !paths.gameinfo.is_file() || crate::vanilla::is_active(paths) {
         return Ok(None);
     }
-    let loaded = profiles::load(paths)?;
-    save_profile_gameinfo_for(paths, &loaded.active, preset_hint)
+    let has_state = store::read_state(paths)?.is_some();
+    if !has_state && !profiles::migrate_legacy::has_legacy_link(paths) {
+        return Ok(None);
+    }
+    let (_guard, active_id) = if has_state {
+        let guard = InstallGuard::acquire(&paths.addons)?;
+        let active = match store::read_state(paths)? {
+            Some(state) => state.active,
+            None => profiles::load_with_permit(paths, Some(guard.permit()))?.active,
+        };
+        (guard, active)
+    } else {
+        let (guard, loaded) = profiles::acquire_and_load(paths)?;
+        (guard, loaded.active)
+    };
+    save_profile_gameinfo_for(paths, &active_id, preset_hint)
+}
+
+pub(crate) fn check_can_apply_target_gameinfo(
+    paths: &GamePaths,
+    target_id: &str,
+) -> Result<(), ProfileError> {
+    if !paths.gameinfo.is_file() || crate::vanilla::is_active(paths) {
+        return Ok(());
+    }
+    let target_gi = load_profile_gameinfo(paths, target_id);
+    let entries = target_gi.as_ref().map_or(&[][..], |g| g.entries.as_slice());
+    perf::check_apply_from_original(paths, entries)?;
+    Ok(())
 }
 
 pub(crate) fn apply_target_gameinfo(
@@ -140,7 +145,13 @@ pub(crate) fn apply_target_gameinfo(
 
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
+    use std::fs;
+
+    use serde_json::json;
+
     use super::*;
+    use crate::modprofile::{LocalProfileState, ModProfileDoc, ShivExtension};
+    use crate::profiles::store::ProfilesStateFile;
 
     const STOCK: &str = "\"GameInfo\"\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tGame\t\t\t\tcitadel\r\n\t\t}\r\n\t}\r\n\tSceneSystem\r\n\t{\r\n\t\tVolumetricFog\t\t1\r\n\t}\r\n\tConVars\r\n\t{\r\n\t\tr_shadows\t\t1\r\n\t\tfps_max\t\t400\r\n\t}\r\n}\r\n";
 
@@ -153,6 +164,113 @@ mod tests {
         crate::mount::fix_addons_mount(&paths).unwrap();
         profiles::load(&paths).unwrap();
         (dir, paths)
+    }
+
+    fn declarative_game_with_gameinfo() -> (tempfile::TempDir, GamePaths) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = GamePaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(paths.gameinfo.parent().unwrap()).unwrap();
+        fs::create_dir_all(&paths.addons).unwrap();
+        fs::write(&paths.gameinfo, STOCK).unwrap();
+        crate::mount::fix_addons_mount(&paths).unwrap();
+
+        let mut def_doc = ModProfileDoc::new("Default");
+        def_doc
+            .set_shiv_extension(&ShivExtension {
+                local: Some(LocalProfileState {
+                    id: "default".to_owned(),
+                    created_at: None,
+                    last_used: None,
+                    mods: vec![],
+                }),
+                ..ShivExtension::default()
+            })
+            .unwrap();
+        def_doc
+            .extensions
+            .as_object_mut()
+            .unwrap()
+            .insert("otherTool".to_owned(), json!({"keep": 42}));
+        store::write_profile_doc(&paths, "default", &def_doc).unwrap();
+
+        let comp_doc = ModProfileDoc::new("Comp");
+        store::write_profile_doc(&paths, "comp", &comp_doc).unwrap();
+
+        store::write_state(
+            &paths,
+            &ProfilesStateFile {
+                version: 1,
+                active: "default".to_owned(),
+                order: vec!["default".to_owned(), "comp".to_owned()],
+            },
+        )
+        .unwrap();
+
+        (dir, paths)
+    }
+
+    #[test]
+    fn declarative_gameinfo_saves_loads_and_applies_inside_modprofile_doc() {
+        let (_d, paths) = declarative_game_with_gameinfo();
+
+        assert_eq!(load_profile_gameinfo(&paths, "default"), None);
+
+        perf::apply(
+            &paths,
+            &[
+                ConfigEntry {
+                    path: vec!["ConVars".into(), "r_aspectratio".into()],
+                    value: Some("2.15".into()),
+                },
+                ConfigEntry {
+                    path: vec!["ConVars".into(), "fps_max".into()],
+                    value: Some("240".into()),
+                },
+            ],
+        )
+        .unwrap();
+
+        let saved = save_active_gameinfo(&paths, Some(GameinfoPresetKind::CompLock))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.preset, GameinfoPresetKind::CompLock);
+        assert_eq!(saved.entries.len(), 2);
+
+        let loaded = load_profile_gameinfo(&paths, "default").unwrap();
+        assert_eq!(loaded, saved);
+
+        // Saving gameinfo preserves local state and unknown third-party extensions.
+        let doc = store::read_profile_doc(&paths, "default").unwrap();
+        assert_eq!(doc.shiv_extension().unwrap().local.unwrap().id, "default");
+        assert_eq!(doc.extensions.get("otherTool"), Some(&json!({"keep": 42})));
+        assert!(!paths.addons.with_file_name("shiv_profiles").exists());
+
+        // Switching/applying target declarative profile ("comp" has no gameinfo -> stock).
+        apply_target_gameinfo(&paths, "comp").unwrap();
+        let current = perf::read_current(&paths).unwrap();
+        assert!(
+            !current
+                .iter()
+                .any(|e| e.path == ["ConVars", "r_aspectratio"])
+        );
+        assert!(
+            current
+                .iter()
+                .any(|e| e.path == ["ConVars", "fps_max"] && e.value.as_deref() == Some("400"))
+        );
+
+        // Save Stock snapshot explicitly into "comp", then restore "default".
+        let comp_saved = save_profile_gameinfo_for(&paths, "comp", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(comp_saved.preset, GameinfoPresetKind::Stock);
+        assert!(comp_saved.entries.is_empty());
+
+        apply_target_gameinfo(&paths, "default").unwrap();
+        let restored = perf::read_current(&paths).unwrap();
+        assert!(restored.iter().any(|e| {
+            e.path == ["ConVars", "r_aspectratio"] && e.value.as_deref() == Some("2.15")
+        }));
     }
 
     #[test]
@@ -302,16 +420,60 @@ mod tests {
         assert_eq!(dup_snap.entries.len(), 1);
 
         let clean = profiles::create(&paths, "Clean").unwrap();
+        let sentinel = paths
+            .addons
+            .with_file_name(".shiv")
+            .join("profiles")
+            .join(".switching");
+        let stray = paths.addons.join("pak01_dir.vpk");
+        fs::write(&stray, b"keep-live-vpk").unwrap();
         let mut perms = fs::metadata(&paths.gameinfo).unwrap().permissions();
         perms.set_readonly(true);
         fs::set_permissions(&paths.gameinfo, perms).unwrap();
 
         let err = profiles::switch(&paths, &clean.id).unwrap_err();
         assert!(matches!(err, ProfileError::Perf(_)));
+        assert!(
+            !sentinel.exists(),
+            "refused switch must not leave .switching sentinel"
+        );
+        assert!(stray.exists(), "refused switch must not mutate addons");
         assert_eq!(
             profiles::load(&paths).unwrap().active,
             profiles::DEFAULT_ID,
-            "failed gameinfo apply must roll back addons symlink to previous profile"
+            "failed gameinfo apply must roll back active profile to previous profile"
         );
+    }
+
+    #[test]
+    fn save_active_gameinfo_refuses_when_install_lock_is_held_externally() {
+        let (_d, paths) = declarative_game_with_gameinfo();
+        perf::apply(
+            &paths,
+            &[ConfigEntry {
+                path: vec!["ConVars".into(), "r_aspectratio".into()],
+                value: Some("2.15".into()),
+            }],
+        )
+        .unwrap();
+
+        let shiv = paths.addons.join(".shiv");
+        fs::create_dir_all(&shiv).unwrap();
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(shiv.join("lock"))
+            .unwrap();
+        assert!(lock_file.try_lock().is_ok());
+
+        let err = save_active_gameinfo(&paths, Some(GameinfoPresetKind::CompLock)).unwrap_err();
+        assert!(matches!(
+            err,
+            ProfileError::Install(inner)
+                if matches!(*inner, crate::install::InstallError::AlreadyInstalling)
+        ));
+        assert_eq!(load_profile_gameinfo(&paths, "default"), None);
     }
 }

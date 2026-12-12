@@ -17,6 +17,27 @@ class CheckGuardsTests(unittest.TestCase):
         ok = "fn on_click() { spawn_worker(|| { let _ = fs::read_to_string(\"a\"); }); }\n"
         self.assertEqual(cg.check_source_guards("src/test.rs", ok), [])
 
+        bad_prof = (
+            "fn on_click() {\n"
+            "    let _ = profiles::sync_active(&p);\n"
+            "    let _ = profiles::export_interchange_profile(&p, \"a\", &d, None, vec![], vec![], &|_| None);\n"
+            "    let _ = modprofile::read_file(&f);\n"
+            "}\n"
+        )
+        self.assertEqual(len(cg.check_source_guards("src/test.rs", bad_prof)), 3)
+
+        ok_prof = (
+            "fn on_click() { spawn_worker(|| {\n"
+            "    let _ = profiles::sync_active(&p);\n"
+            "    let _ = profiles::export_portable_selected(&p, \"a\", &|_| None, None, false, false);\n"
+            "    let _ = profiles::commit_imported_profile(&p, &d, \"n\", None, &[], None);\n"
+            "    let _ = profiles::discard_staged(&p, &d);\n"
+            "    let _ = profiles::export_interchange_profile(&p, \"a\", &d, None, vec![], vec![], &|_| None);\n"
+            "    let _ = modprofile::read_file(&f);\n"
+            "}); }\n"
+        )
+        self.assertEqual(cg.check_source_guards("src/test.rs", ok_prof), [])
+
     def test_catches_blocking_io_inside_update_callback(self) -> None:
         bad = """
         fn on_click() {

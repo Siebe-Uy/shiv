@@ -29,7 +29,6 @@ mod pak_slot;
 pub mod perf;
 mod perf_snapshot;
 mod platform;
-mod profile_gameinfo;
 pub mod profiles;
 pub mod registry;
 pub mod reset;

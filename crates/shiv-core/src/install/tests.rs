@@ -208,3 +208,67 @@ fn a_small_set_mostly_inside_a_large_one_is_a_look_alike() {
     assert!(look_alike(&local, &incoming));
     assert!(overlap(&local, &incoming) < OVERLAP_THRESHOLD);
 }
+
+#[test]
+fn uninstall_with_removes_vault_materialized_readonly_hardlinked_vpk_and_preserves_blob() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = GamePaths::from_root(dir.path().join("Deadlock"));
+    let src_dir = dir.path().join("src");
+    fs::create_dir_all(&paths.addons).unwrap();
+    fs::create_dir_all(&src_dir).unwrap();
+
+    let payload = b"vault-materialized-vpk-bytes";
+    let src_vpk = src_dir.join("pak01_dir.vpk");
+    fs::write(&src_vpk, payload).unwrap();
+
+    let guard = InstallGuard::acquire(&paths.addons).unwrap();
+    install_files(
+        &[src_vpk],
+        ModMeta {
+            mod_id: "vault-mod".into(),
+            name: "Vault Mod".into(),
+            version: Some("1.0".into()),
+            version_label: None,
+            thumbnail_url: None,
+            nsfw: false,
+            hero: None,
+            category: None,
+        },
+        &paths,
+        || false,
+        guard.permit(),
+    )
+    .unwrap();
+    drop(guard);
+
+    crate::profiles::load(&paths).unwrap();
+    let alt = crate::profiles::create(&paths, "Alt").unwrap();
+    crate::profiles::switch(&paths, &alt.id).unwrap();
+    crate::profiles::switch(&paths, crate::profiles::DEFAULT_ID).unwrap();
+
+    let citadel = paths.addons.parent().unwrap();
+    let doc = crate::modprofile::read_file(
+        &crate::profiles::profile_manifest_path(&paths, crate::profiles::DEFAULT_ID).unwrap(),
+    )
+    .unwrap();
+    let blob_sha = &doc.shiv_extension().unwrap().local.unwrap().mods[0].blobs[0].dir_blob;
+    let blob_path = crate::profiles::vault::blob_path(citadel, blob_sha).unwrap();
+    assert!(fs::metadata(&blob_path).unwrap().permissions().readonly());
+
+    // Ensure the installed pak is a read-only hardlink even on reflink-capable filesystems.
+    let live_pak = paths.addons.join("pak01_dir.vpk");
+    crate::fs_util::remove_file_readonly(&live_pak).unwrap();
+    fs::hard_link(&blob_path, &live_pak).unwrap();
+    assert!(fs::metadata(&live_pak).unwrap().permissions().readonly());
+
+    let installed = sidecar::group(&paths.addons);
+    assert_eq!(installed.len(), 1);
+    let guard = InstallGuard::acquire(&paths.addons).unwrap();
+    uninstall_with(&installed[0], || false, guard.permit()).unwrap();
+    drop(guard);
+
+    assert!(!live_pak.exists());
+    assert!(!paths.addons.join(".shiv/vault-mod.json").exists());
+    assert_eq!(fs::read(&blob_path).unwrap(), payload);
+    assert!(fs::metadata(&blob_path).unwrap().permissions().readonly());
+}

@@ -23,10 +23,12 @@ fn a_plain_addons_folder_becomes_the_default_profile() {
     assert_eq!(p.profiles[0].name, "Default");
     assert!(p.profiles[0].created_at.is_some());
     assert!(p.profiles[0].last_used.is_some());
-    assert!(crate::fs_util::is_dir_link(
-        &fs::symlink_metadata(&paths.addons).unwrap()
-    ));
+    let meta = fs::symlink_metadata(&paths.addons).unwrap();
+    assert!(meta.is_dir());
+    assert!(!crate::fs_util::is_dir_link(&meta));
     assert!(paths.addons.join("pak01_dir.vpk").is_file());
+    assert!(profile_manifest_path(&paths, "default").unwrap().is_file());
+    assert!(vault_disk_bytes(&paths) > 0);
     assert_eq!(load(&paths).unwrap(), p, "loading again changes nothing");
 }
 
@@ -34,7 +36,9 @@ fn a_plain_addons_folder_becomes_the_default_profile() {
 fn a_missing_addons_folder_gets_an_empty_default() {
     let (_d, paths) = game();
     assert_eq!(load(&paths).unwrap().active, "default");
-    assert!(paths.addons.is_dir());
+    let meta = fs::symlink_metadata(&paths.addons).unwrap();
+    assert!(meta.is_dir());
+    assert!(!crate::fs_util::is_dir_link(&meta));
 }
 
 #[test]
@@ -57,19 +61,29 @@ fn create_switch_and_isolation() {
 }
 
 #[test]
-fn duplicate_copies_files_independently() {
+fn duplicate_clones_manifest_zero_copy_and_preserves_cow_isolation() {
     let (_d, paths) = game();
-    load(&paths).unwrap();
-    fs::create_dir(paths.addons.join(".shiv")).unwrap();
+    fs::create_dir(&paths.addons).unwrap();
     touch(&paths.addons, "pak01_dir.vpk");
-    touch(&paths.addons.join(".shiv"), "m.json");
+    load(&paths).unwrap();
+    let vault_before = vault_disk_bytes(&paths);
+    assert!(vault_before > 0);
+
     let copy = duplicate(&paths, "default", "Copy").unwrap();
-    let copied = folder(&paths, &copy.id);
-    assert!(copied.join(".shiv/m.json").is_file());
-    fs::write(copied.join("pak01_dir.vpk"), "changed").unwrap();
+    assert_eq!(vault_disk_bytes(&paths), vault_before);
+
+    crate::fs_util::write_atomic(&paths.addons.join("pak01_dir.vpk"), b"changed").unwrap();
+    sync_active(&paths).unwrap();
+
+    switch(&paths, &copy.id).unwrap();
     assert_eq!(
         fs::read_to_string(paths.addons.join("pak01_dir.vpk")).unwrap(),
         "pak01_dir.vpk"
+    );
+    switch(&paths, "default").unwrap();
+    assert_eq!(
+        fs::read_to_string(paths.addons.join("pak01_dir.vpk")).unwrap(),
+        "changed"
     );
 }
 
@@ -90,14 +104,18 @@ fn names_are_validated_and_unique() {
         Err(ProfileError::NameTaken(_))
     ));
     create(&paths, "A/B").unwrap();
-    create(&paths, "a b").unwrap(); // slug clash gets a numbered folder
+    create(&paths, "a b").unwrap();
+    let state_named = create(&paths, "State").unwrap();
+    assert_ne!(state_named.id, "state");
+    assert!(profile_manifest_path(&paths, &state_named.id).is_some());
+
     let ids: Vec<_> = load(&paths)
         .unwrap()
         .profiles
         .into_iter()
         .map(|p| p.id)
         .collect();
-    assert_eq!(ids, ["default", "a-b", "a-b-2"]);
+    assert_eq!(ids, ["default", "a-b", "a-b-2", state_named.id.as_str()]);
 }
 
 #[test]
@@ -115,89 +133,92 @@ fn rename_and_delete() {
         Err(ProfileError::DeleteActive)
     ));
     delete(&paths, &other.id).unwrap();
-    assert!(!folder(&paths, &other.id).exists());
+    assert!(!profile_manifest_path(&paths, &other.id).unwrap().exists());
     assert!(matches!(delete(&paths, "nope"), Err(ProfileError::Unknown)));
 }
 
 #[test]
-fn a_folder_recreated_by_steam_is_kept_as_its_own_profile() {
+fn recreated_addons_alongside_legacy_shiv_profiles_is_recovered() {
     let (_d, paths) = game();
-    load(&paths).unwrap();
-    touch(&paths.addons, "mine.vpk");
-    let other = create(&paths, "Other").unwrap();
-    switch(&paths, &other.id).unwrap();
-    // Something replaces the link with a real folder.
-    crate::fs_util::remove_dir_link(&paths.addons).unwrap();
-    fs::create_dir(&paths.addons).unwrap();
+    let citadel = paths.addons.parent().unwrap();
+    let legacy = citadel.join("shiv_profiles");
+    fs::create_dir_all(legacy.join("default")).unwrap();
+    fs::create_dir_all(legacy.join("other")).unwrap();
+    fs::write(
+        legacy.join("profiles.json"),
+        br#"{"profiles":[{"id":"default","name":"Default"},{"id":"other","name":"Other"}]}"#,
+    )
+    .unwrap();
+
+    fs::create_dir_all(&paths.addons).unwrap();
     touch(&paths.addons, "stray.vpk");
+
     let p = load(&paths).unwrap();
+    assert!(!legacy.exists());
     assert!(p.profiles.iter().any(|x| x.name == "Recovered"));
-    assert!(folder(&paths, "recovered").join("stray.vpk").is_file());
-    assert!(crate::fs_util::is_dir_link(
-        &fs::symlink_metadata(&paths.addons).unwrap()
-    ));
+    let rec = p.profiles.iter().find(|x| x.name == "Recovered").unwrap();
+    assert_eq!(mod_count(&paths, &rec.id), 1);
+    let meta = fs::symlink_metadata(&paths.addons).unwrap();
+    assert!(meta.is_dir());
+    assert!(!crate::fs_util::is_dir_link(&meta));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_we_did_not_make_is_refused() {
     let (dir, paths) = game();
     let elsewhere = dir.path().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
-    link(&elsewhere, &paths.addons).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &paths.addons).unwrap();
     assert!(matches!(load(&paths), Err(ProfileError::ForeignLink(_))));
 }
 
-#[cfg(unix)]
 #[test]
-fn relative_symlink_and_hidden_dirs_ignored() {
+fn hidden_dirs_and_files_in_profiles_dir_ignored() {
     let (_d, paths) = game();
-    fs::create_dir(&paths.addons).unwrap();
     load(&paths).unwrap();
-    assert_eq!(
-        fs::read_link(&paths.addons).unwrap(),
-        Path::new("shiv_profiles/default")
-    );
 
-    let hidden = root(&paths).join(".import-temp");
-    fs::create_dir_all(&hidden).unwrap();
+    let profiles_root = store::profiles_dir(&paths);
+    fs::create_dir_all(profiles_root.join(".import-temp")).unwrap();
+    fs::write(profiles_root.join(".hidden.modprofile.json"), b"{}").unwrap();
+
     let loaded = load(&paths).unwrap();
     assert_eq!(loaded.profiles.len(), 1);
     assert!(folder_of(&paths, ".import-temp").is_none());
+    assert!(profile_manifest_path(&paths, ".import-temp").is_none());
     assert!(folder_of(&paths, "default").is_some());
+    assert!(profile_manifest_path(&paths, "default").is_some());
 }
 
 #[test]
-fn duplicate_skips_transient_shiv_entries() {
+fn switch_preserves_non_sidecar_shiv_entries_without_ingesting_transients() {
     let (_d, paths) = game();
     load(&paths).unwrap();
     let shiv = paths.addons.join(".shiv");
     fs::create_dir_all(shiv.join("tmp")).unwrap();
     fs::create_dir_all(shiv.join("repair-backups")).unwrap();
-    touch(&shiv, "lock");
-    touch(&shiv, "m.json");
+    touch(&shiv, "repair-prefs.json");
     touch(&shiv, "interchange.json");
     touch(&shiv.join("tmp"), "partial");
     touch(&shiv.join("repair-backups"), "snap");
 
-    let copy = duplicate(&paths, "default", "Clean Copy").unwrap();
-    let copied_shiv = folder(&paths, &copy.id).join(".shiv");
-    assert!(copied_shiv.join("m.json").is_file());
-    assert!(copied_shiv.join("interchange.json").is_file());
-    assert!(!copied_shiv.join("lock").exists());
-    assert!(!copied_shiv.join("tmp").exists());
-    assert!(!copied_shiv.join("repair-backups").exists());
+    let clean = create(&paths, "Clean").unwrap();
+    switch(&paths, &clean.id).unwrap();
+    assert_eq!(mod_count(&paths, "default"), 0);
+    assert!(shiv.join("repair-prefs.json").is_file());
+    assert!(shiv.join("interchange.json").is_file());
+    assert!(shiv.join("repair-backups/snap").is_file());
 }
 
 #[test]
 fn mod_count_uses_sidecar_groups_and_custom_vpks() {
     let (_d, paths) = game();
     load(&paths).unwrap();
-    let dir = folder(&paths, "default");
-    touch(&dir, "pak01_dir.vpk");
-    touch(&dir, "pak02_dir.vpk");
-    touch(&dir, "custom_unmanaged.vpk");
+    touch(&paths.addons, "pak01_dir.vpk");
+    touch(&paths.addons, "pak02_dir.vpk");
+    touch(&paths.addons, "custom_unmanaged.vpk");
     crate::sidecar::write(
-        &dir,
+        &paths.addons,
         &crate::sidecar::Sidecar {
             mod_id: "bundled".into(),
             name: "Multi VPK".into(),
@@ -217,6 +238,10 @@ fn mod_count_uses_sidecar_groups_and_custom_vpks() {
         },
     )
     .unwrap();
+    assert_eq!(mod_count(&paths, "default"), 2);
+
+    let other = create(&paths, "Other").unwrap();
+    switch(&paths, &other.id).unwrap();
     assert_eq!(mod_count(&paths, "default"), 2);
 }
 
@@ -259,19 +284,9 @@ fn switch_refuses_when_install_lock_is_held_externally() {
 }
 
 #[test]
-fn metadata_legacy_migration_update_and_inspect_profile() {
+fn metadata_update_and_inspect_profile() {
     let (_d, paths) = game();
     load(&paths).unwrap();
-
-    // Legacy index without description / timestamps loads cleanly.
-    fs::write(
-        root(&paths).join(INDEX),
-        br#"{"profiles":[{"id":"default","name":"Default"}]}"#,
-    )
-    .unwrap();
-    let loaded = load(&paths).unwrap();
-    assert_eq!(loaded.profiles[0].description, None);
-    assert_eq!(loaded.profiles[0].created_at, None);
 
     let extra = create_with_description(&paths, "Ranked", Some("  Zero\tFX  \n")).unwrap();
     assert_eq!(extra.description.as_deref(), Some("Zero FX"));
@@ -295,17 +310,19 @@ fn metadata_legacy_migration_update_and_inspect_profile() {
     let switched_row = reloaded.profiles.iter().find(|p| p.id == extra.id).unwrap();
     assert!(switched_row.last_used.is_some());
 
-    // Inspect orders enabled lowest pak first, disabled last, with byte totals.
-    let dir = folder(&paths, &extra.id);
-    fs::write(dir.join("pak05_dir.vpk"), vec![1u8; 10]).unwrap();
-    fs::write(dir.join("pak02_dir.vpk"), vec![2u8; 20]).unwrap();
-    fs::write(dir.join("pak01_dir.vpk.disabled"), vec![3u8; 30]).unwrap();
+    fs::write(paths.addons.join("pak05_dir.vpk"), vec![1u8; 10]).unwrap();
+    fs::write(paths.addons.join("pak02_dir.vpk"), vec![2u8; 20]).unwrap();
+    fs::write(paths.addons.join("pak01_dir.vpk.disabled"), vec![3u8; 30]).unwrap();
     let summary = inspect_profile(&paths, &extra.id).unwrap();
     assert_eq!(summary.total_mods, 3);
     assert_eq!(summary.enabled_mods, 2);
     assert_eq!(summary.total_bytes, 60);
     let ordered: Vec<&str> = summary.mods.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(ordered, ["pak02_dir.vpk", "pak05_dir.vpk", "pak01_dir.vpk"]);
+
+    switch(&paths, DEFAULT_ID).unwrap();
+    let inactive_summary = inspect_profile(&paths, &extra.id).unwrap();
+    assert_eq!(inactive_summary, summary);
 }
 
 #[test]
@@ -361,10 +378,10 @@ fn set_mod_enabled_toggles_mods_in_active_and_inactive_profiles() {
     let (_d, paths) = game();
     load(&paths).unwrap();
     let alt = create(&paths, "Alt").unwrap();
-    let alt_dir = folder(&paths, &alt.id);
-    touch(&alt_dir, "pak01_dir.vpk");
+    switch(&paths, &alt.id).unwrap();
+    touch(&paths.addons, "pak01_dir.vpk");
     crate::sidecar::write(
-        &alt_dir,
+        &paths.addons,
         &crate::sidecar::Sidecar {
             mod_id: "m1".into(),
             name: "Mod One".into(),
@@ -384,19 +401,24 @@ fn set_mod_enabled_toggles_mods_in_active_and_inactive_profiles() {
         },
     )
     .unwrap();
-    touch(&alt_dir, "pak02_dir.vpk");
+    touch(&paths.addons, "pak02_dir.vpk");
 
-    // Toggle managed mod in inactive profile.
+    // Toggle active profile directly.
     set_mod_enabled(&paths, &alt.id, "m1", false).unwrap();
-    assert!(alt_dir.join("pak01_dir.vpk.disabled").is_file());
+    assert!(paths.addons.join("pak01_dir.vpk.disabled").is_file());
     set_mod_enabled(&paths, &alt.id, "m1", true).unwrap();
-    assert!(alt_dir.join("pak01_dir.vpk").is_file());
+    assert!(paths.addons.join("pak01_dir.vpk").is_file());
 
-    // Toggle unmanaged mod via `file:<stem>` id.
+    // Switch back to default, then toggle inactive alt in its manifest.
+    switch(&paths, DEFAULT_ID).unwrap();
+    set_mod_enabled(&paths, &alt.id, "m1", false).unwrap();
     set_mod_enabled(&paths, &alt.id, "file:pak02_dir.vpk", false).unwrap();
-    assert!(alt_dir.join("pak02_dir.vpk.disabled").is_file());
+    assert_eq!(inspect_profile(&paths, &alt.id).unwrap().enabled_mods, 0);
 
-    // Missing mod returns ModNotFound; unknown profile returns Unknown.
+    switch(&paths, &alt.id).unwrap();
+    assert!(paths.addons.join("pak01_dir.vpk.disabled").is_file());
+    assert!(paths.addons.join("pak02_dir.vpk.disabled").is_file());
+
     assert!(matches!(
         set_mod_enabled(&paths, &alt.id, "nope", false),
         Err(ProfileError::ModNotFound(_))
@@ -405,4 +427,53 @@ fn set_mod_enabled_toggles_mods_in_active_and_inactive_profiles() {
         set_mod_enabled(&paths, "nonexistent", "m1", false),
         Err(ProfileError::Unknown)
     ));
+}
+
+#[test]
+fn load_recovers_from_interrupted_switching_sentinel() {
+    let (_d, paths) = game();
+    load(&paths).unwrap();
+    let alt = create(&paths, "Alt").unwrap();
+    switch(&paths, &alt.id).unwrap();
+    touch(&paths.addons, "pak01_dir.vpk");
+    sync_active(&paths).unwrap();
+    switch(&paths, DEFAULT_ID).unwrap();
+
+    // Simulate a crash mid-switch to `alt`: stray pak in addons and `.switching` present.
+    touch(&paths.addons, "pak99_dir.vpk");
+    crate::fs_util::write_atomic(&store::switching_sentinel(&paths), alt.id.as_bytes()).unwrap();
+
+    let recovered = load(&paths).unwrap();
+    assert_eq!(recovered.active, alt.id);
+    assert!(!store::switching_sentinel(&paths).exists());
+    assert!(!paths.addons.join("pak99_dir.vpk").exists());
+    assert!(paths.addons.join("pak01_dir.vpk").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_legacy_shiv_symlink_over_empty_shiv_profiles_recovers_to_default() {
+    let (_d, paths) = game();
+    let legacy = paths.addons.with_file_name("shiv_profiles");
+    fs::create_dir_all(&legacy).unwrap();
+    std::os::unix::fs::symlink(Path::new("shiv_profiles/missing"), &paths.addons).unwrap();
+
+    let loaded = load(&paths).unwrap();
+    assert_eq!(loaded.active, DEFAULT_ID);
+    assert_eq!(loaded.profiles.len(), 1);
+    assert!(!legacy.exists());
+    let meta = fs::symlink_metadata(&paths.addons).unwrap();
+    assert!(meta.is_dir());
+    assert!(!crate::fs_util::is_dir_link(&meta));
+}
+
+#[test]
+fn collect_all_referenced_blobs_fails_closed_on_corrupt_manifest() {
+    let (_d, paths) = game();
+    load(&paths).unwrap();
+    let alt = create(&paths, "Alt").unwrap();
+    let corrupt_path = store::profile_file(&paths, &alt.id).unwrap();
+    fs::write(&corrupt_path, b"{corrupt json").unwrap();
+
+    assert!(store::collect_all_referenced_blobs(&paths).is_err());
 }
